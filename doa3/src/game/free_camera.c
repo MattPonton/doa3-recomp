@@ -1,3 +1,4 @@
+#include "window_host.h"   /* rollback.449 */
 #include "free_camera.h"
 #include "free_camera_math.h"
 #include "input/xinput_xbox.h"
@@ -11,6 +12,10 @@ static float s_speed = 10.0f;     /* default; the slider spans 1-20 */
 static float s_fov_degrees, s_normal_fov = 60.0f;
 static LONG s_mouse_x, s_mouse_y;
 static LARGE_INTEGER s_last, s_frequency;
+/* rollback.471 (Matt): roll, radians, about the view axis (the camera's own
+ * roll at +0xDC, which the game turns into its angle units) */
+static float s_roll;
+float free_camera_roll(void) { return s_roll; }
 
 int free_camera_enabled(void) { return s_enabled; }
 float free_camera_speed(void) { return s_speed; }
@@ -21,6 +26,9 @@ void free_camera_set_fov(float degrees)
     if (isfinite(degrees)) s_fov_degrees = fmaxf(15, fminf(120, degrees));
 }
 void free_camera_reset_fov(void) { s_fov_degrees = 0; }
+static int s_near_cm = 30;
+int free_camera_near_cm(void) { return s_near_cm; }
+void free_camera_set_near_cm(int cm) { s_near_cm = cm < 1 ? 1 : cm > 30 ? 30 : cm; }
 float free_camera_projection_fov(unsigned index, float radians)
 {
     const float to_degrees = 57.2957795131f;
@@ -45,6 +53,7 @@ void free_camera_release_mouse(void)
 void free_camera_reset(void)
 {
     if (s_have_normal) { s_pose = s_normal; s_index = s_normal_index; }
+    s_roll = 0;
     s_mouse_x = s_mouse_y = 0;
 }
 
@@ -109,13 +118,14 @@ void free_camera_tick(HWND window, int menu_open)
 {
     LARGE_INTEGER now;
     XINPUT_STATE pad = {0};
-    float dt, lx = 0, ly = 0, rx = 0, ry = 0, vertical = 0, boost = 1;
+    float dt, lx = 0, ly = 0, rx = 0, ry = 0, vertical = 0, boost = 1, roll = 0;
+    int roll_l = 0, roll_r = 0;
     if (!s_frequency.QuadPart) QueryPerformanceFrequency(&s_frequency);
     QueryPerformanceCounter(&now);
     dt = s_last.QuadPart ? (float)((double)(now.QuadPart - s_last.QuadPart) / s_frequency.QuadPart) : 0;
     s_last = now;
     if (s_enabled && netplay_active()) free_camera_set_enabled(0);
-    if (!s_enabled || menu_open || GetForegroundWindow() != window || IsIconic(window)) {
+    if (!s_enabled || menu_open || !doa3_window_foreground(window) || IsIconic(doa3_window_root(window))) {   /* rollback.449 */
         free_camera_release_mouse();
         return;
     }
@@ -138,13 +148,43 @@ void free_camera_tick(HWND window, int menu_open)
         free_camera_stick(pad.Gamepad.sThumbRX, pad.Gamepad.sThumbRY, 0.24f, &rx, &ry);
         vertical = (fmaxf(0, pad.Gamepad.bRightTrigger - 30.0f) -
                     fmaxf(0, pad.Gamepad.bLeftTrigger - 30.0f)) / 225.0f;
-        if (pad.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) boost = 4;
-        if (pad.Gamepad.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) boost *= 0.25f;
+        /* rollback.471 (Matt): LB / RB roll left / right, both back to level;
+         * fast / slow moved to the D-pad's up / down */
+        roll_l = (pad.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0;
+        roll_r = (pad.Gamepad.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0;
+        if (pad.Gamepad.wButtons & XINPUT_GAMEPAD_DPAD_UP) boost = 4;
+        if (pad.Gamepad.wButtons & XINPUT_GAMEPAD_DPAD_DOWN) boost *= 0.25f;
     }
     if (key(VK_SHIFT)) boost *= 4;
     if (key(VK_CONTROL)) boost *= 0.25f;
-    free_camera_step(&s_pose, dt, s_speed * boost,
-        lx + key('D') - key('A'), ly + key('W') - key('S'), vertical + key('E') - key('Q'),
-        s_mouse_x * 0.0025f + rx * 2.2f * dt, -s_mouse_y * 0.0025f + ry * 2.2f * dt);
+    roll_l |= key('Z') != 0.0f;   /* keyboard: Z / C, both back to level */
+    roll_r |= key('C') != 0.0f;
+    {   /* rollback.472 (Matt): after both (level), the one let go of last is
+         * ignored for 0.25 s, so a not quite simultaneous release does not tilt */
+        static int s_both;
+        static float s_block;
+        if (roll_l && roll_r) { s_roll = 0; s_both = 1; s_block = 0; }
+        else {
+            if (s_both) { s_both = 0; s_block = 0.25f; }
+            if (s_block > 0) s_block -= dt;
+            else {
+                roll = (float)roll_l - (float)roll_r;   /* rollback.472: LB tilts left (was reversed) */
+                s_roll = remainderf(s_roll + roll * 1.2f * dt, 6.28318530718f);   /* about 70 degrees a second */
+            }
+        }
+    }
+    {   /* rollback.473 (Matt): the sticks, the mouse and up / down follow the
+         * rolled view: "right" is the screen's right whatever the roll (at
+         * LB's 90 degrees, the camera's up is the old left, so right on a
+         * stick looks / moves toward the world's up). The roll itself stays
+         * its own angle about the view, so the yaw / pitch frame is not
+         * tilted by looking around. */
+        float c = cosf(s_roll), sn = sinf(s_roll);
+        float sx = lx + key('D') - key('A'), sv = vertical + key('E') - key('Q');
+        float lkx = s_mouse_x * 0.0025f + rx * 2.2f * dt, lky = -s_mouse_y * 0.0025f + ry * 2.2f * dt;
+        free_camera_step(&s_pose, dt, s_speed * boost,
+            sx * c - sv * sn, ly + key('W') - key('S'), sx * sn + sv * c,
+            lkx * c - lky * sn, lkx * sn + lky * c);
+    }
     s_mouse_x = s_mouse_y = 0;
 }

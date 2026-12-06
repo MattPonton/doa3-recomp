@@ -8,6 +8,7 @@ enum {
     COMBAT_HITBOXES = 1, COMBAT_HURTBOXES = 2, COMBAT_FRAMES = 4,
     COMBAT_WALLS = 8, COMBAT_SPECIAL_BOUNDARIES = 16,
     COMBAT_SLIPPERY_GROUND = 32, COMBAT_STAGE_OBJECTS = 64,
+    COMBAT_CLOTH = 128,   /* 1.0.4: cloth colliders (recomp_manual.c) */
     COMBAT_HAZARDS = COMBAT_WALLS | COMBAT_SPECIAL_BOUNDARIES |
         COMBAT_SLIPPERY_GROUND | COMBAT_STAGE_OBJECTS
 };
@@ -18,6 +19,7 @@ enum { COMBAT_TIMELINE_FRAMES = 180 };
 typedef struct CombatVolume {
     float a[3], b[3], radius;
     unsigned char cylinder, side, attack, spent;
+    unsigned char slot;   /* rollback.414: the side's collision slot (hurt 0-15, hit 0-14) */
 } CombatVolume;
 typedef struct CombatTiming {
     unsigned move, frame, first_active, last_active, active_frames;
@@ -67,6 +69,24 @@ typedef struct CombatSnapshot {
     unsigned wall_count, object_count, floor_count;
     int hazards_truncated;
 } CombatSnapshot;
+/* 1.0.4: a cloth collider (the cloth records' collision lists, 28-byte
+ * entries: bone, shape, 6 floats in the bone's frame) with its bone's
+ * world matrix (row vectors: world = p * m). Shapes as DOA3's handlers
+ * (sub_0003C4E0): 2 capsule (axis, the other two coordinates, radius,
+ * start, end), 7 tapered capsule along z (x, y, r0, r1, z0, z1), 3 / 6
+ * sphere (x, y, z, r), 4 ellipsoid (x, y, z, rx, ry, rz), 0 / 1 / 5 box
+ * (x0, x1, y0, y1, z0, z1). */
+typedef struct ClothCollider {
+    float m[16], p[6];
+    unsigned char shape, player, bone;
+    /* the first cloth piece using the list: kind 0 chain (type 1), 1 grid
+     * (type 2), its index; shared: how many more pieces use the same list */
+    unsigned char kind, index, shared;
+} ClothCollider;
+enum { CLOTH_DEBUG_MAX = 256 };
+/* Copies the colliders captured in the last quarter second (both fighters)
+ * and the view-projection matrix; returns the count (0 when off or none). */
+int cloth_debug_snapshot(ClothCollider *out, int max, float matrix[16]);
 unsigned combat_debug_flags(void);
 unsigned combat_debug_boundary_flag(unsigned type);
 void combat_debug_set_flags(unsigned flags);

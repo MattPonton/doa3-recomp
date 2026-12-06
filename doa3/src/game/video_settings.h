@@ -54,10 +54,22 @@ int  video_settings_save(void);
 void video_set_window_mode(int mode);
 void video_set_aspect(int aspect);
 
-/* Internal resolution: 1 = 480 lines, 2 = 960, 3 = 1440 (default), 4 = 1920. Applied at the next
+/* Internal resolution: 1 = 480 lines, 2 = 960, 3 = 1440 (default), 4 = 1920, 5 = 2400 (rollback.198). Applied at the next
  * frame boundary. */
 int  video_get_scale(void);
 void video_set_scale(int scale);
+
+/* Movie range (rollback.77; named in rollback.79): 0 = Limited (the game's
+ * video levels, black 16 and white 235, as the Xbox shows them; default),
+ * 1 = Full (stretched to 0-255). */
+int  video_get_movie_full_range(void);
+void video_set_movie_full_range(int on);
+
+/* Reflection resolution (rollback.188): 1 = the Xbox's own size (default),
+ * 2, 4 or 8 times it, for the render-to-texture passes smaller than the
+ * frame (the stage reflections and shadows). Applied as each pass renders. */
+int  video_get_reflection_scale(void);
+void video_set_reflection_scale(int scale);
 
 /* Host size of the guest render target for an aspect at the current internal
  * resolution: 480 lines at 1x, 960 at 2x, 1440 at 3x, 1920 at 4x. */
@@ -66,8 +78,19 @@ void video_guest_target_size(int aspect, unsigned *w, unsigned *h);
 /* XC_VIDEO (ExQueryNonVolatileSetting index 8) value for the current aspect. */
 unsigned video_xc_video_value(void);
 
+/* Monitor (rollback.369): 0 = the screen the window is on (default; moving
+ * the window moves the game), N = Windows' display N (\\.\DISPLAYN, the
+ * number in Windows' display settings); a display that is not connected
+ * falls back to 0's behavior. Setting it moves the window at once. */
+int  video_get_monitor(void);
+void video_set_monitor(int n);
+/* The connected displays: their numbers and labels ("Display 2: 2560 x 1440,
+ * main"), at most max; returns how many. */
+int  video_list_monitors(int *nums, char (*labels)[64], int max);
+
 /* Restyle/resize the window for a window mode (also used at startup). */
 void video_apply_window_mode(HWND hwnd, int mode);
+void video_host_apply(int mode, int aspect, int monitor, HWND host);   /* rollback.449: window_host.c */
 
 /* Update mapped projection data and cached widescreen state at startup and
  * frame boundaries, including changes that keep the same target dimensions. */

@@ -16,7 +16,8 @@ static const struct { const char *key, *label, *help; } k_dip[DIP_COUNT] = {
       "Enables custom costumes from the TDATA folder as picks when selecting a random character. "
       "Also allows opponents in Time Attack and Survival to get custom costumes." },
     { "SharedCostumes", "Players can select the alternate colors of the same costume",
-      "Allows both players to highlight the same costume as long as an alternate version is available." },
+      "Allows both players to highlight the same costume as long as an alternate version is available "
+      "and is unique enough." },
     { "LeftStickMenus", "Left Stick enabled for menu navigation",
       "Enables left stick for menu movement." },
     { "MenuOffset", "Fix offset of menu layout",
@@ -39,6 +40,11 @@ static const struct { const char *key, *label, *help; } k_dip[DIP_COUNT] = {
       "is not changed: turn this off to go back to what you have unlocked yourself. Re-enter "
       "Character Select or Theater to refresh the list. The credits movie is not unlocked by "
       "this; it still depends on your own save." },
+    { "SkipToPressStart", "Skip to Press Start screen at boot",
+      "Goes straight to the PRESS START screen at boot: NOW LOADING shows briefly in place of "
+      "the legal text, and the TECMO logo, the Team NINJA movie and the opening movie are "
+      "skipped (the opening silently, and only the first time; it still plays in the attract "
+      "loop later). Always on in netplay." },
 };
 
 /* 1.0.0: the ledge throw damage fix is to ship always on and out of the
@@ -70,10 +76,49 @@ const char *dip_label(dip_switch d) { return (unsigned)d < DIP_COUNT ? k_dip[d].
 const char *dip_help(dip_switch d)  { return (unsigned)d < DIP_COUNT ? k_dip[d].help : ""; }
 
 
+/* rollback.67: the netplay profile's switches, the same on both players
+ * whatever their own settings say: every switch changes what the game does
+ * (and holds in its memory), so all of them are fixed. rollback.102 (Matt):
+ * random picks among the disc's alternate costumes are on; they draw from
+ * the game's own random pool (0x404998) and counters that run the same on
+ * both games. Storage costumes stay off: they would need each player's E:,
+ * and HDD\NETPLAY starts empty anyway. */
+static const unsigned char k_netplay[DIP_COUNT] = {
+    [DIP_RANDOM_STAGE_DEFAULT] = 1,
+    [DIP_RANDOM_ALT_COSTUMES]  = 1,
+    [DIP_RANDOM_HDD_COSTUMES]  = 0,
+    [DIP_SHARED_COSTUMES]      = 1,
+    [DIP_LSTICK_MENUS]         = 1,
+    [DIP_MENU_OFFSET]          = 0,
+    [DIP_WORLD_MAP_LOCATIONS]  = 1,
+    [DIP_LEDGE_THROW_DAMAGE]   = 1,
+    [DIP_REPLAY_FINAL_ONLY]    = 0,
+    [DIP_WINNER_FINAL_ONLY]    = 0,
+    [DIP_UNLOCK_ALL]           = 1,
+    /* rollback.150 (Matt): the boot skips are always on in netplay */
+    [DIP_SKIP_BOOT]            = 1,
+};
+
+int dip_netplay_fixed(void)
+{
+    extern int xbox_path_netplay_profile(void);
+    static int s_on = -1;
+    if (s_on < 0) s_on = xbox_path_netplay_profile() ? 1 : 0;
+    return s_on;
+}
+
 int dip_get(dip_switch d)
 {
     if ((unsigned)d >= DIP_COUNT) return 0;
+    if (dip_netplay_fixed()) return k_netplay[d];
     if (dip_hidden(d)) return 1;
+    dip_load();
+    return g_on[d] != 0;
+}
+
+int dip_get_own(dip_switch d)
+{
+    if ((unsigned)d >= DIP_COUNT) return 0;
     dip_load();
     return g_on[d] != 0;
 }

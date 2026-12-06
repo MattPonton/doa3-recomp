@@ -75,6 +75,14 @@ int pad_mapping_type(int player);
 void pad_mapping_set_type(int player, int type);
 void pad_mapping_reset_player(int player);
 int pad_mapping_player_has_key(int player);
+/* rollback.100: Escape-menu navigation for keyboard players. A keyboard
+ * player is one whose device is the keyboard, or Player 1 on Auto with key
+ * bindings. menu_key_controls: bit (1 << PADCTL_*) set for each control whose
+ * bound key such a player holds right now. menu_key_bound: non-zero when
+ * `vk` is bound to a menu control (move, A, B, X) of such a player (Escape
+ * never counts; rollback.101). */
+unsigned pad_mapping_menu_key_controls(void);
+int pad_mapping_menu_key_bound(int vk);
 void pad_mapping_apply_player(int player, const void *state, XBOX_GAMEPAD *out, int use_keyboard);
 
 /* Restore the built-in defaults: exactly the translation this layer performed

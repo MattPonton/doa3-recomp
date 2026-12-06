@@ -1,6 +1,8 @@
 /* Build version of DOA3.exe: <major>.<minor>.<update>.<build>.
  *
- * Releases (1.0.2 onward) count up one at a time: v1.0.1, v1.0.2, v1.0.3.
+ * Releases (1.0.2 onward) count up one at a time: v1.0.1, v1.0.2, v1.0.3;
+ * the release after 1.0.3 is 2.0.0 (Matt: netplay, the Xbox-accurate audio,
+ * the DOA2U and 3++ imports and the 3++ game version).
  * Test builds between two releases carry the NEXT release's three numbers
  * plus a build number from 1 (after v1.0.1: 1.0.2.1, 1.0.2.2, ...). When one
  * is released, the build number goes back to 0 and the release is published
@@ -17,10 +19,12 @@
  * General tab. */
 #ifndef DOA3_VERSION_H
 #define DOA3_VERSION_H
-#define DOA3_VER_MAJOR  1
+/* doa3.1-rollback: doa3.1's version with the rollback revision (the build
+ * number is the rollback revision, so the update check sees a test build). */
+#define DOA3_VER_MAJOR  2
 #define DOA3_VER_MINOR  0
-#define DOA3_VER_UPDATE 3
+#define DOA3_VER_UPDATE 0
 #define DOA3_VER_BUILD  0
-#define DOA3_VER_STR    "1.0.3"
-#define DOA3_VER_FULL_STR "1.0.3"
+#define DOA3_VER_STR    "2.0.0"
+#define DOA3_VER_FULL_STR "2.0.0"
 #endif

@@ -11,6 +11,8 @@
  * pointer probes and reveal real blockers. D3D/audio/input come later.
  */
 
+#include "online/xbox_det.h"
+#include "doa3_title.h"   /* rollback.482: DOA3_GAME_TITLE */
 #include <windows.h>
 #include <dbt.h>
 #include <stdio.h>
@@ -28,7 +30,8 @@ static void doa3_perf_shutdown(void);
 #include "../kernel/xbox_memory_layout.h"
 #include "../kernel/xbox_fiber.h"
 #include "../d3d/d3d8_xbox.h"
-#include "../audio/dsound_xbox.h"
+#include "../audio/dsound_hle.h"
+#include "../audio/oal_output.h"
 #include "recomp/gen/recomp_funcs.h"
 #include "recomp/recomp_dispatch.h"   /* recomp_lookup for the CRT initializers */
 #include "ui/doa3_ui.h"
@@ -45,6 +48,8 @@ static void doa3_perf_shutdown(void);
 #include "log_settings.h"
 
 #include "xbe_layout.h"  /* DOA3_ENTRY_POINT and the rest of the version layout */
+#include "doa3pp.h"      /* rollback.441: the game version to run */
+#include "window_host.h" /* rollback.449: one window across restarts */
 /* Game files live in HDD\\D next to the exe (kernel_path.c); the working
  * directory is set to the exe's folder at startup. */
 #define DOA3_XBE_PATH      "HDD/D/default.xbe"
@@ -54,7 +59,6 @@ static void doa3_perf_shutdown(void);
 static HWND          g_hwnd;
 static IDirect3D8   *g_d3d8;
 static IDirect3DDevice8 *g_d3d_device;
-static IDirectSound8 *g_dsound;   /* host DirectSound (mirrors burnout3) */
 
 /* 1.0.2: non-zero (the Windows error) when DOA3.exe's folder refused a test
  * write at boot; the Esc menu warns about it. */
@@ -183,14 +187,15 @@ static void title_icon_from_xbe(const uint8_t *xbe, size_t size)
 
 static void apply_title_icon(HWND hwnd)
 {
+    HWND root = doa3_window_root(hwnd);   /* rollback.449: the window host's (it keeps a copy) */
     if (!hwnd) return;
     if (g_title_icon_big) {
-        SetClassLongPtrA(hwnd, GCLP_HICON, (LONG_PTR)g_title_icon_big);
-        SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_title_icon_big);
+        if (root == hwnd) SetClassLongPtrA(hwnd, GCLP_HICON, (LONG_PTR)g_title_icon_big);
+        SendMessageA(root, WM_SETICON, ICON_BIG, (LPARAM)g_title_icon_big);
     }
     if (g_title_icon_small) {
-        SetClassLongPtrA(hwnd, GCLP_HICONSM, (LONG_PTR)g_title_icon_small);
-        SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_title_icon_small);
+        if (root == hwnd) SetClassLongPtrA(hwnd, GCLP_HICONSM, (LONG_PTR)g_title_icon_small);
+        SendMessageA(root, WM_SETICON, ICON_SMALL, (LPARAM)g_title_icon_small);
     }
 }
 
@@ -211,14 +216,53 @@ static HWND doa3_create_window(void)
      * monitor, and an unpainted one shows white blocks during boot. */
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     RegisterClassExA(&wc);
+    {   /* rollback.449: inside the window host, a child window filling it */
+        HWND host = doa3_host_window();
+        if (host) {
+            RECT hc;
+            HWND c;
+            GetClientRect(host, &hc);
+            c = CreateWindowExA(0, "DOA3Window", "", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                                0, 0, hc.right - hc.left, hc.bottom - hc.top, host, NULL, wc.hInstance, NULL);
+            if (c) {
+                PostMessageA(host, DOA3_HOST_MSG_CHILD, (WPARAM)c, 0);
+                UpdateWindow(c);
+                fprintf(stderr, "[WINDOW] drawing in the window host's window\n");
+                return c;
+            }
+        }
+    }
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-    HWND h = CreateWindowExA(0, "DOA3Window", "Dead or Alive 3",
+    HWND h = CreateWindowExA(0, "DOA3Window", DOA3_GAME_TITLE,
                              WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                              r.right - r.left, r.bottom - r.top, NULL, NULL,
                              wc.hInstance, NULL);
     /* Windowed or borderless fullscreen, from doa3_settings.ini. This sizes the
      * client area before the swap chain is created from it. */
     if (h) { video_apply_window_mode(h, video_get_window_mode()); UpdateWindow(h); }
+    /* rollback.194: the netplay game is started by the offline one, which
+     * then closes; Windows keeps a new process's window behind the active
+     * one unless it is handed the foreground (testers had to Alt+Tab to it).
+     * The old game allows it (netboot_relaunch: AllowSetForegroundWindow);
+     * here the window takes it, attaching to the foreground thread's input
+     * if a plain SetForegroundWindow is refused. */
+    {
+        extern int netboot_active(void);
+        if (h && netboot_active()) {
+            HWND fg = GetForegroundWindow();
+            ShowWindow(h, SW_SHOW);
+            if (!SetForegroundWindow(h) && fg && fg != h) {
+                DWORD fg_thread = GetWindowThreadProcessId(fg, NULL), me = GetCurrentThreadId();
+                if (fg_thread && fg_thread != me && AttachThreadInput(me, fg_thread, TRUE)) {
+                    BringWindowToTop(h);
+                    SetForegroundWindow(h);
+                    AttachThreadInput(me, fg_thread, FALSE);
+                }
+            }
+            SetFocus(h);
+            fprintf(stderr, "[NETBOOT] window %s the foreground\n", GetForegroundWindow() == h ? "took" : "could not take");
+        }
+    }
     return h;
 }
 
@@ -296,7 +340,7 @@ void doa3_pump_messages(void)
             fflush(stderr);
             netplay_shutdown();
             doa3_perf_shutdown();
-            { extern void apu_mix_dump(const char *tag); apu_mix_dump("exit"); }
+            audio_mix_dump("exit");
             ExitProcess(0);
         }
         TranslateMessage(&msg);
@@ -493,7 +537,7 @@ static void doa3_perf_frame(void)
     frame.frame_ms = 1000.0*(now.QuadPart-previous.QuadPart)/frequency.QuadPart;
     frame.mode = MEM32(0x5A2858);
     frame.movie = doa3_movie_host_owns_screen();
-    frame.foreground = GetForegroundWindow() == g_hwnd;
+    frame.foreground = doa3_window_foreground(g_hwnd);   /* rollback.449 */
     frame.free_camera = free_camera_enabled();
     frame.input_age_ms = s_perf_input.QuadPart ? 1000.0*(now.QuadPart-s_perf_input.QuadPart)/frequency.QuadPart : -1.0;
     frame.input_to_logic_ms = s_perf_logic_input.QuadPart && s_perf_logic.QuadPart >= s_perf_logic_input.QuadPart ?
@@ -512,6 +556,8 @@ static void doa3_perf_frame(void)
         frame.draws = st.draw_calls - s_draws_prev; s_draws_prev = st.draw_calls;
     }
     doa3_perf_log_push(&frame);
+    {   extern void xbox_fiber_frame_report(unsigned frame, double frame_ms);
+        xbox_fiber_frame_report(g_doa3_frames_presented, frame.frame_ms); }
     if (frame.frame_ms > 25.0)
         fprintf(stderr, "[PERF-FRAME] frame %u %.3f ms end-qpc %lld foreground %d\n",
             g_doa3_frames_presented, frame.frame_ms, (long long)now.QuadPart, frame.foreground);
@@ -527,8 +573,7 @@ static void doa3_perf_frame(void)
 void doa3_present_frame(void)
 {
     InterlockedIncrement(&g_doa3_heartbeat);
-    { extern void doa3_apu_deliver_irq(void); doa3_apu_deliver_irq(); }
-    if (getenv("DOA3_NO_PRESENT")) return;   /* isolation: skip pump + present entirely */
+    { extern void doa3_deliver_dpcs(void); doa3_deliver_dpcs(); }
     MSG msg;
     while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
@@ -539,7 +584,7 @@ void doa3_present_frame(void)
             fflush(stderr);
             netplay_shutdown();
             doa3_perf_shutdown();
-            { extern void apu_mix_dump(const char *tag); apu_mix_dump("exit"); }
+            audio_mix_dump("exit");
             ExitProcess(0);
         }
         TranslateMessage(&msg);
@@ -548,7 +593,6 @@ void doa3_present_frame(void)
     if (s_perf_enabled == 1) QueryPerformanceCounter(&s_perf_present);
     if (g_d3d_device)
         g_d3d_device->lpVtbl->Present(g_d3d_device, NULL, NULL, NULL, NULL);
-    if (getenv("DOA3_THROTTLE")) Sleep(15);   /* legacy rig knob */
     doa3_perf_frame();
 
     /* item 101: presents are vsync-OFF (a blocking Present held the ONE
@@ -571,7 +615,7 @@ void doa3_present_async(int buf)
     extern void d3d8_Lock(void), d3d8_Unlock(void);
     extern long d3d8_AsyncPresent(int buf);
     InterlockedIncrement(&g_doa3_heartbeat);
-    { extern void doa3_apu_deliver_irq(void); doa3_apu_deliver_irq(); }
+    { extern void doa3_deliver_dpcs(void); doa3_deliver_dpcs(); }
     doa3_pump_messages();
     if (s_perf_enabled == 1) QueryPerformanceCounter(&s_perf_present);
     if (buf >= 0) {
@@ -951,277 +995,11 @@ static uint64_t g_fault_skips = 0;
 static uint64_t g_fault_logged = 0;
 #define XBOX_MEM_SIZE (64u * 1024u * 1024u)
 
-/* ── Write-watch (diagnostic): page-protect a guest range and log the RIP of
- * every writer via AV + single-step re-arm. Used to catch the corruption of
- * the mwPly slot table (guest 0xC0E544..0xC0EFFF). ── */
-static volatile uintptr_t g_watch_page = 0;     /* host page base (0 = off) */
-static volatile int g_watch_pending = 0;        /* reprotect after single-step */
-static uint32_t g_watch_rips_seen[24];
-static int g_watch_rips_n = 0;
-
-/* DOA3 DIAG: opt-in exact-address write watch, DOA3_WATCHVA=<hex guest VA>.
- * Arms the containing page at startup and reports every writer RIP plus the
- * value stored. Used to find who writes the mwPly handle state word. */
-uint32_t g_watch_exact_va = 0;
-uint32_t g_watch_exact_len = 8;   /* DOA3_WATCHLEN=<hex bytes> widens the window */
-
-/* DOA3 DIAG: the watched page is protected in EVERY view of the RAM
- * mapping (base + the 28 mirror views at xbox_GetMemorySize() stride,
- * which includes the on-demand 0x80000000 cached-RAM mirror), so a write
- * through an alias address is caught too. The partition table at 0x4BDA20
- * was corrupted during the movie with the primary-view watch armed and
- * silent, which is only possible through an alias or the host. */
-static uint32_t g_watch_pageoff = 0;    /* page offset inside one view */
-static void watch_protect_all(DWORD prot)
-{
-    uintptr_t base = (uintptr_t)xbox_GetMemoryBase();
-    size_t sz = xbox_GetMemorySize();
-    DWORD old; int m;
-    for (m = 0; m <= XBOX_NUM_MIRRORS; m++)
-        VirtualProtect((LPVOID)(base + (uintptr_t)m * sz + g_watch_pageoff), 0x1000, prot, &old);
-}
-/* host address -> guest offset inside the view it belongs to (any view),
- * or 0xFFFFFFFF when it is not inside the RAM mapping at all. */
-static uint32_t watch_view_offset(uintptr_t f)
-{
-    uintptr_t base = (uintptr_t)xbox_GetMemoryBase();
-    size_t sz = xbox_GetMemorySize();
-    if (!sz || f < base || f >= base + (uintptr_t)(XBOX_NUM_MIRRORS + 1) * sz) return 0xFFFFFFFFu;
-    return (uint32_t)((f - base) % sz);
-}
-void doa3_watch_arm(uint32_t xb_page)
-{
-    uintptr_t host = (uintptr_t)g_xbox_mem_offset + xb_page;
-    DWORD old;
-    if (VirtualProtect((LPVOID)host, 0x1000, PAGE_READONLY, &old)) {
-        g_watch_page = host;
-        g_watch_pageoff = (uint32_t)(host - (uintptr_t)xbox_GetMemoryBase());
-        watch_protect_all(PAGE_READONLY);
-    }
-}
-
-void doa3_watch_disarm(void)
-{
-    if (g_watch_page) {
-        watch_protect_all(PAGE_READWRITE);
-        g_watch_page = 0;
-    }
-}
-
-/* DOA3: generic "watch one field of a strided array" filter, used to find
- * who overwrites the vtable pointers of the 175-object array at 0x370C48
- * that sub_000E8BB0 dispatches through. Armed from the dispatch loop once
- * the array has been verified intact, so any hit is real corruption. */
-uint32_t g_watch_arr_base = 0, g_watch_arr_stride = 0, g_watch_arr_n = 0;
-
-static uint32_t g_watch_last_va = 0;
-static uintptr_t g_watch_last_rip = 0;
-static uint32_t g_watch_last_old = 0;
-
-/* item 102: sfdec picture-slot STATE words (h=0xC0F7C0, +0x366C + 0x50*i).
- * Slot 6 (0xC1300C) is off the watched page; slots 0-5 suffice. The slot
- * lifecycle (0 free -> decoded 2 -> served -> back to 0) is the item-95
- * killer: stalled runs park ALL slots at state 2 (release never runs). */
-static int watch_slot_state(uint32_t xbva)
-{
-    if (xbva < 0xC12E2Cu || xbva > 0xC12FBCu) return -1;
-    uint32_t rel = xbva - 0xC12E2Cu;
-    if (rel % 0x50u) return -1;
-    return (int)(rel / 0x50u);
-}
-/* DOA3 diag (opt-in, DOA3_EBXWP=1): hardware data breakpoint on the
- * recompiler's g_ebx global. The boot task sub_00084340 zeroes ebx once and
- * relies on it staying 0 (callee-saved) through its one-time init chain, but
- * measured at its loop top ebx already holds a stack-looking value, so the
- * gate that clears 0x4B838A after the intro movie never fires. Armed by the
- * sub_00084340 wrapper and disarmed at its loop top, both from the guest
- * thread by raising a private exception: the VEH edits Dr0/Dr7 in the
- * continuation context and NtContinue applies them to the thread. Every
- * fiber runs on this one thread, so the breakpoint follows all of them. */
-#define DOA3_EXC_WPARM 0xE0D0A301u
-#define DOA3_EXC_WPOFF 0xE0D0A302u
-static int g_ebxwp_armed = 0, g_ebxwp_reports = 0, g_ebxwp_exact = 0;
-void doa3_ebxwp_arm(void)
-{
-    const char *e = getenv("DOA3_EBXWP");
-    if (e && *e == '1') RaiseException(DOA3_EXC_WPARM, 0, 0, NULL);
-}
-void doa3_ebxwp_disarm(void)
-{
-    if (g_ebxwp_armed) RaiseException(DOA3_EXC_WPOFF, 0, 0, NULL);
-}
-/* Pause across the intro sequencer (sub_00021F70 runs the whole opening
- * movie; a data breakpoint through the decoder would starve it). */
-static int g_ebxwp_paused = 0;
-void doa3_ebxwp_pause(void)
-{
-    if (g_ebxwp_armed) { g_ebxwp_paused = 1; doa3_ebxwp_disarm(); }
-}
-void doa3_ebxwp_resume(void)
-{
-    if (g_ebxwp_paused) { g_ebxwp_paused = 0; doa3_ebxwp_arm(); }
-}
-/* Walk the guest thread's native frames from an exception context. */
-static void doa3_ctx_backtrace(const CONTEXT *src, int max)
-{
-    CONTEXT c = *src;
-    int i;
-    for (i = 0; i < max && c.Rip; i++) {
-        DWORD64 base = 0; PVOID hd = NULL; DWORD64 est = 0;
-        PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(c.Rip, &base, NULL);
-        fprintf(stderr, " %llX", (unsigned long long)c.Rip);
-        if (!rf) { c.Rip = *(DWORD64 *)c.Rsp; c.Rsp += 8; continue; }
-        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, rf, &c, &hd, &est, NULL);
-    }
-}
-/* returns 1 when the exception was ours (always continue execution) */
-static int doa3_ebxwp_veh(DWORD code, PEXCEPTION_POINTERS info)
-{
-    CONTEXT *c = info->ContextRecord;
-    if (code == DOA3_EXC_WPARM || code == DOA3_EXC_WPOFF) {
-        c->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
-        if (code == DOA3_EXC_WPARM) {
-            c->Dr0 = (DWORD64)(uintptr_t)&g_ebx;
-            /* L0 | RW0=01 (write) | LEN0=11 (4 bytes) */
-            c->Dr7 = (c->Dr7 & ~0xF0003ull) | 0x1ull | (0x1ull << 16) | (0x3ull << 18);
-            g_ebxwp_armed = 1;
-        } else {
-            c->Dr7 &= ~0xF0003ull; c->Dr0 = 0; g_ebxwp_armed = 0;
-        }
-        fprintf(stderr, "[EBXWP] %s (g_ebx at %p, fiber=%d)\n",
-                g_ebxwp_armed ? "armed" : "disarmed", (void *)&g_ebx, xbox_fiber_current());
-        fflush(stderr);
-        return 1;
-    }
-    if (code == EXCEPTION_SINGLE_STEP && (c->Dr6 & 1)) {
-        uint32_t v = g_ebx;
-        int exact = (v == 0x024AAEA4u);
-        c->Dr6 &= ~0xFull;
-        if ((exact && g_ebxwp_exact < 20) ||
-            (!exact && v >= 0x02000000u && v < 0x03000000u && g_ebxwp_reports < 80)) {
-            if (exact) g_ebxwp_exact++; else g_ebxwp_reports++;
-            fprintf(stderr, "[EBXWP] g_ebx=%08X%s esp=%08X fiber=%d rip=0x%llX bt:",
-                    v, exact ? " EXACT" : "", g_esp, xbox_fiber_current(),
-                    (unsigned long long)c->Rip);
-            doa3_ctx_backtrace(c, 10);
-            fprintf(stderr, "\n");
-            fflush(stderr);
-        }
-        return g_watch_pending ? 0 : 1;
-    }
-    return 0;
-}
 static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
 {
     DWORD code = info->ExceptionRecord->ExceptionCode;
-    if (doa3_ebxwp_veh(code, info)) return EXCEPTION_CONTINUE_EXECUTION;
-    /* write-watch single-step: re-protect and resume */
-    if (code == EXCEPTION_SINGLE_STEP && g_watch_pending) {
-        g_watch_pending = 0;
-        if (g_watch_last_va) {   /* log the VALUE the watched write stored */
-            uint32_t newv = *(volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + g_watch_last_va);
-            int slot = watch_slot_state(g_watch_last_va);
-            if (slot >= 0) {
-                /* slot-state transition: log only real changes, dedupe by
-                 * (slot, old, new, rip) so steady-state cycles print once */
-                static uint64_t s_seen[64]; static int s_sn = 0; static int s_prints = 0;
-                if (newv != g_watch_last_old && s_prints < 200) {
-                    uint64_t key = ((uint64_t)(uint32_t)g_watch_last_rip << 16) |
-                                   ((uint64_t)slot << 8) |
-                                   ((g_watch_last_old & 0xF) << 4) | (newv & 0xF);
-                    int dup = 0;
-                    for (int i = 0; i < s_sn; i++) if (s_seen[i] == key) { dup = 1; break; }
-                    if (!dup) {
-                        if (s_sn < 64) s_seen[s_sn++] = key;
-                        s_prints++;
-                        fprintf(stderr, "[SLOTST] slot=%d %u->%u rip=0x%llX%c",
-                                slot, g_watch_last_old, newv,
-                                (unsigned long long)g_watch_last_rip, 10);
-                        fflush(stderr);
-                    }
-                }
-            } else {
-                static int s_vals = 0;
-                /* DOA3_WATCHNAN=1: only report stores of NaN/Inf floats, so a
-                 * hot matrix slot does not burn the line budget on sane
-                 * values before the corrupting store arrives. */
-                static int s_nan_only = -1;
-                if (s_nan_only < 0) { const char *e = getenv("DOA3_WATCHNAN"); s_nan_only = (e && *e == '1'); }
-                if (s_vals < 400 && (!s_nan_only || (newv & 0x7F800000u) == 0x7F800000u)) {
-                    s_vals++;
-                    fprintf(stderr, "[WATCHV] xbva=0x%08X = 0x%X (rip 0x%llX)%c",
-                            g_watch_last_va, newv,
-                            (unsigned long long)g_watch_last_rip, 10);
-                    fflush(stderr);
-                }
-            }
-            g_watch_last_va = 0;
-        }
-        if (g_watch_page)
-            watch_protect_all(PAGE_READONLY);
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-    /* write-watch fault: log new writer RIPs, unprotect, single-step */
-    if (code == EXCEPTION_ACCESS_VIOLATION && g_watch_page) {
-        uintptr_t f = info->ExceptionRecord->ExceptionInformation[1];
-        uint32_t voff = watch_view_offset(f);
-        if (voff >= g_watch_pageoff && voff < g_watch_pageoff + 0x1000 &&
-            info->ExceptionRecord->ExceptionInformation[0]) {
-            uint32_t rip32 = (uint32_t)info->ContextRecord->Rip;
-            /* guest VA of the write as seen through the PRIMARY view; the
-             * alias it actually came through is logged separately. */
-            uint32_t xbva = voff;
-            {   static int s_alias = 0;
-                if (f < g_watch_page || f >= g_watch_page + 0x1000) {
-                    if (s_alias < 20) { s_alias++;
-                        fprintf(stderr, "[WATCH-ALIAS] write via alias host=%llX (guest-ish 0x%llX) -> xbva=0x%08X rip=0x%llX\n",
-                                (unsigned long long)f,
-                                (unsigned long long)(f - (uintptr_t)g_xbox_mem_offset),
-                                xbva, (unsigned long long)info->ContextRecord->Rip);
-                        fflush(stderr); } } }
-            /* focus filter (item 87): the decode-slot index [h+0x35F8]
-             * (0xC12DB8) — its writer is the decode-path slot manager we
-             * cannot find statically (computed addressing). */
-            int slot_idx = watch_slot_state(xbva);
-            int interesting = (xbva == 0xC12DB8u) || slot_idx >= 0;
-            if (g_watch_exact_va &&
-                xbva >= g_watch_exact_va && xbva < g_watch_exact_va + g_watch_exact_len)
-                interesting = 1;
-            if (!interesting && g_watch_arr_stride) {
-                uint32_t _rel = xbva - g_watch_arr_base;
-                if (xbva >= g_watch_arr_base &&
-                    _rel < g_watch_arr_n * g_watch_arr_stride &&
-                    (_rel % g_watch_arr_stride) < 4u) {
-                    interesting = 1;
-                    fprintf(stderr, "[VTHIT] elem=%u xbva=0x%08X old=0x%08X rip=0x%llX eax=%08X ebx=%08X ecx=%08X edx=%08X esi=%08X edi=%08X\n",
-                            _rel / g_watch_arr_stride, xbva,
-                            *(volatile uint32_t *)f,
-                            (unsigned long long)info->ContextRecord->Rip,
-                            g_eax, g_ebx, g_ecx, g_edx, g_esi, g_edi);
-                    fflush(stderr);
-                }
-            }
-            if (interesting) {
-                g_watch_last_va = xbva;
-                g_watch_last_rip = (uintptr_t)info->ContextRecord->Rip;
-                g_watch_last_old = *(volatile uint32_t *)f;   /* pre-write value (page readable) */
-            }
-            int seen = !interesting;   /* value log below covers repeats */
-            for (int i = 0; i < g_watch_rips_n; i++)
-                if (g_watch_rips_seen[i] == rip32) { seen = 1; break; }
-            if (interesting && !seen && g_watch_rips_n < 24) {
-                g_watch_rips_seen[g_watch_rips_n++] = rip32;
-                fprintf(stderr, "[WATCHW] rip=0x%llX xbva=0x%08X\n",
-                        (unsigned long long)info->ContextRecord->Rip,
-                        (uint32_t)(f - (uintptr_t)g_xbox_mem_offset));
-                fflush(stderr);
-            }
-            watch_protect_all(PAGE_READWRITE);
-            info->ContextRecord->EFlags |= 0x100;   /* TF: single-step */
-            g_watch_pending = 1;
-            return EXCEPTION_CONTINUE_EXECUTION;
-        }
-    }
+    /* rollback.483: the write watch (DOA3_WATCHVA, DOA3_WATCHARR) and the
+     * g_ebx data breakpoint (DOA3_EBXWP) are gone */
     if (code == STATUS_GUARD_PAGE_VIOLATION) {
         /* Recompiled code occasionally touches a page inside a fiber stack's
          * guard region (wild pointer landing in a stack reserve). Windows
@@ -1357,14 +1135,6 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
                     return EXCEPTION_CONTINUE_EXECUTION;
                 /* decode failed -> fall through to zero page */
             }
-            /* MCPX APU MMIO registers: 0xFE800000-0xFE87FFFF (mirrors burnout3). The
-             * recompiled DirectSound driver pokes these to init/run the audio DSP. */
-            if (fault_xbox_va >= 0xFE800000u && fault_xbox_va < 0xFE880000u) {
-                extern bool apu_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
-                                                 uint32_t fault_xbox_va, int is_write);
-                if (apu_hook_handle_mmio(info->ContextRecord, fault, fault_xbox_va, is_write))
-                    return EXCEPTION_CONTINUE_EXECUTION;
-            }
             /* framebuffer / DMA / other GPU memory: back with a zero page */
             uintptr_t alloc_base = fault & ~(uintptr_t)0xFFFF;
             LPVOID p = VirtualAlloc((LPVOID)alloc_base, 0x10000,
@@ -1372,17 +1142,6 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
             if (!p) p = VirtualAlloc((LPVOID)alloc_base, 0x10000, MEM_COMMIT, PAGE_READWRITE);
             if (p) {
                 memset(p, 0, 0x10000);
-                /* MCPX AC97 codec controller (0xFEC00000): the recompiled
-                 * DirectSound driver brings the codec up in CMcpxAPU::Initialize
-                 * (sub_001CE17A: release cold reset in the global control
-                 * register 0x12C, then poll global status 0x130 bit 8, primary
-                 * codec ready, sub_001CE1B8 / sub_001CE1A9) and reports
-                 * DSERR_NODRIVER when it never sets. There is no codec to
-                 * emulate here -- the APU mix is delivered by the host mixer --
-                 * so the page that backs the controller reports both codecs
-                 * ready. Only 0x12C, 0x130 and 0x17C are ever touched. */
-                if ((fault_xbox_va & 0xFFFF0000u) == 0xFEC00000u)
-                    *(volatile uint32_t *)((uintptr_t)p + 0x130) = 0x00000300u;
                 if (g_fault_logged < 60) {
                     fprintf(stderr, "  [NV2A] GPU mem page 0x%08X (%s)\n",
                             fault_xbox_va & 0xFFFF0000u, is_write ? "W" : "R");
@@ -1451,6 +1210,32 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
                     (unsigned long long)(info->ContextRecord->Rip - (uintptr_t)mod));
             {   static int s_nc = 0;
                 if (s_nc++ < 2) {
+                    /* 1.0.4: the backtrace starts in this handler; the crashed
+                     * code's own stack names the caller (a call through a null
+                     * pointer leaves it at [rsp]). Every value on it that lands
+                     * in a loaded module, with the module (rb289 listed
+                     * DOA3.exe's only and found none: Matt's costume-select
+                     * crash may be on another thread, audio or the driver). */
+                    const uint64_t *sp = (const uint64_t *)info->ContextRecord->Rsp;
+                    const uint64_t *top = (const uint64_t *)((NT_TIB *)NtCurrentTeb())->StackBase;
+                    const uint64_t *low = (const uint64_t *)((NT_TIB *)NtCurrentTeb())->StackLimit;
+                    int i, k = 0;
+                    fprintf(stderr, "[BT] crashed thread %lu, rsp %p, stack %p..%p:",
+                            (unsigned long)GetCurrentThreadId(),
+                            (const void *)sp, (const void *)low, (const void *)top);
+                    for (i = 0; i < 2048 && k < 24 && sp + i < top; i++) {
+                        HMODULE m2 = NULL; char mn[MAX_PATH]; const char *b;
+                        if (sp[i] < 0x10000) continue;
+                        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                                (LPCSTR)(uintptr_t)sp[i], &m2) || !m2) continue;
+                        if (!GetModuleFileNameA(m2, mn, sizeof mn)) continue;
+                        b = strrchr(mn, '\\'); b = b ? b + 1 : mn;
+                        fprintf(stderr, "%s[rsp+%X] %s+%llX", (k % 4) ? " " : "\n[BT]   ", (unsigned)(i * 8), b,
+                                (unsigned long long)(sp[i] - (uintptr_t)m2));
+                        k++;
+                    }
+                    fprintf(stderr, "\n");
                     doa3_host_backtrace("native crash");
                     extern void doa3_ring_dump(const char *); doa3_ring_dump("native crash");
                 }
@@ -1629,7 +1414,7 @@ static DWORD WINAPI diag_sampler(LPVOID p)
     (void)p;
     if (!getenv("DOA3_PROFILE")) return 0;
     while (!g_prof_frame_thread) Sleep(100);
-    /* The audio thread already runs the system timer at 1 ms (apu_core.c). */
+    /* The audio mixer thread already runs the system timer at 1 ms (dsound_hle.c). */
     next = GetTickCount64() + 10000;
     for (;;) {
         DWORD64 pcs[PROF_DEPTH];
@@ -1706,7 +1491,7 @@ static void doa3_atexit(void)
     doa3_perf_shutdown();
     extern void netplay_shutdown(void);
     xbox_InputStopRumble();
-    {   extern void apu_mix_dump(const char *tag); apu_mix_dump("exit"); }   /* diagnostics only */
+    audio_mix_dump("exit");   /* diagnostics only */
     fprintf(stderr, "[EXIT] process exiting via exit()/CRT (g_esp=0x%08X)\n", g_esp);
     fflush(stderr);
     netplay_shutdown();   /* tell the other player, close the router port */
@@ -1775,6 +1560,18 @@ int main(int argc, char **argv)
         extern int __cdecl _set_FMA3_enable(int flag);
         _set_FMA3_enable(0);
     }
+    {   /* rollback.449 (Matt): the first DOA3.exe hosts the window and runs
+         * the game as a child drawing into it, so restarts (netplay, replays,
+         * the game version) keep one window for Discord / OBS. window_host.c */
+        WCHAR d[MAX_PATH];
+        DWORD n = GetModuleFileNameW(NULL, d, MAX_PATH);
+        int r;
+        if (n > 0 && n < MAX_PATH) {
+            WCHAR *sl = wcsrchr(d, L'\\');
+            if (sl) { *sl = 0; SetCurrentDirectoryW(d); }
+        }
+        if (doa3_host_main(&r)) ExitProcess((UINT)r);   /* rollback.459: the host ends here, at once */
+    }
     doa3_watchdog_start();   /* localise non-faulting hangs (see doa3_watchdog) */
     /* Run from the exe's folder, whatever the launcher's working directory:
      * the HDD folder, the log and the ini files all sit next to the exe. */
@@ -1803,7 +1600,14 @@ int main(int argc, char **argv)
     doa3_log_init();
     {   extern void update_check_init(void);
         update_check_init();   /* background; never blocks boot */ }
-    fprintf(stderr, "[DOA3] DOA3.exe version %s (%s)\n", DOA3_VER_FULL_STR, DOA3_XBE_REGION);
+    fprintf(stderr, "[DOA3] Application version %s (%s), main thread %lu\n", DOA3_VER_FULL_STR, DOA3_XBE_REGION,
+            (unsigned long)GetCurrentThreadId());
+    {   /* rollback.89: "--netboot ..." (the Online screen's Start restarts
+         * the game with it): the netplay profile's settings, before anything
+         * reads them */
+        extern int netboot_parse_args(int argc, char **argv);
+        netboot_parse_args(argc, argv);
+    }
 #ifdef DOA3_LOCAL_REGS
     fprintf(stderr, "[DOA3] recompiled code: guest registers in locals (tools/recomp/localize_regs.py)\n");
 #else
@@ -1858,7 +1662,7 @@ int main(int argc, char **argv)
                 pad_mapping_has_key_binding() ? "yes" : "no");
     }
 
-    printf("=== Dead or Alive 3 - Static Recompilation (boot bring-up) ===\n");
+    printf("=== " DOA3_GAME_TITLE " - Static Recompilation (boot bring-up) ===\n");
     AddVectoredExceptionHandler(1, crash_veh);
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
                     &g_diag_main_thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
@@ -1885,30 +1689,38 @@ int main(int argc, char **argv)
             STARTUPINFOW si; PROCESS_INFORMATION pi;
             memset(&si, 0, sizeof si); si.cb = sizeof si;
             memset(&pi, 0, sizeof pi);
-            if (GetModuleFileNameW(NULL, exe, MAX_PATH) &&
-                CreateProcessW(exe, GetCommandLineW(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-                fprintf(stderr, "[SETUP] restarting to start the game (pid %lu)\n", (unsigned long)pi.dwProcessId);
-                fflush(stderr);
-                CloseHandle(pi.hThread);
-                CloseHandle(pi.hProcess);
-                return 0;
+            (void)exe; (void)si; (void)pi;
+            {   /* rollback.449: in the same window when there is a host */
+                size_t n = wcslen(GetCommandLineW()) + 1;
+                wchar_t *cl = (wchar_t *)malloc(n * sizeof(wchar_t));
+                if (cl) {
+                    wcscpy_s(cl, n, GetCommandLineW());
+                    if (doa3_spawn_game(cl)) {
+                        free(cl);
+                        fprintf(stderr, "[SETUP] restarting to start the game\n");
+                        fflush(stderr);
+                        return 0;
+                    }
+                    free(cl);
+                }
             }
             fprintf(stderr, "[SETUP] could not restart (error %lu); continuing in this process\n",
                     (unsigned long)GetLastError());
         }
     }
 
-    if (!load_xbe(DOA3_XBE_PATH, &xbe_data, &xbe_size)) {
+    const char *xbe_path = doa3_version_boot();   /* rollback.441: japan, or DEAD OR ALIVE 3++ from HDD\\D_3PP */
+    if (!load_xbe(xbe_path, &xbe_data, &xbe_size)) {
         {
             char cwd[MAX_PATH] = {0};
             GetCurrentDirectoryA(MAX_PATH, cwd);
             char msg[512];
             snprintf(msg, sizeof(msg),
                      "Could not load %s\n(working directory: %s)\n\n"
-                     "Expected the game files in HDD\\D next to DOA3.exe.",
-                     DOA3_XBE_PATH, cwd);
+                     "Expected the game files in HDD\\D next to the application.",
+                     xbe_path, cwd);
             fprintf(stderr, "FATAL: %s\n", msg);
-            MessageBoxA(NULL, msg, "DOA3 recomp - startup error", 0x10);
+            MessageBoxA(NULL, msg, DOA3_GAME_TITLE " - startup error", 0x10);
             return 1;
         }
     }
@@ -1960,34 +1772,6 @@ int main(int argc, char **argv)
     {
         extern void nv2a_hook_init(ptrdiff_t xbox_mem_offset);
         nv2a_hook_init(g_xbox_mem_offset);
-        {   /* DOA3 DIAG: record the exact-address write watch target
-             * (DOA3_WATCHVA=<hex guest VA>). The page is armed later, from
-             * doa3_pump_cri_servers once the movie has handed the screen
-             * over -- protecting a hot page for the whole movie perturbs the
-             * decode timing enough to change what happens. */
-            extern uint32_t g_watch_exact_va;
-            const char *wv = getenv("DOA3_WATCHVA");
-#if defined(DOA3_XBE_ID_JAPAN)
-            /* 3.1 bring-up: CRI's thread-mode flag at 0x25478C (a cold .data
-             * page) ends up holding audio-like data; name whoever writes it.
-             * DOA3_WATCHVA=0 turns this off. */
-            if (!wv) { wv = "25478C"; _putenv("DOA3_WATCHVA_NOW=1"); }
-            if (wv && !strcmp(wv, "0")) wv = NULL;
-#endif
-            if (wv) {
-                extern uint32_t g_watch_exact_len;
-                const char *wl = getenv("DOA3_WATCHLEN");
-                g_watch_exact_va = (uint32_t)strtoul(wv, NULL, 16);
-                if (wl) g_watch_exact_len = (uint32_t)strtoul(wl, NULL, 16);
-                fprintf(stderr, "  [WATCHVA] will arm on guest 0x%08X\n",
-                        g_watch_exact_va);
-                if (getenv("DOA3_WATCHVA_NOW")) {   /* DOA3 DIAG: arm before any guest code runs */
-                    extern void doa3_watch_arm(uint32_t xb_page);
-                    doa3_watch_arm(g_watch_exact_va & ~0xFFFu);
-                    fprintf(stderr, "  [WATCHVA] armed NOW (now = 0x%08X)\n", MEM32(g_watch_exact_va));
-                }
-            }
-        }
     }
 
     /* D3D8 push-buffer RAM backing (mirrors burnout3 main.c step 2d/2e).
@@ -2025,30 +1809,13 @@ int main(int argc, char **argv)
     /* Graphics: window + D3D8->D3D11 device (the NV2A translator renders here). */
     doa3_init_graphics();
 
-    /* Audio: MCPX APU emulation + host DirectSound (mirrors burnout3 main.c steps
-     * 5 + 10). DOA3's recompiled DirectSound init (DirectSoundCreate ->
-     * DownloadEffectsImage of dsstdfx.bin) talks to the APU via MMIO
-     * (0xFE800000-0xFE87FFFF, routed in the VEH) and to the host DirectSound
-     * backend; without these the game's audio init fails and its boot state
-     * machine never advances to load assets. */
-    {
-        typedef struct MCPXAPUState MCPXAPUState;
-        extern MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
-        extern MCPXAPUState *g_apu_state;
-        /* APU reads voice data from physical RAM, mapped at g_xbox_mem_offset+0. */
-        uint8_t *phys_ram = (uint8_t *)(uintptr_t)g_xbox_mem_offset;
-        g_apu_state = mcpx_apu_init_standalone(phys_ram);
-        fprintf(stderr, "  APU: %s\n", g_apu_state ? "MCPX APU emulation initialized"
-                                                    : "APU init FAILED");
-        fflush(stderr);
-    }
-    {
-        extern HRESULT xbox_DirectSoundCreate(void *pGuid, IDirectSound8 **ppDS, void *pUnkOuter);
-        HRESULT hr = xbox_DirectSoundCreate(NULL, &g_dsound, NULL);
-        fprintf(stderr, "  DirectSound: %s (hr=0x%08lX)\n",
-                SUCCEEDED(hr) ? "host DirectSound created" : "FAILED", (unsigned long)hr);
-        fflush(stderr);
-    }
+    /* Audio: the game's DirectSound calls are high level (recomp_dsound.c ->
+     * src/audio/dsound_hle.c) and play on OpenAL Soft; the MCPX APU is not
+     * emulated. Voices read their samples from guest memory, mapped at
+     * g_xbox_mem_offset + 0. */
+    fprintf(stderr, "  DirectSound: %s\n",
+            ds_init((uint8_t *)(uintptr_t)g_xbox_mem_offset) ? "OpenAL Soft ready" : "no sound");
+    fflush(stderr);
 
     /* Convert this (main) OS thread into the primary cooperative fiber before the
      * game runs, so DOA3's CRI worker threads can be spawned as fibers and run
@@ -2071,10 +1838,7 @@ int main(int argc, char **argv)
             { DOA3_CRT_XI_LO, DOA3_CRT_XI_HI, "C initializers"   },  /* __xi_a .. __xi_z */
             { DOA3_CRT_XC_LO, DOA3_CRT_XC_HI, "C++ constructors" },  /* __xc_a .. __xc_z */
         };
-        /* DOA3_CRTMAX=N limits how many initializers run (bisecting a bad
-         * one); DOA3_CRTMAX=0 disables them entirely. */
         int limit = -1;
-        { const char *e = getenv("DOA3_CRTMAX"); if (e) limit = atoi(e); }
 #if !defined(DOA3_XBE_ID_USA)
         /* XDK 4134 builds: XAPI's main-thread routine (3.1: 0x18CB1A) walks
          * these same tables itself (0x18FDF5 = __xi, 0x18FD9D = __xc), so
@@ -2134,17 +1898,32 @@ int main(int argc, char **argv)
     printf("\n--- Calling xbe_entry_point() ---\n");
     fflush(stdout);
 
-    if (getenv("DOA3_WATCHARR")) {
-        extern uint32_t g_watch_arr_base, g_watch_arr_stride, g_watch_arr_n;
-        /* wxCi cache registry, z:\ slot (0xC057C0 + 0x30*2 = 0xC05820):
-         * +0x24 file count, +0x28 list head. Only one file ever registers,
-         * so watch both and let the VEH name the registrar. */
-        g_watch_arr_base = 0x00C05844u; g_watch_arr_stride = 4; g_watch_arr_n = 2;
-        doa3_watch_arm(0x00C05000u);
-        fprintf(stderr, "[ARR] watch armed on 0xC05844 (count) / 0xC05848 (head)\n");
-        fflush(stderr);
+    {   /* rollback.89: netplay from boot finds the other game again here,
+         * before the first guest instruction */
+        extern int netboot_connect(void);
+        if (!netboot_connect()) {
+            fprintf(stderr, "[EXIT] netplay could not reconnect\n");
+            return 0;
+        }
     }
-
+    {   /* rollback.26 experiment, DOA3_DET_BOOT=1: the controlled clock from
+         * the first guest instruction, with fixed bases (the same on every
+         * machine), advanced one frame per presented frame and paced to 60 Hz
+         * (recomp_manual.c). The question: do two launches stay byte-identical? */
+        const char *v = getenv("DOA3_DET_BOOT");
+        if (v && *v == '1') {
+            extern int g_doa3_det_boot, g_doa3_pace_det;
+            xbox_det_bases bases;
+            bases.tick_ms = 0x00010000u;
+            bases.qpc = 0;
+            bases.filetime = 126502272000000000ull;   /* 2001-11-15 00:00 UTC */
+            bases.rdtsc = 0;
+            xbox_det_begin(&bases);
+            g_doa3_det_boot = 1; g_doa3_pace_det = 1;
+            fprintf(stderr, "[DET-BOOT] controlled clock from boot (fixed bases)\n");
+            fflush(stderr);
+        }
+    }
     xbe_entry_point();
 
     fprintf(stderr, "\nxbe_entry_point returned (g_eax=0x%08X), fault-skips=%llu\n",

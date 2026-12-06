@@ -18,6 +18,11 @@ void training_status(TrainingStatus *out);
 /* Guest input-fiber boundaries; never called from a host input poll. */
 void training_input_begin(void);
 void training_input_end(void);
+/* rollback.163: around the pause check (pause 1) and the join check (0):
+ * the Co-Op partner's START pauses instead of a NEW CHALLENGER. */
+void training_coop_start_begin(int pause);
+void training_coop_start_end(void);
+void training_coop_select_reset(void);   /* rollback.167: before 0xCAAA0 */
 void training_reset(void);
 
 /* 0.1.12: a second controller drives the dummy. port is the guest port
@@ -34,6 +39,12 @@ int training_control_partner(void);
 /* Guest port of the human player in the current Sparring fight, or -1. */
 int training_human_port(void);
 int training_port_connected(int port);
+int training_side_port(int side);
+int training_fight_phase(void);    /* rollback.427 */
+void training_fight_tick(void);    /* rollback.430 */
+void training_fight_reset(void);
+int training_fight_live(void);   /* rollback.427: the port driving that life bar, or -1 */
+int training_fight_started(void);   /* rollback.461 */
 /* Side (0/1) of the human fighter in the current Sparring fight, or -1. */
 int training_human_side(void);
 

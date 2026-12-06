@@ -18,4 +18,11 @@ int ds4_has_rumble(int slot);
 /* "PS4 controller", "PS5 controller", or a DirectInput pad's product name. */
 const char *ds4_model_name(int slot);
 void ds4_translate(const DIJOYSTATE2 *raw, XINPUT_GAMEPAD *pad);
+/* rollback.337: which controller is in which slot, kept across restarts
+ * (DirectInput's instance GUID; doa3_input.ini [Input] DirectInput1-4).
+ * ds4_slot_guid: 1 if the slot holds or keeps one. ds4_pin: that
+ * controller goes to that slot (moved there if found elsewhere, or the
+ * slot kept for it until it comes). */
+int ds4_slot_guid(int slot, GUID *out);
+void ds4_pin(int slot, const GUID *id);
 #endif

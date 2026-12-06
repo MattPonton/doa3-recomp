@@ -1,9 +1,11 @@
 #include "game_audio.h"
 #include "audio_settings.h"
 #include "recomp/recomp_types.h"
+#include "audio/dsound_hle.h"
 #include "recomp/gen/xbe_layout.h"   /* DOA3_XBE_ID_JAPAN */
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 /* DOA3 3.1 (NTSC-J) audio state.
  *
@@ -53,6 +55,11 @@ static unsigned s_movie_wait;
 int game_audio_available(void)
 {
     extern unsigned g_doa3_frames_presented;
+    extern int netboot_active(void);
+    /* rollback.89: these levels are the game's own Options bytes in guest
+     * memory, the same on both netplay games: set them in the game's Options
+     * there (Master volume, outside the game, still works) */
+    if (netboot_active()) return 0;
     return g_doa3_frames_presented > 0;
 }
 
@@ -66,6 +73,11 @@ int game_audio_get(int channel)
 {
     int v;
     if (channel < 0 || channel > 2 || !game_audio_available()) return 80;
+    /* rollback.64: a change not yet applied (it is, at the next presented
+     * frame; while the menu pauses the game, not until it closes) reads back
+     * as the new value, so the menu shows it at once */
+    v = (int)InterlockedCompareExchange(&s_pending[channel], -1, -1);
+    if (v >= 0) return v;
     if (channel == GAME_AUDIO_MUSIC && InterlockedCompareExchange(&s_muting, 0, 0))
         return s_saved_music;
     v = (int)(int8_t)MEM8(ga_byte(channel));
@@ -75,7 +87,7 @@ int game_audio_get(int channel)
 void game_audio_request(int channel, int value)
 {
     if (channel < 0 || channel > 2) return;
-    value = (value + 2) / 5 * 5;                 /* the game's menu steps by 5 */
+    /* rollback.64: any whole percent (the game's own Options steps by 1) */
     if (value < 0) value = 0;
     if (value > 100) value = 100;
     InterlockedExchange(&s_pending[channel], value);
@@ -86,11 +98,36 @@ int game_audio_streamer_muting(void)
     return (int)InterlockedCompareExchange(&s_muting, 0, 0);
 }
 
+/* doa3.1-rollback diagnostic: each music channel's player handle, channel
+ * state (+8; 3 = playing) and the ADXT state byte (+1: 0 stop, 1 decode
+ * info, 2 prepare, 3 playing, 4 decode end, 5 play end, 6 error), logged on
+ * every change with whether the rollback clock runs. */
+static uint32_t s_bgm_adxt;
+void game_audio_bgm_watch(void)
+{
+    extern unsigned g_doa3_frames_presented;
+    extern volatile int g_xbox_det_active;
+    static uint32_t s_last[GA_BGM_COUNT][3]; static int s_init; static unsigned s_lines;
+    unsigned c;
+    for (c = 0; c < GA_BGM_COUNT; c++) {
+        uint32_t slot = GA_BGM_SLOTS + c * GA_BGM_STRIDE, h = MEM32(slot), ch = MEM32(slot + 8);
+        uint32_t st = (h && h < 0x08000000u) ? MEM8(h + 1) : 0xFFu;
+        if (s_init && (h != s_last[c][0] || ch != s_last[c][1] || st != s_last[c][2]) && s_lines < 80) {
+            s_lines++;
+            fprintf(stderr, "[BGM] frame %u: channel %u player %08X channel-state %u player-state %u (rollback clock %s)\n",
+                    g_doa3_frames_presented, c, h, ch, st, (ds_det_active() || g_xbox_det_active) ? "ON" : "off");
+            fflush(stderr);
+        }
+        s_last[c][0] = h; s_last[c][1] = ch; s_last[c][2] = st;
+    }
+    s_init = 1;
+}
 void game_audio_on_adxt_start(uint32_t adxt, uint32_t partition, uint32_t fid)
 {
     unsigned i;
     uint32_t f = (partition == GA_BGM_PART) ? fid : 0xFFFFFFFFu;
     if (!adxt) return;
+    if (partition == GA_BGM_PART) s_bgm_adxt = adxt;
     if (partition == GA_BGM_PART) {
         extern unsigned g_doa3_frames_presented;
         fprintf(stderr, "[BGM] frame %u: bgm.afs file %u started%s\n",
@@ -172,8 +209,29 @@ static void ga_unmute(void)
     fprintf(stderr, "[BGM] streamer mode: music restored to %d\n", s_saved_music);
 }
 
+/* rollback.154: the boot opening-movie skip holds the music level (which
+ * also sets the movies' volume) at 0 from the end of the Team NINJA movie
+ * until START is pressed on the opening, through the same mute and restore
+ * as streamer mode. Set by recomp_manual.c, game thread. */
+static volatile LONG s_boot_mute;
+/* rollback.157: in netplay the Options bytes are guest state, so the hold
+ * there silences this PC's output instead (audio_apply_volume), which
+ * nothing in the game reads. */
+volatile LONG g_audio_host_mute;
+void game_audio_boot_mute(int on)
+{
+    extern int netboot_active(void);
+    int net = netboot_active();
+    if (InterlockedExchange(&s_boot_mute, on ? 1 : 0) != (on ? 1 : 0))
+        fprintf(stderr, "[BGM] boot opening skip: %s %s\n", net ? "output" : "music",
+                on ? (net ? "silenced" : "held at 0") : "released");
+    InterlockedExchange(&g_audio_host_mute, net && on ? 1 : 0);
+}
+
 void game_audio_frame(void)
 {
+    {   extern void doa3_movie_hybrid_poll(void);
+        doa3_movie_hybrid_poll(); }   /* rollback.74: end of a host-decoded movie */
     LONG v;
     int want;
     if (!game_audio_available()) return;
@@ -202,6 +260,7 @@ void game_audio_frame(void)
     {   int movie = ga_licensed_movie();      /* always tracked, even with the option off */
         want = audio_streamer_mode_get() && (ga_licensed_playing() || movie);
     }
+    if (s_boot_mute) want = 1;
     if (want && !s_muted) ga_mute();
     else if (!want && s_muted) ga_unmute();
 }
@@ -225,7 +284,10 @@ int  game_audio_get(int channel) { (void)channel; return 80; }
 void game_audio_request(int channel, int value) { (void)channel; (void)value; }
 int  game_audio_streamer_muting(void) { return 0; }
 void game_audio_frame(void) {}
+volatile LONG g_audio_host_mute;
+void game_audio_boot_mute(int on) { (void)on; }
 void game_audio_on_adxt_start(uint32_t a, uint32_t p, uint32_t f) { (void)a; (void)p; (void)f; }
+void game_audio_bgm_watch(void) {}
 void game_audio_on_movie_start(uint32_t index) { (void)index; }
 void game_audio_before_save(void) {}
 void game_audio_after_save(void) {}

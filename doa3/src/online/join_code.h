@@ -30,6 +30,11 @@ int join_code_make(const join_endpoint *eps, int n, char out[JOIN_CODE_LEN]);
  * `max` endpoints; returns how many, 0 if the text is neither. */
 int join_code_parse(const char *text, uint16_t default_port, join_endpoint *out, int max);
 
+/* rollback.220: the same with a session secret (24 bits, 0 = none) as a
+ * last group; parse gives it back (0 when the code has none). */
+int join_code_make_tok(const join_endpoint *eps, int n, uint32_t token, char out[JOIN_CODE_LEN]);
+int join_code_parse_tok(const char *text, uint16_t default_port, join_endpoint *out, int max, uint32_t *token);
+
 /* Helpers. */
 int  join_endpoint_from_text(const char *ipv4, uint16_t port, join_endpoint *out);
 void join_endpoint_text(const join_endpoint *ep, char out[32]);

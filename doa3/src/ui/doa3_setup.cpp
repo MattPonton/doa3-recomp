@@ -1,4 +1,5 @@
 #include "doa3_setup.h"
+#include "../game/doa3_title.h"   /* rollback.482: DOA3_GAME_TITLE */
 
 #include "xbe_layout.h"   /* DOA3_XBE_REGION */
 #include "imgui.h"
@@ -59,7 +60,7 @@ void Browse()
     ofn.lpstrFilter = L"Xbox disc image (*.xiso, *.iso)\0*.xiso;*.iso\0All files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = L"Select your Dead or Alive 3 disc image";
+    ofn.lpstrTitle = L"Select your " DOA3_GAME_TITLE_W L" disc image";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&ofn)) SetImage(file);
 }
@@ -174,14 +175,14 @@ void Draw(bool *quit)
                             ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Always);
 
-    ImGui::Begin("Dead or Alive 3 - Game files", nullptr,
+    ImGui::Begin(DOA3_GAME_TITLE " - Game files", nullptr,
                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
                  ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings);
 
     if (g_state == ST_PICK) {
-        ImGui::TextWrapped("The Dead or Alive 3 game files are not installed yet.");
+        ImGui::TextWrapped("The " DOA3_GAME_TITLE " game files are not installed yet.");
         ImGui::Spacing();
-        ImGui::TextWrapped("Select your Dead or Alive 3 (" DOA3_XBE_REGION " release) Xbox disc image in .xiso "
+        ImGui::TextWrapped("Select your " DOA3_GAME_TITLE " (" DOA3_XBE_REGION " release) Xbox disc image in .xiso "
                            "or .iso format and then click Add. "
                            "This only happens once and needs about 4 GB of free space.");
         ImGui::Spacing();
@@ -270,7 +271,7 @@ extern "C" int doa3_setup_run(HWND hwnd, const WCHAR *assets_dir)
     if (!hwnd || !CreateDevice()) {
         DestroyDevice();
         MessageBoxW(hwnd, L"Could not start Direct3D 11 for the setup screen.",
-                    L"Dead or Alive 3", MB_ICONERROR);
+                    DOA3_GAME_TITLE_W, MB_ICONERROR);
         return 0;
     }
 

@@ -146,6 +146,8 @@ static BOOL CALLBACK found_pad(const DIDEVICEINSTANCEA *info, void *context)
         if (s_pads[i].known && IsEqualGUID(&s_pads[i].id, &info->guidInstance)) { slot = i; break; }
     if (slot < 0) for (int i = 0; i < 4; ++i)
         if (!s_pads[i].known) { slot = i; break; }
+    if (slot < 0) for (int i = 0; i < 4; ++i)   /* rollback.337: a slot kept for a controller that is not here */
+        if (!s_pads[i].device && !s_pads[i].seen) { slot = i; s_pads[i].known = 0; break; }
     if (slot < 0) return DIENUM_CONTINUE;
     s_pads[slot].seen = 1;
     if (s_pads[slot].device) return DIENUM_CONTINUE;
@@ -192,6 +194,33 @@ static BOOL CALLBACK found_pad(const DIDEVICEINSTANCEA *info, void *context)
         fprintf(stderr, "[INPUT] DirectInput controller %d connected: %s (vendor %04X product %04X, axes %02X)\n",
             slot + 1, info->tszProductName, vendor, product, s_pads[slot].axes);
     return DIENUM_CONTINUE;
+}
+
+int ds4_slot_guid(int slot, GUID *out)
+{
+    if (slot < 0 || slot >= 4 || !s_pads[slot].known) return 0;
+    *out = s_pads[slot].id;
+    return 1;
+}
+void ds4_pin(int slot, const GUID *id)
+{
+    int i;
+    if (slot < 0 || slot >= 4 || !id) return;
+    if (s_pads[slot].known && IsEqualGUID(&s_pads[slot].id, id)) return;
+    for (i = 0; i < 4; ++i)
+        if (i != slot && s_pads[i].known && IsEqualGUID(&s_pads[i].id, id)) {
+            /* found in another slot (an earlier scan put it there): swap */
+            char tmp[sizeof s_pads[0]];
+            memcpy(tmp, &s_pads[i], sizeof tmp);
+            memcpy(&s_pads[i], &s_pads[slot], sizeof tmp);
+            memcpy(&s_pads[slot], tmp, sizeof tmp);
+            fprintf(stderr, "[INPUT] controller slot %d -> %d (as saved)\n", i + 1, slot + 1);
+            return;
+        }
+    if (!s_pads[slot].device) {   /* not here yet: keep the slot for it */
+        s_pads[slot].id = *id;
+        s_pads[slot].known = 1;
+    }
 }
 
 void ds4_devices_changed(void)

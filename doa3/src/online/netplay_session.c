@@ -18,6 +18,7 @@
 #include "kernel/kernel.h"
 #include "xbox_det.h"
 #include "xbe_layout.h"
+#include "audio/dsound_hle.h"   /* ds_det_*: buffer status per lockstep frame */
 
 /* Every guest address and function in this file is 3.0's (DOA3 NTSC-U).
  * On any other XBE, sessions refuse to start, so nothing here can write
@@ -29,10 +30,6 @@ void sub_000BB270(void);                       /* rebuilds the per-port button m
 #define NETPLAY_SUPPORTED 0
 #endif
 void doa3_netplay_force_pads(uint32_t mask);   /* recomp_manual.c */
-void mcpx_apu_det_begin(uint64_t xgscnt_base); /* apu_core.c: chip stepped per frame */
-uint64_t mcpx_apu_xgscnt_now(void);
-void mcpx_apu_det_end(void);
-void mcpx_apu_det_frame(void);
 
 #define GAME_MODE_VA   0x0047E723u
 #define GAME_MODE_VS   4
@@ -172,7 +169,7 @@ typedef struct {
     uint8_t        save[SAVE_LEN];
     uint8_t        joiner_layout[10];
     uint8_t        joiner_laysel;
-    uint64_t       xgscnt;        /* APU sample counter (100 ns units) at frame 0 */
+    uint64_t       xgscnt;        /* unused (was the APU sample counter); kept for the wire and replay formats */
     uint8_t       *sync;          /* concatenated k_sync bytes */
     uint32_t       sync_len;
 } np_params;
@@ -192,7 +189,7 @@ typedef struct {
  * both pads and the digest the recording saw, so a replay can say exactly
  * where it stopped matching. */
 #define RP_MAGIC   "DOA3REP1"
-#define RP_VERSION 2u
+#define RP_VERSION 3u
 typedef struct {
     np_pad   in[2];
     uint64_t digest;
@@ -391,7 +388,7 @@ static void make_local_params(np_params *p, const uint8_t *joiner_layout, uint8_
     QueryPerformanceCounter(&q);
     p->seed = (uint32_t)q.QuadPart ^ (uint32_t)(q.QuadPart >> 32) ^ GetTickCount();
     xbox_det_current_bases(&p->bases);
-    p->xgscnt = mcpx_apu_xgscnt_now();
+    p->xgscnt = 0;
     guest_read(SAVE_VA, p->save, SAVE_LEN);
     if (joiner_layout) {
         memcpy(p->joiner_layout, joiner_layout, 10);
@@ -522,6 +519,7 @@ static void write_replay(void)
     fwrite(&s_params.bases.tick_ms, 4, 1, f);
     fwrite(&s_params.bases.qpc, 8, 1, f);
     fwrite(&s_params.bases.filetime, 8, 1, f);
+    fwrite(&s_params.bases.rdtsc, 8, 1, f);
     fwrite(&s_params.xgscnt, 8, 1, f);
     fwrite(s_params.save, 1, SAVE_LEN, f);
     fwrite(s_params.joiner_layout, 1, 10, f);
@@ -569,6 +567,7 @@ static const char *load_replay(const char *path, np_replay *r)
     RD(&r->params.bases.tick_ms, 4);
     RD(&r->params.bases.qpc, 8);
     RD(&r->params.bases.filetime, 8);
+    RD(&r->params.bases.rdtsc, 8);
     RD(&r->params.xgscnt, 8);
     RD(r->params.save, SAVE_LEN);
     RD(r->params.joiner_layout, 10);
@@ -594,7 +593,7 @@ out:
 
 static void end_session(void)
 {
-    mcpx_apu_det_end();
+    ds_det_end();
     xbox_det_end();
     if (s_active_role == NP_ROLE_JOINER) {
         guest_write(SAVE_VA, s_save_backup, SAVE_LEN);
@@ -665,7 +664,7 @@ static void begin_session(void)
     s_last_scrst = MEM8(SCRST_VA);
     s_transitions = 0;
     xbox_det_begin(&s_params.bases);
-    mcpx_apu_det_begin(s_params.xgscnt);
+    ds_det_begin();
     s_state = NP_STATE_ACTIVE;
 }
 
@@ -883,7 +882,7 @@ frame:
         pad_to_guest(p, &zero, 0);
     }
     xbox_det_frame();
-    mcpx_apu_det_frame();
+    ds_det_frame();
     s_frame++;
 }
 
@@ -926,7 +925,13 @@ void netplay_set_armed(int armed, int role)
 int netplay_armed(void)  { return s_armed; }
 void netplay_set_mirror(int on) { s_mirror = on ? 1 : 0; }
 int netplay_mirror(void) { return s_mirror; }
-int netplay_active(void) { return s_state == NP_STATE_ACTIVE; }
+/* rollback.89: netplay from boot counts too (Photo Mode's camera, the
+ * Sparring tools, frame advance and the like stay off on both games) */
+int netplay_active(void)
+{
+    extern int netboot_active(void);
+    return s_state == NP_STATE_ACTIVE || netboot_active();
+}
 void netplay_set_record(int on) { s_record = on ? 1 : 0; }
 int netplay_record(void) { return s_record; }
 
@@ -994,8 +999,8 @@ void netplay_local_layout(uint8_t layout[10], uint8_t *laysel)
 /* Blob layout: magic, seed, clock bases, APU counter, save image, port-1
  * layout, then the fight-state regions. Little-endian, packed by hand so
  * the two machines agree whatever their compilers pad. */
-#define BLOB_MAGIC "DOA3PRM1"
-#define BLOB_HEAD  (8 + 4 + 4 + 8 + 8 + 8 + SAVE_LEN + 10 + 1 + 4)
+#define BLOB_MAGIC "DOA3PRM2"
+#define BLOB_HEAD  (8 + 4 + 4 + 8 + 8 + 8 + 8 + SAVE_LEN + 10 + 1 + 4)
 
 static void put32(uint8_t *d, uint32_t v) { memcpy(d, &v, 4); }
 static void put64(uint8_t *d, uint64_t v) { memcpy(d, &v, 8); }
@@ -1019,6 +1024,7 @@ int netplay_params_capture(const uint8_t **blob, uint32_t *len,
     put32(d, s_params.bases.tick_ms);         d += 4;
     put64(d, s_params.bases.qpc);             d += 8;
     put64(d, s_params.bases.filetime);        d += 8;
+    put64(d, s_params.bases.rdtsc);           d += 8;
     put64(d, s_params.xgscnt);                d += 8;
     memcpy(d, s_params.save, SAVE_LEN);       d += SAVE_LEN;
     memcpy(d, s_params.joiner_layout, 10);    d += 10;
@@ -1057,6 +1063,7 @@ int netplay_params_load(const uint8_t *blob, uint32_t len)
     s_params.bases.tick_ms = get32(s);        s += 4;
     s_params.bases.qpc = get64(s);            s += 8;
     s_params.bases.filetime = get64(s);       s += 8;
+    s_params.bases.rdtsc = get64(s);          s += 8;
     s_params.xgscnt = get64(s);               s += 8;
     memcpy(s_params.save, s, SAVE_LEN);       s += SAVE_LEN;
     memcpy(s_params.joiner_layout, s, 10);    s += 10;

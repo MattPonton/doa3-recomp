@@ -5,10 +5,12 @@ set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/third_party/imgui)
 
 add_library(doa3_ui STATIC
     doa3_ui.cpp
+    pause_menu.cpp
     combat_overlay.cpp
     combat_world.cpp
     performance_overlay.cpp
     doa3_setup.cpp
+    ui_sprites.cpp
     ${IMGUI_DIR}/imgui.cpp
     ${IMGUI_DIR}/imgui_draw.cpp
     ${IMGUI_DIR}/imgui_tables.cpp

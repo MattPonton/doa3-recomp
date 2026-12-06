@@ -34,6 +34,22 @@ void join_endpoint_text(const join_endpoint *ep, char out[32])
     sprintf(out, "%u.%u.%u.%u:%u", ep->ip[0], ep->ip[1], ep->ip[2], ep->ip[3], (unsigned)ep->port);
 }
 
+/* rollback.220: a session secret may follow as a last group of 4 symbols
+ * (24 bits): XXXXXXXX[-XXXXXXXX]-TTTT. The host's game refuses anyone
+ * without its current one, so a code learned once does not work later. */
+int join_code_make_tok(const join_endpoint *eps, int n, uint32_t token, char out[JOIN_CODE_LEN])
+{
+    int i, pos;
+    n = join_code_make(eps, n, out);
+    token &= 0xFFFFFFu;
+    if (!n || !token) return n;
+    pos = (int)strlen(out);
+    out[pos++] = '-';
+    for (i = 3; i >= 0; i--) { out[pos + i] = k_alpha[token & 63]; token >>= 6; }
+    out[pos + 4] = 0;
+    return n;
+}
+
 int join_code_make(const join_endpoint *eps, int n, char out[JOIN_CODE_LEN])
 {
     int k, i, pos = 0;
@@ -54,9 +70,15 @@ int join_code_make(const join_endpoint *eps, int n, char out[JOIN_CODE_LEN])
 
 int join_code_parse(const char *text, uint16_t default_port, join_endpoint *out, int max)
 {
+    return join_code_parse_tok(text, default_port, out, max, NULL);
+}
+
+int join_code_parse_tok(const char *text, uint16_t default_port, join_endpoint *out, int max, uint32_t *token)
+{
     char clean[24];
     int n = 0, i, k, neps;
     const char *s = text;
+    if (token) *token = 0;
     if (!text || !out || max < 1) return 0;
     while (*s == ' ' || *s == '\t') s++;
     /* a dotted address, with or without :port */
@@ -81,11 +103,21 @@ int join_code_parse(const char *text, uint16_t default_port, join_endpoint *out,
      * group boundary is fixed by position: 8 symbols, optional dash, 8 symbols */
     for (; *s; s++) {
         if (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') continue;
-        if (n == 8 && *s == '-') continue;
-        if (n >= 16) return 0;
+        if ((n == 8 || n == 16) && *s == '-') continue;
+        if (n >= 20) return 0;
         clean[n++] = *s;
     }
-    if (n != 8 && n != 16) return 0;
+    if (n != 8 && n != 16 && n != 12 && n != 20) return 0;
+    if (n == 12 || n == 20) {   /* rollback.220: the session secret */
+        uint32_t t = 0;
+        for (i = n - 4; i < n; i++) {
+            const char *p = strchr(k_alpha, clean[i]);
+            if (!p || !clean[i]) return 0;
+            t = (t << 6) | (uint32_t)(p - k_alpha);
+        }
+        if (token) *token = t;
+        n -= 4;
+    }
     neps = n / 8;
     if (neps > max) neps = max;
     for (k = 0; k < neps; k++) {

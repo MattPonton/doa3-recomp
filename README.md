@@ -2,7 +2,8 @@
 
 A native Windows port of the original Xbox **Dead or Alive 3**, made by
 translating the game's executable into C and running it on a purpose-built
-runtime (kernel, Direct3D 11 renderer, XAudio2 audio, input and networking).
+runtime (kernel, Direct3D 11 renderer, DirectSound on OpenAL Soft, input and
+networking).
 No emulator is involved.
 
 This fork targets the **JAPAN release** (Redump's name for the disc; title ID
@@ -13,17 +14,28 @@ that version. Changes to how the game plays are optional **Dip Switches**, all
 off by default; a few small changes are always on (see
 [Changes to the game](#changes-to-the-game)).
 
-**Status:** v1.0.0 — every game mode is playable, with menus and HUD matched
-to hardware at 16:9, 21:9 and 32:9. Audio is not yet 1:1 with hardware and is
-still being worked on. Rollback netcode is the next goal; work also continues
-on performance for low-end PCs.
+**Status:** v2.0.0 — every game mode is playable, with menus and HUD matched
+to hardware at 16:9, 21:9 and 32:9, and audio 1:1 with the Xbox. Online play
+uses rollback netcode for up to four players, with spectating and saved
+replays. DEAD OR ALIVE 2 ULTIMATE and DEAD OR ALIVE 3++ costumes can be
+imported, and the DEAD OR ALIVE 3++ mod can be installed and played as its own
+game version. Work continues on performance for low-end PCs.
 
 ## Features
 
 - Native x86-64 Windows executable
 - Windowed or borderless fullscreen
 - Aspect ratios: 4:3 (full screen or anamorphic), 16:9, 21:9 and 32:9
-- Internal resolution 1x (480p), 2x (960p), 3x (1440p) or 4x (1920p)
+- Internal resolution 1x (480p), 2x (960p), 3x (1440p), 4x (1920p) or 5x
+  (2400p), and sharper stage reflections (up to 8x)
+- Online play with rollback netcode: rooms for up to four players (VS
+  Singles, VS Tag, CO-OP Time Attack, CO-OP Survival, Sparring and Free Play),
+  public or private with a PIN, joined through a room list or a room code;
+  spectators are supported; matches saved as replays
+- DEAD OR ALIVE 2 ULTIMATE costumes, imported from your own DOA2U disc image
+- DEAD OR ALIVE 3++ (version 1.49 only): install the mod from its disc image
+  and choose it as the game version; its costumes can be imported for both
+  versions
 - Keyboard, Xbox, PS4 (DualShock 4) and PS5 (DualSense, DualSense Edge)
   controllers, plus other DirectInput controllers such as arcade sticks and
   fight pads, up to four players, with per-player bindings and rumble (Xbox,
@@ -34,16 +46,16 @@ on performance for low-end PCs.
   stage select, Random picking alternate and storage costumes, shared
   costumes, left stick in menus, menu pixel offset, Stage Select world map
   locations, ledge fall damage on Lorelei, replay and winner pose only on a
-  match's final round)
+  match's final round, skipping straight to PRESS START at boot)
 - The game's own gamma, brightness and contrast settings (Options > Video >
   Regulator) work as on hardware
 - Sparring: record and replay the dummy's inputs, give the dummy (or, in Tag
   Sparring, your tag partner) to a second controller, hold the Stagger
   Escape value, and a move info (frame data) display
-- Photo Mode: free camera, hide either fighter or the HUD, and screenshots
-  (PNG) at render resolution, without the overlay
-- Check for updates at boot (General tab; announces a newer release, never
-  downloads anything) and an adjustable Escape-menu size (Video tab)
+- Photo Mode: free camera (with roll), hide either fighter or the HUD, and
+  screenshots (PNG) at render resolution, without the overlay
+- Check for updates at boot (Game screen; announces a newer release, never
+  downloads anything)
 
 ## Getting started
 
@@ -55,7 +67,9 @@ on performance for low-end PCs.
    starts normally (the window closes and reopens once while it restarts).
 
 Game files are **not** included and are never downloaded. You need your own
-legally obtained copy.
+legally obtained copy. The same goes for the optional imports under **Game**
+in the Escape menu: DEAD OR ALIVE 2 ULTIMATE costumes come from your own DOA2U
+disc image, and DEAD OR ALIVE 3++ from its own disc image.
 
 Files the port keeps next to `DOA3.exe`:
 
@@ -64,30 +78,46 @@ Files the port keeps next to `DOA3.exe`:
 | `doa3_settings.ini` | Video, audio and general settings |
 | `doa3_input.ini` | Controller and keyboard bindings |
 | `HDD\D\` | The game files copied from your disc image |
-| `HDD\E\UDATA\54430001\` | The game's save data |
+| `HDD\D_2U\` | Imported DEAD OR ALIVE 2 ULTIMATE costume archives |
+| `HDD\D_3PP\` | DEAD OR ALIVE 3++ files and its imported `costumes.afs` |
+| `HDD\E\TDATA\54430001\` | The game's save data and storage costumes (DEAD OR ALIVE 3++: `54430000`) |
+| `HDD\NETPLAY\` | A separate save folder used during netplay, so online matches never touch your own save |
+| `Replays\` | Saved netplay sessions |
 | `Screenshots\` | Screenshots |
 | `Snapshots\` | Game memory snapshots (developer tool); kept between launches |
 | `doa3_log.txt` | Log, only when **Write log files** is on |
+| `doa3_netplay_log.txt` | The log of a netplay session, replay or spectated match, only when **Write log files** is on (kept apart so a later offline run does not overwrite it) |
 | `Diagnostics\` | Developer captures, only when diagnostics are on; cleared at each launch |
 | `ShaderCache\` | Compiled shaders, kept so later launches start faster; safe to delete |
 
 ## Settings (Escape menu)
 
-Press **Escape** at any time to open the settings overlay. Its tabs are
-**General**, **Controls**, **Video**, **Audio**, **Photo Mode** and
-**Sparring**. Most tabs have **Reset to defaults** and **Save** buttons;
-changes apply immediately, and **Save** keeps them for the next launch.
-Hover over a **(?)** for an explanation of a setting. While the menu is
+Press **Escape** (or **L3 + R3** on a controller) at any time to open the
+menu: a list over the game with **Game**, **Online**, **Display**,
+**Sound**, **Controls**, **Photo Mode**, **Sparring** and **Quit** (it asks first:
+the row turns red and **Left / Right** picks No or Yes); Escape closes it. Use the arrow keys
+or the d-pad to choose, **Left / Right** to change a setting, **Enter / A** to
+select and **Escape / B** to go back; the mouse works too. The line under
+the list explains the selected setting. Changes apply immediately and are
+saved when you leave the screen; each screen has **Reset to defaults**.
+The menu opens on the screen it was closed on (the main list instead, if
+that screen no longer applies, such as Sparring after leaving Sparring);
+hold **Escape** or **L3 + R3** for three seconds to jump to the main list.
+While the menu is
 closed, the mouse pointer hides after a second without moving and comes back
 when you move the mouse.
 
-### General
+### Game
 
-- **Exit Game** closes the game, the same as Alt+F4.
+- **Game version** (shown once DEAD OR ALIVE 3++ is installed): DEAD OR ALIVE
+  3 (JAPAN) or DEAD OR ALIVE 3++. Each keeps its own save. Changing it offers
+  to restart the game as that version right away.
+- **Pause while this menu is open** (off by default): holds the game and its
+  sound while the menu is open, movies included. Never during online play.
 - **Check for updates at boot** (on by default): asks GitHub whether a newer
-  release exists and shows a short notice over the game if so, with a link to
-  the release page. Nothing is downloaded or installed. **Check now** checks
-  again.
+  release exists and shows a short notice over the game if so; **Open the
+  release page** appears when there is one. Nothing is downloaded or
+  installed. **Check for updates now** checks again.
 
 **Dip Switches** change how the game itself behaves. Every switch is off by
 default, so with none set the game plays exactly as on an Xbox. They take
@@ -99,7 +129,7 @@ effect immediately and are saved in the `[DipSwitches]` section of
 | Random is default stage option | Stage Select opens with the cursor on Random (every mode, Tag and Team Battle included). A stage the game remembers (returning to Stage Select after a match) is kept. |
 | Random includes alternate costume colors from disc | Random on Character Select can pick alternate colors and hairstyles, and Time Attack and Survival opponents can get them too. |
 | Random includes costumes from storage | Random can pick custom costumes from the TDATA folder, and Time Attack and Survival opponents can get them too. |
-| Players can select the alternate colors of the same costume | Both players can highlight the same costume as long as an alternate version of it is available. |
+| Players can select the alternate colors of the same costume | Both players can highlight the same costume as long as an alternate version is available and is unique enough. Alternates that only change the hairstyle count as the same costume. |
 | Left Stick enabled for menu navigation | The left stick moves menu cursors as well as the directional pad. Fights are unchanged. |
 | Fix offset of menu layout | The game draws its UI one pixel right of and below where it belongs (hidden by a CRT's overscan). This removes the one-pixel gap. |
 | Fix World Map locations on Stage Select | Beach's marker on the Stage Select world map sits at Aqua Palace's location. This swaps the two locations. |
@@ -107,6 +137,23 @@ effect immediately and are saved in the `[DipSwitches]` section of
 | Only show replay on final round | Only the round that decides a match shows the replay after the round ends. |
 | Only show winner on final round | Only the round that decides a match shows the win pose after the round ends. |
 | Unlock all characters, costumes and Theater movies | Every character, costume and Theater movie is available in the menus. Your save is not changed; turn it off to go back to what you have unlocked. The credits movie is not unlocked by this; it still depends on your own save. |
+| Skip to Press Start screen at boot | NOW LOADING shows briefly in place of the legal text, and the TECMO logo, the Team NINJA movie and the first opening movie are skipped, so the game reaches PRESS START in moments. |
+
+**DEAD OR ALIVE 3++**: only version 1.49 is supported. **Install DEAD OR
+ALIVE 3++** takes the mod's disc image (its other files must be the DEAD OR
+ALIVE 3 (JAPAN) disc's) and copies
+its own files into `HDD\D_3PP`, with its costumes when the image has them.
+**Import costumes** brings in the 3++ costumes on their own, from the disc
+image or from `costumes.afs`. They appear on both game versions: some as new
+X / Y / L options on the disc costumes, the rest as new costume slots after
+any DEAD OR ALIVE 2 ULTIMATE ones. On DEAD OR ALIVE 3 (JAPAN), Tina's first
+costume and its X option use 3++'s updated textures. Each row turns into a
+**Remove** row once installed or imported.
+
+**DEAD OR ALIVE 2 ULTIMATE**: **Import costumes** copies the costume
+archives from your DOA2U disc image (about 800 MB). The costumes are
+converted when first used and are listed after your unlocked DEAD OR ALIVE 3
+costumes, with their alternates on X / Y / L.
 
 **Logging** is what a bug report needs:
 
@@ -118,21 +165,32 @@ effect immediately and are saved in the `[DipSwitches]` section of
 ### Controls
 
 - **Input only when focused**: ignore input while another window is active.
-- **Capture gameplay input in Escape menu** (on by default): while the menu is
-  open, controllers drive the menu and the game sees no input. Turn it off to
-  keep playing behind the menu.
-- **Player 1–4** tabs: choose a device (Automatic, keyboard or a specific
-  controller) and the Xbox controller type, then click a row to rebind it.
-  The device list shows only connected controllers, numbered per model
-  when more than one of a kind is connected.
-  Right-click a binding to clear it. Player 1 defaults to Automatic; Players
-  2–4 default to None until assigned. A controller's **Reset to defaults**
-  puts White on LB and Black on RB. With **Keyboard** chosen, **Reset to
-  defaults** loads a keyboard layout: W / A / S / D for the directional pad,
-  Enter and Backspace for Start and Back, K / L over M / comma for X / Y over
-  A / B, semicolon for Black, J for White, N and period for the left and right
-  triggers, T / G / F / H for the left stick and the arrow keys for the right
-  stick.
+- While the menu is open, every player's controller operates it and the game
+  sees no input. A player on the keyboard can use the keys they set for the
+  D-pad (or left stick), A, B and the other buttons.
+- **Screenshot key** (F12 by default): select it, then press the key to use
+  (Escape cancels); **Delete** / **X** puts it back to F12. L3 + RB on a
+  controller also takes a screenshot.
+- **Players** — **Player 1–4**: each row shows the device that player uses and
+  opens that player's screen:
+  - **Input device** opens the list of devices (Automatic, None, Keyboard and
+    each connected controller, numbered per model when more than one of a
+    kind is connected). It shows which player has each controller; choosing
+    one another player chose moves it to this player and leaves that player
+    with None. Player 1 defaults to Automatic; Players 2–4 default to None.
+  - **Xbox controller type**: Duke, Controller S or Fight Stick.
+  - One row per control: select it, then press the key or control to use
+    (Escape cancels). **Delete** / **X** or a right-click clears a binding.
+  - **Reset to defaults** resets this player's bindings. A controller's
+    defaults put White on LB and Black on RB. With **Keyboard** chosen, it
+    loads a keyboard layout: W / A / S / D for the directional pad, Enter and
+    Backspace for Start and Back, K / L over M / comma for X / Y over A / B,
+    semicolon for Black, J for White, N and period for the left and right
+    triggers, T / G / F / H for the left stick and the arrow keys for the
+    right stick.
+
+  Changes apply at once and are saved to `doa3_input.ini` with **Save** (or
+  when you leave the player's screen with Escape / B).
 
 **Controller shortcuts** (any connected controller, Xbox names; PlayStation:
 L3 / R3 / L1 / R1 / Triangle):
@@ -140,48 +198,61 @@ L3 / R3 / L1 / R1 / Triangle):
 | Buttons | Does |
 | --- | --- |
 | L3 + R3 | Open or close the Escape menu |
-| LB / RB | Previous / next tab, while the menu is open |
 | L3 + RB | Take a screenshot |
 | L3 + Y | Show or hide the performance overlay |
 
-They don't fire while a binding is being captured. The buttons also reach the
-game as usual.
+They don't fire while a binding is being captured, and they never reach the
+game: while L3 is held, the game does not see L3, R3, R1 or Y on that
+controller.
 
-### Video
+### Display
 
-**Window type** (windowed / borderless fullscreen), **Aspect ratio** and
-**Internal resolution**; **Menu size** scales this settings menu (100–250 %),
-and **Show performance overlay** shows frame rate and frame times.
+- **Window type** (windowed / borderless fullscreen) and **Monitor**.
+- **Aspect ratio**: 4:3 (full screen or anamorphic), 16:9, 21:9 or 32:9.
+- **Internal resolution**: 1x to 5x.
+- **Reflection resolution**: 1x (the Xbox's own size, default), 2x, 4x or 8x
+  sharper stage reflections such as Ice Cave's. Reflections drawn at the
+  screen's size, such as Azuchi's, follow Internal resolution.
+- **Movie range**: Limited (default) shows the movies as the Xbox does; Full
+  gives deeper blacks and brighter whites.
+- **Performance overlay** shows frame rate and frame times.
 
-### Audio
+### Sound
 
 - **Master volume**: the PC port's overall output level, applied after the
-  game's own mix (including movies). 80% by default.
+  game's own mix (including movies). 50% by default.
 - **Game volume**: the game's own **Music**, **Sound effects** and **Voice**
-  settings, the same as Options > Audio Setting, in steps of 5. They are
-  stored in the game's save the next time the game saves.
+  settings, the same as Options > Audio Setting, as bars in 1% steps. They
+  are stored in the game's save the next time the game saves.
 - **Streamer mode**: silences "Nine Lives", "Amazing" and "Home Tonight"
   wherever they play (opening, credits, sound test) and restores your music
   level afterwards. Your saved music volume is never changed.
 
 ### Photo Mode
 
-- **Free camera**: move the camera freely while the fight keeps running (game
-  controls are paused while flying), with an adjustable speed; **Reset to game
-  camera** returns to the game's view.
+- **Free camera**: close the menu to fly while the fight keeps running (game
+  controls are paused while flying). Keyboard: W / A / S / D move, the mouse
+  looks, E / Q up and down, Shift fast, Ctrl slow, Z / C roll (both together
+  level the camera). Controller: left stick moves, right stick looks, RT / LT
+  up and down, D-pad up fast, D-pad down slow, LB / RB roll (both together
+  level it); the sticks follow the rolled view. **Camera speed** and **Near
+  clip** adjust it; **Reset to game camera** returns to the game's view. Not
+  available online.
 - **Hide Player 1 / Player 2 / UI**: hide either fighter or the game's HUD and
   menus (Escape always opens this menu so you can bring them back).
-- **Screenshots**: a hotkey (F12 by default, reassignable) saves a PNG at the
-  render resolution, without this menu, to `Screenshots\`. A short notice in
+- **Take screenshot** (or the screenshot key, F12 by default, set in
+  **Controls**) saves a PNG at the render resolution, without this menu, to `Screenshots\`. A short notice in
   the corner confirms it was saved (it is never in the picture).
+
+These last until the game is closed; **Reset to defaults** turns them all off.
 
 ### Sparring
 
-Available in offline Sparring only (the tab is grayed out elsewhere).
+Available in offline Sparring only (grayed out elsewhere).
 
 **Show Move Info** displays each attack's startup, active and recovery frames.
 
-**Dummy input recording**: three slots record up to ten seconds of dummy input
+**Dummy recording**: three slots record up to ten seconds of dummy input
 each; play a slot once or on a loop. **Record dummy** temporarily gives you
 control of the dummy with your normal bindings; **Escape** finishes the
 recording or stops playback. Directions play back relative to the dummy's
@@ -197,10 +268,40 @@ players share a team in Tag Battle, so two people can practice tag combos
 together.
 
 **Stagger Escape** shows each fighter's critical-stun mash value as 0–100 %
-(how fast a critical stun or guard break plays out). **Hold** fixes the value
-at the start of every frame, for the human player or the dummy, CPU or not.
+(how fast a critical stun or guard break plays out). **Hold Fighter 1 / 2**
+fixes the value (set on the row under it) at the start of every frame, for the human player or the dummy, CPU or not.
 
-Online play from the original port is not available in this version.
+### Online
+
+Netplay uses rollback netcode: each game runs ahead on its own inputs and
+corrects itself when the other players' inputs arrive, so local controls stay
+responsive. Input delay is chosen automatically from the connection. Every
+player needs the same version of the application and the same game files.
+
+- **Online name**: the name the others see in rooms, on the player cards and
+  over your fighter.
+- **Create room**: the room type (VS Singles, VS Tag, CO-OP Time Attack,
+  CO-OP Survival, Sparring or Free Play), 2 to 4 players where the mode
+  allows, and Public or Private (a 4-digit PIN). Your room code is copied to
+  the clipboard to give to the others.
+- **Enter code**: join or watch a room by its code. The room list below shows
+  open public rooms (**Join**) and matches in progress (**Watch**).
+- **Replays**: saved sessions to play back. **Auto-save replays** saves every
+  netplay session to the `Replays` folder.
+
+The room screen shows the room code (with a copy button), the room's type and
+privacy, and a card per player: their name, Ready / Not ready, their
+connection (wired or Wi-Fi) and ping, and tags for players who have the
+DOA2U (**2U**) or 3++ (**3++**) costumes imported. Imported costumes are used
+in a session only when every player has them. The host can change **Room
+options** (Y) and kick players, and presses **Start netplay** once everyone is
+ready: every game restarts and plays from boot together, in a separate save
+folder (`HDD\NETPLAY`).
+
+While watching a match or a replay, Space / A pauses, Right / RT steps a frame
+while paused, and holding Right / RT fast-forwards. A spectator can save the
+match as a replay. If online play does not connect, allow `DOA3.exe` through
+Windows Firewall (Private and Public networks).
 
 ## Changes to the game
 
@@ -213,6 +314,10 @@ These are always on:
   creating the save file. This option can be changed in the game's Options'
   Video settings. Note: This does not affect 4:3 (Fullscreen) aspect ratio
   where the FMVs will play in their native 4:3 resolution.
+- **Imported costumes.** DEAD OR ALIVE 2 ULTIMATE and DEAD OR ALIVE 3++
+  costumes take the costume slots after the disc's (and their alternates the
+  free X / Y / L options), and play their costume's intros and win poses
+  like the matching disc costumes.
 - **Storage costumes (TDATA).** (1) Each character's costume limit was
   increased from 9 to 99. (2) Any costume can be given additional color
   options by adding `.X`, `.Y` or `.L` before the extension of the costume's
@@ -237,9 +342,10 @@ folder, move the game's folder somewhere you own (not Program Files or a
 synced OneDrive folder), or allow `DOA3.exe` in Windows Security >
 Ransomware protection > Controlled folder access or in your antivirus.
 
-Please open an issue with steps to reproduce. Turn on **General > Logging >
-Write log files** first and attach `doa3_log.txt`. Copy it before relaunching,
-since a new launch replaces it. For a graphics bug, also press **Create a
+Please open an issue with steps to reproduce. Turn on **Game > Logging >
+Write log files** first and attach `doa3_log.txt` (for an online problem,
+`doa3_netplay_log.txt`, from every player if possible). Copy it before
+relaunching, since a new launch replaces it. For a graphics bug, also press **Create a
 trace file** while it is on screen and attach the files from the
 `Diagnostics` folder. Pull requests are welcome.
 
@@ -265,8 +371,11 @@ trace file** while it is on screen and attach the files from the
 - Third-party libraries: [Dear ImGui](https://github.com/ocornut/imgui),
   [GekkoNet](https://github.com/HeatXD/GekkoNet),
   [miniupnpc](https://github.com/miniupnp/miniupnp),
+  [OpenAL Soft](https://github.com/kcat/openal-soft),
   [pl_mpeg](https://github.com/phoboslab/pl_mpeg) and
-  [stb_image_write](https://github.com/nothings/stb).
+  [stb_image_write](https://github.com/nothings/stb); the menu's
+  [Poppins](https://github.com/itfoundry/Poppins) font (SIL Open Font License,
+  `doa3/third_party/fonts`).
 
 ## Legal
 
@@ -283,4 +392,6 @@ The original source code in this repository is released under the
 [MIT License](LICENSE). Code derived from xemu keeps its original license,
 LGPL-2.1-or-later, as noted in those files' headers. Third-party libraries in
 `doa3/third_party` remain under their own licenses, included with each
-library.
+library. OpenAL Soft (LGPL-2.1) is linked statically into `DOA3.exe`; its
+complete source is in `doa3/third_party/openal-soft`, so the executable can
+be rebuilt against a modified copy.

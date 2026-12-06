@@ -317,7 +317,8 @@ static void ImGui_ImplWin32_UpdateMouseData(ImGuiIO& io)
     IM_ASSERT(bd->hWnd != 0);
 
     HWND focused_window = ::GetForegroundWindow();
-    const bool is_app_focused = (focused_window == bd->hWnd);
+    // DOA3 rollback.449: the window host's top-level window counts as ours (the game draws in its child)
+    const bool is_app_focused = (focused_window == bd->hWnd || focused_window == ::GetAncestor(bd->hWnd, GA_ROOT));
     if (is_app_focused)
     {
         // (Optional) Set OS mouse position from Dear ImGui if requested (rarely used, only when io.ConfigNavMoveSetMousePos is enabled by user)

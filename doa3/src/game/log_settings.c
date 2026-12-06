@@ -1,3 +1,4 @@
+#include <string.h>
 /**
  * Log settings (see log_settings.h).
  */
@@ -14,7 +15,11 @@ static int g_own_stderr = 0;   /* stderr was a console or absent, so it is ours 
 static void route_stderr(void)
 {
     if (g_own_stderr) {
-        freopen(g_enabled ? "doa3_log.txt" : "NUL", "w", stderr);
+        /* rollback.200: a netplay game (restarted with --netboot) logs to
+         * doa3_netplay_log.txt, so a replay or an offline run afterwards does
+         * not write over the session's log (Matt) */
+        const char *name = strstr(GetCommandLineA(), " --netboot ") ? "doa3_netplay_log.txt" : "doa3_log.txt";
+        freopen(g_enabled ? name : "NUL", "w", stderr);
         setvbuf(stderr, NULL, _IONBF, 0);
     }
     xbox_log_set_enabled(g_enabled);

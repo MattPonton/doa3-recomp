@@ -124,6 +124,7 @@ void xbox_InputSetActive(BOOL active);
 /* Free camera reads the physical pad while guest input remains neutral. */
 void xbox_InputSetCaptured(BOOL captured);
 DWORD xbox_InputGetRawState(XINPUT_STATE *state);
+DWORD xbox_InputGetMenuState(XINPUT_STATE *state);   /* rollback.337: every player's pad together */
 
 /**
  * Check if a controller is connected.

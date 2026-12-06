@@ -1,3 +1,4 @@
+#include "nv2a_targets.h"
 /*
  * NV2A PGRAPH → D3D11 Translator
  *
@@ -13,19 +14,39 @@
 
 #include "nv2a_pgraph_d3d11.h"
 #include "nv2a_regs.h"
+#include "nv2a_texture_signature.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <malloc.h>
 #include <math.h>
+#include <xmmintrin.h>
 
 /* D3D8 device — we include the full header for COM vtable access */
 #include "../d3d/d3d8_xbox.h"
 #include "../d3d/d3d8_swizzle.h"
 #include "nv2a_vertex_program.h"
 #include "../d3d/d3d8_nv2aff.h"
+#include "nv2a_geometry_cache.h"
+static NvGeometryCache g_geometry;
+/* Live A/B validation matched, but reuse regressed execution time. Keep the
+ * original preparation/upload path as default; bounded A/B may opt in. */
+static int force_geometry_rebuild=1;
+static uint64_t g_geometry_resident_draws;
+static int skip_replay_preparation;
+static uint64_t skipped_prep_batches,skipped_prep_indices,skipped_prep_inline_words;
+int pgraph_d3d11_skip_preparation(int skip)
+{ int old=skip_replay_preparation;skip_replay_preparation=skip!=0;return old; }
+void pgraph_d3d11_preparation_stats(uint64_t *batches,uint64_t *indices,uint64_t *inline_words)
+{ *batches=skipped_prep_batches;*indices=skipped_prep_indices;*inline_words=skipped_prep_inline_words; }
+int pgraph_d3d11_force_geometry_rebuild(int force)
+{ int old=force_geometry_rebuild;force_geometry_rebuild=force!=0;return old; }
+void pgraph_d3d11_geometry_stats(uint64_t *hits,uint64_t *misses,uint64_t *verts,uint64_t *resident)
+{ *hits=g_geometry.hits;*misses=g_geometry.misses;*verts=g_geometry.vertices_reused;*resident=g_geometry_resident_draws; }
 #include "../d3d/d3d8_combiners.h"
 #include "../d3d/d3d8_polygon_offset.h"
+#include "../d3d/d3d8_pipeline_checkpoint.h"
+#include "nv2a_renderer_checkpoint.h"
 #include "../game/debug_capture.h"
 #include "../game/debug_settings.h"
 #include "../game/video_settings.h"
@@ -168,14 +189,13 @@ static uint32_t nv2a_blend_to_d3d(uint32_t nv) {
  * ══════════════════════════════════════════════════════════════════════ */
 
 /* Inline vertex buffer - max 16K vertices per draw */
-#define MAX_INLINE_VERTS 16384
+#include "nv2a_pgraph_state.h"
+/* Limits shared with the pointer-free draw state. */
 /* Indexed / DRAW_ARRAYS batches. The snow stage's deformable ground is one
  * DrawIndexedVertices of far more than 16K indices; capping the index list
  * at the inline limit silently dropped the rest of the mesh (holes in the
  * snow). Kept separate from the inline cap, which sizes a 5-dword-per-vertex
  * accumulator. */
-#define MAX_IDX 65536
-#define INLINE_VERT_DWORDS 5  /* X, Y, U, V, Color */
 
 /* XYZRHW/diffuse/UV0 prefix; UV1 is used by two-texture vertex programs. */
 typedef struct {
@@ -186,119 +206,6 @@ typedef struct {
 } OutputVertex;
 
 static struct {
-    /* Draw state */
-    int in_draw;           /* Between BEGIN and END */
-    uint32_t draw_mode;    /* NV2A draw mode (0=end, 6=tristrip, etc.) */
-    int d3d_prim_type;     /* Translated D3D prim type */
-
-    /* Inline vertex accumulator */
-    uint32_t inline_data[MAX_INLINE_VERTS * INLINE_VERT_DWORDS];
-    uint32_t inline_count; /* Number of dwords accumulated */
-    uint32_t vert_stride;  /* Dwords per vertex (auto-detected) */
-    /* DOA3: inline vertex LAYOUT supplied by the recompiled D3D draw wrapper
-     * (sub_001B3760 in recomp_manual.c). The XDK never emits
-     * SET_VERTEX_DATA_ARRAY_FORMAT on this path, so the pgraph can't derive
-     * it from methods; the CPU-side FVF object holds the truth. Offsets are
-     * DWORD indices within a vertex; -1 = attribute absent. */
-    /* DOA3: the vertex count the guest passed to DrawVerticesUP, plus the
-     * dword count its shader object declares. The push buffer carries the
-     * attributes the DEVICE is set up to copy, which for the D3DX sprite path
-     * is neither the API stride nor what the shader object lists (position +
-     * diffuse + up to four texcoord sets). inline_count / this count is the
-     * only exact per-vertex stride available. 0 = no hint for this draw. */
-    uint32_t hint_verts;
-    uint32_t hint_declared_dw;
-    int layout_pos_dw;     /* dwords of position (2=XY, 3=XYZ, 4=XYZRHW) */
-    int layout_uv_off;     /* dword offset of texcoord0, or -1 */
-    int layout_color_off;  /* dword offset of diffuse (D3DCOLOR), or -1 */
-
-    /* Clear state */
-    uint32_t clear_color;
-    uint32_t clear_rect_h;  /* (width << 16) | x */
-    uint32_t clear_rect_v;  /* (height << 16) | y */
-
-    /* Render state cache */
-    int depth_test;
-    int depth_mask;        /* NV097_SET_DEPTH_MASK: depth writes enabled */
-    uint32_t depth_func;   /* NV097_SET_DEPTH_FUNC, GL constant 0x200..0x207 */
-    int blend_enable;
-    uint32_t blend_sfactor;
-    uint32_t blend_dfactor;
-    int cull_enable;
-    uint32_t cull_face;      /* 0x404 FRONT, 0x405 BACK, 0x408 BOTH */
-    uint32_t front_face;     /* 0x900 CW, 0x901 CCW */
-    int stencil_enable;
-    uint32_t stencil_mask, stencil_func, stencil_ref, stencil_func_mask;
-    uint32_t stencil_fail, stencil_zfail, stencil_zpass;
-    int alpha_test;
-    uint32_t alpha_func;   /* NV097_SET_ALPHA_FUNC, GL constant 0x200..0x207 */
-    uint32_t alpha_ref;    /* NV097_SET_ALPHA_REF, 0..255 */
-    uint32_t color_mask;
-    uint32_t line_width;      /* NV097_SET_LINE_WIDTH, 6.3 fixed point surface pixels */
-    uint32_t shader_prog;     /* NV097_SET_SHADER_STAGE_PROGRAM (0x1E70): 5 bits per stage, 1 = 2D projective */
-    uint32_t fog_enable, fog_mode, fog_gen, fog_color;   /* NV097_SET_FOG_* (0x2A4/0x29C/0x2A0/0x2A8) */
-    float    fog_param[3];    /* NV097_SET_FOG_PARAMS (0x9C0): bias, scale, - */
-    float    fog_plane[4];    /* NV097_SET_FOG_PLANE (0x9D0) */
-    uint32_t comb_factor0[8];
-    /* from doa3_pb_tss_marker: 0xA3<<24 | stage1-off<<17 | op<<12 | arg1<<6 | arg2 */
-    uint32_t gtss;
-    int      gtss_valid;
-    uint32_t comb_control;  /* NV097_SET_COMBINER_CONTROL: bits 7:0 = stage count */
-    /* Point sprites (the snow stage's falling snow). SET_POINT_PARAMS_ENABLE
-     * 0x0318, SET_POINT_SMOOTH_ENABLE 0x031C (the sprite-coordinate switch:
-     * the NV2A feeds a point's 0..1 coordinates to texture unit 3 only),
-     * SET_POINT_SIZE 0x043C in 1/8 pixel units, SET_POINT_PARAMS 0x0A30. */
-    uint32_t point_params_en, point_smooth, point_size;
-    float    point_params[8];
-    /* Stage-3 texture ops from the guest's TSS table (doa3_pb_tss_marker
-     * 0xA4 = colour, 0xA5 = alpha: op<<12 | arg1<<6 | arg2). */
-    uint32_t tss3_color, tss3_alpha;
-    int      tss3_valid;
-    /* Stage-1 ops (markers 0xA6 colour / 0xA7 alpha, same packing) and the
-     * guest's D3DRS_TEXTUREFACTOR (markers 0xA9 low 24 bits / 0xAA high 8).
-     * The push buffer's SET_COMBINER_FACTOR0 is NOT this value: the XDK's
-     * combiner compiler never completes in this port, so factor0 reads
-     * FFFFFFFF on every draw while the game's factor is e.g. 0x23FFFFFF. */
-    uint32_t tss1_color, tss1_alpha;
-    uint32_t tss0_alpha;               /* marker 0xAB: guest stage-0 ALPHAOP/args */
-    int      tss0_alpha_valid;
-    int      tss1_valid;
-    uint32_t tfactor_lo, tfactor_hi;
-
-    /* Viewport */
-    float vp_offset[4];
-    float vp_scale[4];
-    /* NV097_SET_WINDOW_CLIP_* (0x02B4/0x02C0/0x02E0): the hardware scissor.
-     * DOA3 programs it ~18.8k times per 2 s and it is what confines the
-     * character-select portrait to its window. */
-    uint32_t window_clip_type;
-    uint32_t window_clip_h[8];
-    uint32_t window_clip_v[8];
-    uint32_t surface_clip_h;
-    uint32_t surface_clip_v;
-    /* DOA3: depth range the fixed-function output is normalised with.
-     * SET_CLIP_MIN/MAX (0x0394/0x0398) are what the hardware clips z
-     * against; the zeta format (SET_SURFACE_FORMAT bits 7:4) gives the
-     * z-buffer range: Z16 = 65535, Z24S8 = 16777215. */
-    float    clip_min, clip_max;
-    uint32_t surface_fmt;
-
-    /* Texture state per stage (4 stages) */
-    struct {
-        uint32_t offset;     /* NV2A VRAM offset (method 0x1B00) */
-        uint32_t format;     /* Format register (method 0x1B04) */
-        uint32_t address;    /* Address modes: U bits 0-3, V bits 8-11 (0x1B08) */
-        uint32_t control0;   /* Control0 register (method 0x1B0C) */
-        uint32_t control1;   /* Control1: linear pitch in hi16 (method 0x1B10) */
-        uint32_t filter;     /* MIN bits 16-23, MAG bits 24-27 (method 0x1B14) */
-        uint32_t image_rect; /* Linear size: (width<<16)|height (method 0x1B1C) */
-        /* Palette for the indexed formats (method 0x1B20): bit 0 selects the
-         * context DMA, bits 3:2 the entry count (0=256, 1=128, 2=64, 3=32)
-         * and bits 31:6 the 64-byte-aligned offset of an A8R8G8B8 table. */
-        uint32_t palette;
-        int enabled;         /* Decoded from control0 bit 30 */
-    } tex[4];
-
     /* DOA3: dynamic texture created from guest RAM (the movie frame surface
      * and other linear textures the game renders from memory). Re-uploaded
      * every draw; recreated when offset/dims/format change. */
@@ -326,16 +233,19 @@ static struct {
         IDirect3DTexture8 *tex;
         uint32_t off, w, h, fmt, levels;
         uint32_t pal;       /* palette register this upload was expanded with */
-        int uploaded;       /* static source already uploaded */
+        int uploaded;       /* 0: upload needed, 1: valid, 2: validate after rewind */
+        uint8_t *source;    /* exact source of the last complete static upload */
+        uint32_t source_size, palette_size, source_fmt, source_pitch;
         uint32_t sig;       /* sampled fingerprint of level 0 at that upload */
-        uint32_t sig_frame; /* g_pg.frame the fingerprint was last verified in */
-        uint32_t last_frame;/* g_pg.frame of the last draw that bound it */
+        uint32_t sig_frame; /* g_pg_host.frame the fingerprint was last verified in */
+        uint32_t last_frame;/* g_pg_host.frame of the last draw that bound it */
         uint32_t streak;    /* consecutive frames it has been bound (diagnostics) */
-        uint32_t bytes;     /* host bytes held: D3D11 texture + D3D8 staging copy */
+        uint32_t bytes;     /* GPU + staging + reserved exact-source capacity */
     } texcache[TEXCACHE_N];
     int16_t  texhash[TEXCACHE_HASH_N];   /* slot index + 1, 0 = empty bucket */
     uint32_t texcache_bytes;             /* sum of .bytes over live slots */
     uint32_t frame;                      /* bumped once per pgraph_d3d11_flush */
+    uint64_t bulk_words;                 /* host-only count, no per-word instrumentation */
 
     /* Cached texture pointers */
     void *menu_texture;           /* IDirect3DTexture8* from Global.txd */
@@ -345,59 +255,31 @@ static struct {
     /* Stats */
     PgraphD3D11Stats stats;
 
-    /* Chyron scroll */
-    float chyron_scroll_offset;  /* Pixels to shift X for chyron text */
-
-    /* Transform program state.
-     *
-     * DOA3 draws its 3D screens with MODE_PROGRAM, so attribute 0 is an
-     * object-space position that only becomes screen space after the uploaded
-     * program runs. `attr_fmt` is the authoritative inline vertex layout from
-     * SET_VERTEX_DATA_ARRAY_FORMAT, which this title does emit (the previous
-     * title did not, hence the wrapper-supplied fallback layout above). */
-    Nv2aVertexProgram vp;
-    uint32_t xform_mode;        /* NV097_SET_TRANSFORM_EXECUTION_MODE */
-    uint32_t attr_fmt[16];      /* SET_VERTEX_DATA_ARRAY_FORMAT per slot */
-    int      attr_fmt_seen;
-
-    /* Vertex-array (indexed / DRAW_ARRAYS) submission.
-     *
-     * The title screen does not use INLINE_ARRAY at all: it binds vertex
-     * buffers and issues ~378 D3DDevice_DrawIndexedVertices per frame with
-     * fixed-function T&L (confirmed against a cxbx trace of the real game).
-     * Those arrive as SET_VERTEX_DATA_ARRAY_OFFSET + ARRAY_ELEMENT/DRAW_ARRAYS,
-     * every one of which this translator previously ignored -- so the whole
-     * screen was silently dropped. */
-    uint32_t attr_off[16];      /* SET_VERTEX_DATA_ARRAY_OFFSET per slot */
-    uint32_t idx[MAX_IDX];
-    uint32_t idx_count;
-    uint32_t idx_dropped;       /* indices past MAX_IDX in the current batch */
-    float    composite[16];     /* NV097_SET_COMPOSITE_MATRIX */
-    int      composite_seen;
-    uint32_t lighting;          /* NV097_SET_LIGHTING_ENABLE 0x0314 */
-
-    /* Fixed-function vertex lighting state (NV2A registers written by the
-     * Xbox D3D runtime; light colours already carry the material factors). */
-    struct {
-        float amb[3], dif[3], spec[3];   /* 0x1000 / 0x100C / 0x1018 (+0x80*i) */
-        float range;                     /* 0x1024 */
-        float half[3], dir[3];           /* 0x1028 / 0x1034 (eye space) */
-        float spot_fall[3], spot_dir[4]; /* 0x1040 / 0x104C */
-        float pos[3], att[3];            /* 0x105C / 0x1068 (eye space) */
-    } light[4];
-    uint32_t light_mask;        /* 0x03BC: 2 bits per light, 0 off 1 inf 2 local 3 spot */
-    uint32_t light_control;     /* 0x0294 */
-    uint32_t color_material;    /* 0x0298 */
-    uint32_t spec_enable;       /* 0x03B8 */
-    uint32_t normalize_en;      /* 0x03A4 */
-    float    scene_ambient[3];  /* 0x0A10 */
-    float    emission[3];       /* 0x03A8 */
-    float    material_alpha;    /* 0x03B4 */
-    float    spec_params[6];    /* 0x09E0 */
-
     /* Init flag */
     int initialized;
-} g_pg;
+} g_pg_host;
+
+static Nv2aPgraphDrawState g_pg;
+static DWORD g_pg_owner;
+static uint64_t g_pg_checkpoint_generation;
+
+static Nv2aPgraphAuxState g_pg_aux = {
+    .blend_color = 0xFFFFFFFFu,
+    .blend_src_valid = D3DBLEND_SRCALPHA,
+    .blend_dst_valid = D3DBLEND_INVSRCALPHA,
+    .draw_has_uv = 1
+};
+#define g_pg_cpu_layout_seen (g_pg_aux.cpu_layout_seen)
+#define g_nv_draw_has_uv (g_pg_aux.draw_has_uv)
+#define g_nv_draw_inline (g_pg_aux.draw_inline)
+#define g_pg_surf_coff (g_pg_aux.surface_offset)
+#define g_pg_surf_pitch (g_pg_aux.surface_pitch)
+#define g_pg_blend_color (g_pg_aux.blend_color)
+#define g_fb_offs (g_pg_aux.framebuffer_offsets)
+#define g_fb_offs_n (g_pg_aux.framebuffer_count)
+#define g_nvreg (g_pg_aux.registers)
+
+
 
 static struct {
     unsigned created, reused, uploaded;
@@ -445,11 +327,11 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev);
 void pgraph_texdiag_report(void)
 {
     unsigned i, slots = 0;
-    for (i = 0; i < TEXCACHE_N; i++) if (g_pg.texcache[i].tex) slots++;
+    for (i = 0; i < TEXCACHE_N; i++) if (g_pg_host.texcache[i].tex) slots++;
     fprintf(stderr, "[TEXCACHE] frame %u resident %.1f of %u MB in %u of %u slots; last 5 s: created %u, recycled %u, "
             "create failed %u, bindings without a texture %u; palettised checks %u, palette changes %u, bad palette %u, "
             "all-zero palette %u; bind gaps %u\n",
-            g_pg.frame, g_pg.texcache_bytes / (1024.0 * 1024.0), TEXCACHE_BUDGET >> 20, slots, TEXCACHE_N,
+            g_pg_host.frame, g_pg_host.texcache_bytes / (1024.0 * 1024.0), TEXCACHE_BUDGET >> 20, slots, TEXCACHE_N,
             s_texdiag.created, s_texdiag.recycled, s_texdiag.create_fail, s_texdiag.null_tex,
             s_texdiag.pal_checks, s_texdiag.pal_changes, s_texdiag.pal_bad, s_texdiag.pal_zero, s_texdiag.gaps);
     memset(&s_texdiag, 0, sizeof s_texdiag);
@@ -470,7 +352,11 @@ static float u2f(uint32_t u) {
 
 void pgraph_d3d11_init(void)
 {
+    nv_geometry_clear(&g_geometry);
+    ++g_pg_checkpoint_generation;
+    g_pg_owner=GetCurrentThreadId();
     memset(&g_pg, 0, sizeof(g_pg));
+    memset(&g_pg_host, 0, sizeof(g_pg_host));
     g_pg.vert_stride = INLINE_VERT_DWORDS;  /* Default: 5 dwords per vertex */
     g_pg.layout_pos_dw = 2;                 /* burnout default: X,Y,U,V,color */
     g_pg.layout_uv_off = 2;
@@ -486,14 +372,88 @@ void pgraph_d3d11_init(void)
     g_pg.stencil_func_mask = 0xFF;
     g_pg.stencil_fail = g_pg.stencil_zfail = g_pg.stencil_zpass = 0x1E00; /* KEEP */
     g_pg.color_mask = 0x01010101;
-    g_pg.initialized = 1;
+    g_pg_host.initialized = 1;
 
 }
 
 void pgraph_d3d11_shutdown(void)
 {
-    g_pg.initialized = 0;
+    nv_geometry_clear(&g_geometry);
+    for (unsigned i = 0; i < TEXCACHE_N; i++) {
+        free(g_pg_host.texcache[i].source);
+        g_pg_host.texcache[i].source = NULL;
+        g_pg_host.texcache[i].uploaded = 0;
+    }
+    ++g_pg_checkpoint_generation;
+    g_pg_owner=0;
+    g_pg_host.initialized = 0;
 }
+
+/* Buffer the observations, then write once after 120 complete passes. No
+ * per-frame disk writes or guest-memory/GPU copies in this diagnostic. */
+static struct {
+    int enabled, initialized, pending;
+    unsigned warmup, count;
+    D3D8BoundaryProbe samples[240];
+} g_boundary_audit;
+
+int pgraph_d3d11_rollback_audit_enabled(void)
+{
+    if (!g_boundary_audit.initialized) {
+        const char *path=getenv("DOA3_ROLLBACK_RENDER_AUDIT");
+        g_boundary_audit.initialized=1;
+        g_boundary_audit.enabled=path && *path;
+    }
+    return g_boundary_audit.enabled;
+}
+
+static void boundary_audit_finish(const char *reason)
+{
+    const char *path=getenv("DOA3_ROLLBACK_RENDER_AUDIT");
+    FILE *f=path && *path ? fopen(path,"w"):NULL;
+    unsigned blocked=0,changes=0;
+    int failed=!f;
+    if (f) {
+        if (fprintf(f,"sample,before,flags,images,image_bytes,identity\n")<0) failed=1;
+        for (unsigned i=0;i<g_boundary_audit.count;i++) {
+            const D3D8BoundaryProbe *s=&g_boundary_audit.samples[i];
+            if (s->flags) ++blocked;
+            if (i && s->identity!=g_boundary_audit.samples[i-1].identity) ++changes;
+            if (fprintf(f,"%u,%u,%u,%u,%llu,%llu\n",i,!(i&1),s->flags,s->image_count,
+                (unsigned long long)s->image_bytes,(unsigned long long)s->identity)<0) failed=1;
+        }
+        if (fclose(f)) failed=1;
+    }
+    g_boundary_audit.enabled=0;
+    fprintf(stderr,"[ROLLBACK-RENDER] %s%s: %u observations, %u blocked, %u inventory changes; audit only, no restore\n",
+        reason,failed ? " (output failed)":"",g_boundary_audit.count,blocked,changes);
+}
+
+void pgraph_d3d11_rollback_audit_boundary(int before,int eligible)
+{
+    D3D8BoundaryProbe *s;
+    if (!pgraph_d3d11_rollback_audit_enabled()) return;
+    if (!eligible) {
+        g_boundary_audit.warmup=0;
+        if (g_boundary_audit.count) boundary_audit_finish("left eligible fight");
+        return;
+    }
+    if (before) {
+        if (g_boundary_audit.pending) { boundary_audit_finish("unpaired boundary"); return; }
+        if (g_boundary_audit.warmup<120) { ++g_boundary_audit.warmup; return; }
+        g_boundary_audit.pending=1;
+    } else {
+        if (!g_boundary_audit.pending) return;
+        g_boundary_audit.pending=0;
+    }
+    s=&g_boundary_audit.samples[g_boundary_audit.count++];
+    d3d8_pipeline_probe(g_pg_owner,s);
+    if (!(s->flags&D3D8_PROBE_OWNER) && g_pg.in_draw) s->flags|=D3D8_PROBE_BATCH;
+    if (s->flags&D3D8_PROBE_OWNER) { boundary_audit_finish("owner mismatch"); return; }
+    if (g_boundary_audit.count==240) boundary_audit_finish("complete");
+}
+
+
 
 /* ══════════════════════════════════════════════════════════════════════
  * Draw Submission
@@ -634,31 +594,8 @@ static void nv_apply_tex_address(IDirect3DDevice8 *dev, int stage)
     uint32_t a = g_pg.tex[stage].address;
     {   uint32_t f = g_pg.tex[stage].filter;
         DWORD mn = nv_d3d_minfilter(f >> 16), mg = nv_d3d_magfilter(f >> 24);
-        {   /* DOA3 DIAG: what the game asks for, and what we were doing
-             * before this (the stage states were never written at all, so the
-             * shim's mapper fell through to MIN_MAG_MIP_POINT). */
-            extern volatile int g_doa3_post_movie;
-            static DWORD s_next = 0; static uint32_t s_n[3][4];
-            s_n[0][mn & 3]++; s_n[1][mg & 3]++; s_n[2][(f == 0) ? 0 : 1]++;
-            if (g_doa3_post_movie && GetTickCount() >= s_next) {
-                s_next = GetTickCount() + 2000;
-                 memset(s_n, 0, sizeof s_n);
-            }
-        }
-        {   /* DOA3 DIAG: mip levels the source declares, and how many stages
-             * the game actually enables -- the two texture features this
-             * translator still does not implement. */
-            extern volatile int g_doa3_post_movie;
-            static DWORD s_nx = 0; static uint32_t s_mip[16], s_stg[5];
-            int k, n = 0;
-            s_mip[(g_pg.tex[stage].format >> 16) & 0xF]++;
-            for (k = 0; k < 4; k++) if (g_pg.tex[k].enabled) n++;
-            s_stg[n & 4]++;
-            if (g_doa3_post_movie && GetTickCount() >= s_nx) {
-                s_nx = GetTickCount() + 2000;
-                memset(s_mip, 0, sizeof s_mip); memset(s_stg, 0, sizeof s_stg);
-            }
-        }
+        
+        
         {   /* Filter bits 12:0: mip LOD bias, signed 5.8; control0 bits 29:18:
              * min-LOD clamp, 5.8. */
             int bias = (int)(f & 0x1FFF); if (bias & 0x1000) bias -= 0x2000;
@@ -670,41 +607,17 @@ static void nv_apply_tex_address(IDirect3DDevice8 *dev, int stage)
         dev->lpVtbl->SetTextureStageState(dev, stage, 16 /*MAGFILTER*/, mg);
         dev->lpVtbl->SetTextureStageState(dev, stage, 17 /*MINFILTER*/, mn);
         dev->lpVtbl->SetTextureStageState(dev, stage, 18 /*MIPFILTER*/,
-                                          g_pg.dyn_levels > 1 ? nv_d3d_mipfilter(f >> 16) : 0);
+                                          g_pg_host.dyn_levels > 1 ? nv_d3d_mipfilter(f >> 16) : 0);
     }
-    {   /* DOA3 DIAG: what the game actually asks for, per 2 s. */
-        extern volatile int g_doa3_post_movie;
-        static DWORD s_next = 0; static uint32_t s_u[16], s_v[16];
-        s_u[a & 0xF]++; s_v[(a >> 8) & 0xF]++;
-        if (g_doa3_post_movie && GetTickCount() >= s_next) {
-            int i; s_next = GetTickCount() + 2000;
-            memset(s_u, 0, sizeof s_u); memset(s_v, 0, sizeof s_v);
-        }
-    }
+    
     dev->lpVtbl->SetTextureStageState(dev, stage, 13 /*ADDRESSU*/, nv_d3d_address(a));
     dev->lpVtbl->SetTextureStageState(dev, stage, 14 /*ADDRESSV*/, nv_d3d_address(a >> 8));
 }
 
-/* Fingerprint of a texture's level-0 bytes: images up to 1 KB are hashed
- * whole, larger ones by 256 dwords spread across the image. It is checked at
- * most once per frame per texture (see sig_frame): the 0.0.74 version hashed
- * every texture up to 16 KB in full on EVERY bind, and X Octagon binds ~4000
- * textures a frame (2073 draws, two stages) -- up to ~20 ms of serial
- * hashing per frame on a fast CPU, far more on the testers' low-end PCs.
- * (The Beach shoreline it was meant for turned out to be a stage-0 texture
- * matrix, fixed separately.) */
-static uint32_t nv_tex_signature(const uint8_t *p, size_t n)
-{
-    uint32_t h = 2166136261u ^ (uint32_t)n;
-    size_t i, step = (n <= 1024) ? 4 : (n / 256) & ~(size_t)3;
-    if (step < 4) step = 4;
-    for (i = 0; i + 4 <= n; i += step) {
-        uint32_t v;
-        memcpy(&v, p + i, 4);
-        h = (h ^ v) * 16777619u;
-    }
-    return h;
-}
+/* Fingerprint of a texture's level-0 bytes: nv_tex_signature in
+ * nv2a_texture_signature.h (rollback branch: XXH3 over sources up to 16 KB,
+ * sampled beyond). It is still checked at most once per frame per texture
+ * (see sig_frame): X Octagon binds ~4000 textures a frame. */
 
 /* Guest memory behind each surface the game renders into, fingerprinted
  * whenever the surface is bound for rendering (0.0.151). The host target
@@ -799,11 +712,11 @@ static int texcache_find(uint32_t off, uint32_t w, uint32_t h, uint32_t fmt, uin
 {
     uint32_t b = texcache_hash(off, w, h, fmt, pal), n;
     for (n = 0; n < TEXCACHE_HASH_N; n++, b = (b + 1) & (TEXCACHE_HASH_N - 1)) {
-        int s = g_pg.texhash[b] - 1;
+        int s = g_pg_host.texhash[b] - 1;
         if (s < 0) return -1;
-        if (g_pg.texcache[s].off == off && g_pg.texcache[s].w == w &&
-            g_pg.texcache[s].h == h && g_pg.texcache[s].fmt == fmt &&
-            g_pg.texcache[s].pal == pal)
+        if (g_pg_host.texcache[s].off == off && g_pg_host.texcache[s].w == w &&
+            g_pg_host.texcache[s].h == h && g_pg_host.texcache[s].fmt == fmt &&
+            g_pg_host.texcache[s].pal == pal)
             return s;
     }
     return -1;
@@ -811,16 +724,16 @@ static int texcache_find(uint32_t off, uint32_t w, uint32_t h, uint32_t fmt, uin
 
 static uint32_t texcache_home(int slot)
 {
-    return texcache_hash(g_pg.texcache[slot].off, g_pg.texcache[slot].w,
-                         g_pg.texcache[slot].h, g_pg.texcache[slot].fmt,
-                         g_pg.texcache[slot].pal);
+    return texcache_hash(g_pg_host.texcache[slot].off, g_pg_host.texcache[slot].w,
+                         g_pg_host.texcache[slot].h, g_pg_host.texcache[slot].fmt,
+                         g_pg_host.texcache[slot].pal);
 }
 
 static void texcache_hash_insert(int slot)
 {
     uint32_t b = texcache_home(slot);
-    while (g_pg.texhash[b]) b = (b + 1) & (TEXCACHE_HASH_N - 1);
-    g_pg.texhash[b] = (int16_t)(slot + 1);
+    while (g_pg_host.texhash[b]) b = (b + 1) & (TEXCACHE_HASH_N - 1);
+    g_pg_host.texhash[b] = (int16_t)(slot + 1);
 }
 
 /* Drop a slot's bucket, then backward-shift the rest of its probe run so a
@@ -828,20 +741,20 @@ static void texcache_hash_insert(int slot)
 static void texcache_hash_remove(int slot)
 {
     uint32_t b = texcache_home(slot), hole, j;
-    while (g_pg.texhash[b] && g_pg.texhash[b] != slot + 1)
+    while (g_pg_host.texhash[b] && g_pg_host.texhash[b] != slot + 1)
         b = (b + 1) & (TEXCACHE_HASH_N - 1);
-    if (!g_pg.texhash[b]) return;
+    if (!g_pg_host.texhash[b]) return;
     hole = b;
-    g_pg.texhash[hole] = 0;
-    for (j = (hole + 1) & (TEXCACHE_HASH_N - 1); g_pg.texhash[j];
+    g_pg_host.texhash[hole] = 0;
+    for (j = (hole + 1) & (TEXCACHE_HASH_N - 1); g_pg_host.texhash[j];
          j = (j + 1) & (TEXCACHE_HASH_N - 1)) {
-        uint32_t home = texcache_home(g_pg.texhash[j] - 1);
+        uint32_t home = texcache_home(g_pg_host.texhash[j] - 1);
         /* j may move into the hole unless its home lies cyclically in (hole, j]. */
         int stays = (hole <= j) ? (home > hole && home <= j)
                                 : (home > hole || home <= j);
         if (!stays) {
-            g_pg.texhash[hole] = g_pg.texhash[j];
-            g_pg.texhash[j] = 0;
+            g_pg_host.texhash[hole] = g_pg_host.texhash[j];
+            g_pg_host.texhash[j] = 0;
             hole = j;
         }
     }
@@ -850,10 +763,12 @@ static void texcache_hash_remove(int slot)
 static void texcache_evict(int slot)
 {
     texcache_hash_remove(slot);
-    g_pg.texcache[slot].tex->lpVtbl->Release(g_pg.texcache[slot].tex);
-    g_pg.texcache[slot].tex = NULL;
-    g_pg.texcache_bytes -= g_pg.texcache[slot].bytes;
-    g_pg.texcache[slot].bytes = 0;
+    free(g_pg_host.texcache[slot].source);
+    g_pg_host.texcache[slot].source = NULL;
+    g_pg_host.texcache[slot].tex->lpVtbl->Release(g_pg_host.texcache[slot].tex);
+    g_pg_host.texcache[slot].tex = NULL;
+    g_pg_host.texcache_bytes -= g_pg_host.texcache[slot].bytes;
+    g_pg_host.texcache[slot].bytes = 0;
 }
 
 /* A free slot for a new texture of `bytes`: an empty slot while under the
@@ -868,29 +783,29 @@ static int texcache_make_room(uint32_t bytes, uint32_t w, uint32_t h,
     for (;;) {
         int i, free_slot = -1, lru = -1, lru_any = -1, reuse = -1;
         for (i = 0; i < TEXCACHE_N; i++) {
-            if (!g_pg.texcache[i].tex) {
+            if (!g_pg_host.texcache[i].tex) {
                 /* With space available no eviction/reuse decision is needed.
                  * Avoid walking all 4096 entries for each cold allocation. */
-                if (g_pg.texcache_bytes + bytes <= TEXCACHE_BUDGET) return i;
+                if (g_pg_host.texcache_bytes + bytes <= TEXCACHE_BUDGET) return i;
                 if (free_slot < 0) free_slot = i;
                 continue;
             }
             if (lru_any < 0 ||
-                (int32_t)(g_pg.texcache[i].last_frame - g_pg.texcache[lru_any].last_frame) < 0)
+                (int32_t)(g_pg_host.texcache[i].last_frame - g_pg_host.texcache[lru_any].last_frame) < 0)
                 lru_any = i;
-            if (g_pg.texcache[i].last_frame != g_pg.frame &&
+            if (g_pg_host.texcache[i].last_frame != g_pg_host.frame &&
                 (lru < 0 ||
-                 (int32_t)(g_pg.texcache[i].last_frame - g_pg.texcache[lru].last_frame) < 0))
+                 (int32_t)(g_pg_host.texcache[i].last_frame - g_pg_host.texcache[lru].last_frame) < 0))
                 lru = i;
-            if (g_pg.texcache[i].last_frame != g_pg.frame &&
-                g_pg.texcache[i].w == w && g_pg.texcache[i].h == h &&
-                g_pg.texcache[i].fmt == fmt && g_pg.texcache[i].levels == levels &&
-                g_pg.texcache[i].bytes == bytes &&
-                (reuse < 0 || (int32_t)(g_pg.texcache[i].last_frame -
-                                       g_pg.texcache[reuse].last_frame) < 0))
+            if (g_pg_host.texcache[i].last_frame != g_pg_host.frame &&
+                g_pg_host.texcache[i].w == w && g_pg_host.texcache[i].h == h &&
+                g_pg_host.texcache[i].fmt == fmt && g_pg_host.texcache[i].levels == levels &&
+                g_pg_host.texcache[i].bytes == bytes &&
+                (reuse < 0 || (int32_t)(g_pg_host.texcache[i].last_frame -
+                                       g_pg_host.texcache[reuse].last_frame) < 0))
                 reuse = i;
         }
-        if (free_slot >= 0 && g_pg.texcache_bytes + bytes <= TEXCACHE_BUDGET)
+        if (free_slot >= 0 && g_pg_host.texcache_bytes + bytes <= TEXCACHE_BUDGET)
             return free_slot;
         /* Recycle an allocation only under pressure and only if it has not
          * been used this frame. The caller resets its identity and uploads
@@ -898,8 +813,8 @@ static int texcache_make_room(uint32_t bytes, uint32_t w, uint32_t h,
          * ordered UpdateSubresource preserves previously submitted draws. */
         if (reuse >= 0 && g_texcache_recycle) {
             texcache_hash_remove(reuse);
-            g_pg.texcache_bytes -= g_pg.texcache[reuse].bytes;
-            g_pg.texcache[reuse].bytes = 0;
+            g_pg_host.texcache_bytes -= g_pg_host.texcache[reuse].bytes;
+            g_pg_host.texcache[reuse].bytes = 0;
             return reuse;
         }
         if (lru < 0) lru = lru_any;
@@ -927,10 +842,36 @@ static void nv_texdump(IDirect3DTexture8 *t)
     s_texdump_keys[s_texdump_n++] = key;
     CreateDirectoryA("Textures", NULL);
     sprintf(path, "Textures\\doa3_%08X_%ux%u_f%02X%s.dds", g_pg.tex[0].offset & 0x07FFFFFFu,
-            g_pg.dyn_w, g_pg.dyn_h, (g_pg.tex[0].format >> 8) & 0xFFu,
+            g_pg_host.dyn_w, g_pg_host.dyn_h, (g_pg.tex[0].format >> 8) & 0xFFu,
             ((g_pg.tex[0].format >> 8) & 0xFFu) == 0x0Bu ? "_pal" : "");
     if (d3d8_TextureWriteDDS(t, path) > 0)
-        fprintf(stderr, "[TEXDUMP] frame %u: %s\n", g_pg.frame, path);
+        fprintf(stderr, "[TEXDUMP] frame %u: %s\n", g_pg_host.frame, path);
+}
+
+/* Owner-thread, bounded A/B test only; never part of guest checkpoint state. */
+static int force_guest_uploads;
+int pgraph_d3d11_force_guest_uploads(int force)
+{
+    int previous = force_guest_uploads;
+    force_guest_uploads = force != 0;
+    return previous;
+}
+
+void pgraph_d3d11_invalidate_guest_uploads(void)
+{
+    unsigned i;
+    for (i = 0; i < TEXCACHE_N; i++) {
+        /* Host uploads survive RAM restore. Reuse only after comparing their
+         * complete source, including lower mips and palette, on the next bind.
+         * Failed/incomplete uploads and linear surfaces always upload again. */
+        g_pg_host.texcache[i].uploaded =
+            !force_guest_uploads && g_pg_host.texcache[i].uploaded &&
+            g_pg_host.texcache[i].source ? 2 : 0;
+    }
+    g_pg_host.dyn_tex = NULL; /* borrowed cache pointer, not another owner */
+    g_pg_host.dyn_src_valid = 0;
+    g_pg_host.dyn_src_off = 0;
+    g_pg_host.dyn_w = g_pg_host.dyn_h = g_pg_host.dyn_fmt = g_pg_host.dyn_levels = 0;
 }
 
 static IDirect3DTexture8 *get_dynamic_texture(IDirect3DDevice8 *dev)
@@ -939,7 +880,7 @@ static IDirect3DTexture8 *get_dynamic_texture(IDirect3DDevice8 *dev)
     nv_texcache_config();
     s_tex_fail_line = 0;
     t = get_dynamic_texture_impl(dev);
-    if (t && g_pg.frame == s_texdump_frame) nv_texdump(t);
+    if (t && g_pg_host.frame == s_texdump_frame) nv_texdump(t);
     if (!t && g_pg.tex[0].offset) {
         static uint32_t s_last_key[2];
         s_texdiag.null_tex++;
@@ -949,7 +890,7 @@ static IDirect3DTexture8 *get_dynamic_texture(IDirect3DDevice8 *dev)
             s_last_key[0] = g_pg.tex[0].offset; s_last_key[1] = s_tex_fail_line;
             s_texdiag_lines[0]++;
             fprintf(stderr, "[TEXDIAG] frame %u: binding resolved to no texture (nv2a_pgraph_d3d11.c:%u): offset %08X format %08X palette %08X rect %08X control0 %08X\n",
-                    g_pg.frame, s_tex_fail_line, g_pg.tex[0].offset, g_pg.tex[0].format, g_pg.tex[0].palette,
+                    g_pg_host.frame, s_tex_fail_line, g_pg.tex[0].offset, g_pg.tex[0].format, g_pg.tex[0].palette,
                     g_pg.tex[0].image_rect, g_pg.tex[0].control0);
         }
     }
@@ -967,6 +908,9 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
     uint32_t sig;
     D3DFORMAT d3dfmt;
     int upload_slot = -1;
+    /* rollback branch: the exact static source kept with each upload */
+    uint32_t source_size = 0, palette_size = 0;
+    const uint8_t *source = NULL, *palette = NULL;
     int reupload = 0;     /* the slot already held an uploaded copy */
 
     if (!off || off >= 0x08000000u) return (s_tex_fail_line = __LINE__, (IDirect3DTexture8 *)NULL); /* DOA3: guest RAM to 128 MB */
@@ -1053,6 +997,16 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
             g_texnull[3]++;
             return (s_tex_fail_line = __LINE__, (IDirect3DTexture8 *)NULL);
         }
+        source_size = (uint32_t)need;
+    }
+    source = (const uint8_t *)((uintptr_t)off + g_xbox_mem_offset);
+    if (palettised) {
+        uint32_t paloff = palreg & 0xFFFFFFC0u;
+        uint32_t size = 4u * (256u >> ((palreg >> 2) & 3u));
+        if (paloff && (uint64_t)paloff + size <= 0x08000000ull) {
+            palette = (const uint8_t *)((uintptr_t)paloff + g_xbox_mem_offset);
+            palette_size = size;
+        }
     }
 
     /* One texture per distinct binding, kept alive.
@@ -1074,12 +1028,18 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
          * with 1 level, now declared with 5). Each binding then failed
          * LockRect on level 1 and drew with no texture. A different level
          * count is a different texture: drop the stale copy. */
-        if (slot >= 0 && g_pg.texcache[slot].levels != nlevels) {
+        /* rollback branch: a rewind can change the chain behind the same
+         * base level, so the source shape is part of the identity too */
+        if (slot >= 0 && (g_pg_host.texcache[slot].levels != nlevels ||
+            g_pg_host.texcache[slot].source_fmt != nvfmt ||
+            g_pg_host.texcache[slot].source_pitch != pitch ||
+            g_pg_host.texcache[slot].source_size != source_size ||
+            g_pg_host.texcache[slot].palette_size != palette_size)) {
             static unsigned s_lv_lines;
             if (s_lv_lines < 40) {
                 s_lv_lines++;
                 fprintf(stderr, "[TEXCACHE] frame %u: %08X %ux%u fmt %u cached with %u level(s), now %u: replaced\n",
-                        g_pg.frame, off, w, h, (unsigned)d3dfmt, g_pg.texcache[slot].levels, nlevels);
+                        g_pg_host.frame, off, w, h, (unsigned)d3dfmt, g_pg_host.texcache[slot].levels, nlevels);
             }
             texcache_evict(slot);
             slot = -1;
@@ -1098,14 +1058,16 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
                 lh = (lh > 1) ? lh / 2 : 1;
             }
             bytes *= 2;
+            /* the exact source copy kept for rewinds (rollback branch) */
+            if (swizzled || compressed) bytes += source_size + palette_size;
             LONGLONG create_begin = doa3_perf_begin();
             slot = texcache_make_room(bytes, w, h, (uint32_t)d3dfmt, nlevels);
-            int reused = g_pg.texcache[slot].tex != NULL;
-            if (!g_pg.texcache[slot].tex &&
+            int reused = g_pg_host.texcache[slot].tex != NULL;
+            if (!g_pg_host.texcache[slot].tex &&
                 (d3d8_CreateUploadTexture(w, h, nlevels, d3dfmt,
-                                           &g_pg.texcache[slot].tex) != 0 ||
-                 !g_pg.texcache[slot].tex)) {
-                g_pg.texcache[slot].tex = NULL;
+                                           &g_pg_host.texcache[slot].tex) != 0 ||
+                 !g_pg_host.texcache[slot].tex)) {
+                g_pg_host.texcache[slot].tex = NULL;
                 s_texdiag.create_fail++;
                 return (s_tex_fail_line = __LINE__, (IDirect3DTexture8 *)NULL);
             }
@@ -1115,8 +1077,8 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
                 s_tex_perf.allocation_ticks += doa3_perf_now() - create_begin;
                 if (reused) s_tex_perf.reused++; else s_tex_perf.created++;
             }
-            g_pg.texcache[slot].bytes = bytes;
-            g_pg.texcache_bytes += bytes;
+            g_pg_host.texcache[slot].bytes = bytes;
+            g_pg_host.texcache_bytes += bytes;
             /* Everything uploaded below is row-major: swizzled sources are
              * unswizzled here (they have to be, so palettised ones can be
              * expanded), and linear ones are copied straight through. Say so,
@@ -1125,40 +1087,57 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
              * Xbox layout -- which scrambled every swizzled texture in the
              * game, the corner logo included. */
             {   extern void d3d8_TextureSetLinearData(IDirect3DTexture8 *, BOOL);
-                d3d8_TextureSetLinearData(g_pg.texcache[slot].tex, TRUE); }
-            g_pg.texcache[slot].off = off;
-            g_pg.texcache[slot].w = w;
-            g_pg.texcache[slot].h = h;
-            g_pg.texcache[slot].fmt = (uint32_t)d3dfmt;
-            g_pg.texcache[slot].levels = nlevels;
-            g_pg.texcache[slot].pal = palettised ? palreg : 0u;
-            g_pg.texcache[slot].uploaded = 0;
-            g_pg.texcache[slot].sig = 0;
-            g_pg.texcache[slot].sig_frame = g_pg.frame - 1u;
-            g_pg.texcache[slot].streak = 0;
-            g_pg.texcache[slot].last_frame = g_pg.frame;
+                d3d8_TextureSetLinearData(g_pg_host.texcache[slot].tex, TRUE); }
+            g_pg_host.texcache[slot].off = off;
+            g_pg_host.texcache[slot].w = w;
+            g_pg_host.texcache[slot].h = h;
+            g_pg_host.texcache[slot].fmt = (uint32_t)d3dfmt;
+            g_pg_host.texcache[slot].levels = nlevels;
+            free(g_pg_host.texcache[slot].source);   /* a recycled slot's old copy */
+            g_pg_host.texcache[slot].source = NULL;
+            g_pg_host.texcache[slot].source_fmt = nvfmt;
+            g_pg_host.texcache[slot].source_pitch = pitch;
+            g_pg_host.texcache[slot].source_size = source_size;
+            g_pg_host.texcache[slot].palette_size = palette_size;
+            g_pg_host.texcache[slot].pal = palettised ? palreg : 0u;
+            g_pg_host.texcache[slot].uploaded = 0;
+            g_pg_host.texcache[slot].sig = 0;
+            g_pg_host.texcache[slot].sig_frame = g_pg_host.frame - 1u;
+            g_pg_host.texcache[slot].streak = 0;
+            g_pg_host.texcache[slot].last_frame = g_pg_host.frame;
             texcache_hash_insert(slot);
         }
         {   /* diagnostics: a texture bound every frame for 2+ s that skips 1-3 frames */
-            uint32_t prev = g_pg.texcache[slot].last_frame, gap = g_pg.frame - prev;
-            if (gap == 1u) g_pg.texcache[slot].streak++;
+            uint32_t prev = g_pg_host.texcache[slot].last_frame, gap = g_pg_host.frame - prev;
+            if (gap == 1u) g_pg_host.texcache[slot].streak++;
             else if (gap != 0u) {
-                if (g_pg.texcache[slot].streak >= 120u && gap <= 4u) {
+                if (g_pg_host.texcache[slot].streak >= 120u && gap <= 4u) {
                     s_texdiag.gaps++;
                     if (s_texdiag_lines[3] < 200) {
                         s_texdiag_lines[3]++;
                         fprintf(stderr, "[TEXDIAG] frame %u: texture %08X (%ux%u fmt %u%s) bound every frame for %u frames, then not for %u frame(s)\n",
-                                g_pg.frame, off, w, h, (unsigned)d3dfmt, palettised ? ", palettised" : "",
-                                g_pg.texcache[slot].streak, gap - 1u);
+                                g_pg_host.frame, off, w, h, (unsigned)d3dfmt, palettised ? ", palettised" : "",
+                                g_pg_host.texcache[slot].streak, gap - 1u);
                     }
                 }
-                g_pg.texcache[slot].streak = 0;
+                g_pg_host.texcache[slot].streak = 0;
             }
         }
-        g_pg.texcache[slot].last_frame = g_pg.frame;
-        g_pg.dyn_tex = g_pg.texcache[slot].tex;
-        g_pg.dyn_w = w; g_pg.dyn_h = h; g_pg.dyn_fmt = (uint32_t)d3dfmt;
-        g_pg.dyn_levels = g_pg.texcache[slot].levels;
+        g_pg_host.texcache[slot].last_frame = g_pg_host.frame;
+        g_pg_host.dyn_tex = g_pg_host.texcache[slot].tex;
+        g_pg_host.dyn_w = w; g_pg_host.dyn_h = h; g_pg_host.dyn_fmt = (uint32_t)d3dfmt;
+        g_pg_host.dyn_levels = g_pg_host.texcache[slot].levels;
+        if (g_pg_host.texcache[slot].uploaded == 2) {
+            /* after a rollback restore: still the same exact source? */
+            if (g_pg_host.texcache[slot].source &&
+                !memcmp(g_pg_host.texcache[slot].source, source, source_size) &&
+                (!palette_size || !memcmp(g_pg_host.texcache[slot].source + source_size,
+                                          palette, palette_size))) {
+                g_pg_host.texcache[slot].uploaded = 1;
+                g_pg_host.texcache[slot].sig_frame = g_pg_host.frame - 1u;   /* re-fingerprint below */
+            } else
+                g_pg_host.texcache[slot].uploaded = 0;
+        }
 
         /* Swizzled and DXT textures come from the XPR0 bundles and never
          * change in place, so once uploaded they are not redone --
@@ -1175,9 +1154,9 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
          * the bytes behind the address have changed. */
         /* An uploaded swizzled/DXT texture already verified this frame is
          * current: its source cannot change between draws of one frame. */
-        if ((swizzled || compressed) && g_pg.texcache[slot].uploaded &&
-            g_pg.texcache[slot].sig_frame == g_pg.frame)
-            return g_pg.dyn_tex;
+        if ((swizzled || compressed) && g_pg_host.texcache[slot].uploaded == 1 &&
+            g_pg_host.texcache[slot].sig_frame == g_pg_host.frame)
+            return g_pg_host.dyn_tex;
         {   size_t l0 = compressed ? (size_t)pitch * ((h + 3) / 4) : (size_t)pitch * h;
             sig = nv_tex_signature((const uint8_t *)((uintptr_t)off + g_xbox_mem_offset), l0);
             /* A palettised texture's look also depends on its palette, which the
@@ -1201,7 +1180,7 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
                         if (s_texdiag_lines[2] < 200) {
                             s_texdiag_lines[2]++;
                             fprintf(stderr, "[TEXDIAG] frame %u: texture %08X (%ux%u) palette %08X is all zero\n",
-                                    g_pg.frame, off, w, h, palreg);
+                                    g_pg_host.frame, off, w, h, palreg);
                         }
                     }
                 } else {
@@ -1209,20 +1188,20 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
                     if (s_texdiag_lines[1] < 200) {
                         s_texdiag_lines[1]++;
                         fprintf(stderr, "[TEXDIAG] frame %u: texture %08X (%ux%u) palette register %08X points outside RAM\n",
-                                g_pg.frame, off, w, h, palreg);
+                                g_pg_host.frame, off, w, h, palreg);
                     }
                 }
             } }
-        g_pg.texcache[slot].sig_frame = g_pg.frame;
-        if ((swizzled || compressed) && g_pg.texcache[slot].uploaded &&
-            g_pg.texcache[slot].sig == sig)
-            return g_pg.dyn_tex;
-        if (palettised && g_pg.texcache[slot].uploaded) s_texdiag.pal_changes++;
+        g_pg_host.texcache[slot].sig_frame = g_pg_host.frame;
+        if ((swizzled || compressed) && g_pg_host.texcache[slot].uploaded == 1 &&
+            g_pg_host.texcache[slot].sig == sig)
+            return g_pg_host.dyn_tex;
+        if (palettised && g_pg_host.texcache[slot].uploaded) s_texdiag.pal_changes++;
         /* Publish the fingerprint only after every level and the GPU resource
          * succeed. A failed first upload must be retried on the next binding. */
         upload_slot = slot;
-        reupload = g_pg.texcache[slot].uploaded;
-        g_pg.texcache[slot].uploaded = 0;
+        reupload = g_pg_host.texcache[slot].uploaded;
+        g_pg_host.texcache[slot].uploaded = 0;
     }
     {
         LONGLONG upload_begin = doa3_perf_begin();
@@ -1261,7 +1240,7 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
                 : (swizzled ? lw * bpp : pitch);
             size_t lsize = compressed ? (size_t)lp * ((lh + 3) / 4)
                                       : (size_t)lp * lh;
-            if (g_pg.dyn_tex->lpVtbl->LockRect(g_pg.dyn_tex, l, &lr, NULL, 0) == 0 &&
+            if (g_pg_host.dyn_tex->lpVtbl->LockRect(g_pg_host.dyn_tex, l, &lr, NULL, 0) == 0 &&
                 lr.pBits) {
                 uint8_t *dstp = (uint8_t *)lr.pBits;
                 if (compressed) {
@@ -1309,7 +1288,7 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
                         memcpy(dstp + (size_t)yy * lr.Pitch,
                                srcp + (size_t)yy * lp, row_bytes);
                 }
-                if (g_pg.dyn_tex->lpVtbl->UnlockRect(g_pg.dyn_tex, l) != 0 || !decoded)
+                if (g_pg_host.dyn_tex->lpVtbl->UnlockRect(g_pg_host.dyn_tex, l) != 0 || !decoded)
                     return (s_tex_fail_line = __LINE__, (IDirect3DTexture8 *)NULL);
             } else {
                 /* 0.0.174: the Beach stage-select flicker. Long sessions show
@@ -1322,13 +1301,13 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
                 s_n++;
                 if (s_lines < 400 && GetTickCount() >= s_next) {
                     char st[160];
-                    d3d8_TextureLockDiag(g_pg.dyn_tex, l, st, sizeof st);
+                    d3d8_TextureLockDiag(g_pg_host.dyn_tex, l, st, sizeof st);
                     fprintf(stderr, "[TEXFAIL] frame %u: LockRect level %u of %u failed for %08X (fmt %u, slot %d%s): %s; %u failures since last line\n",
-                            g_pg.frame, l, nlevels, off, (unsigned)d3dfmt, upload_slot,
+                            g_pg_host.frame, l, nlevels, off, (unsigned)d3dfmt, upload_slot,
                             reupload ? ", re-upload" : ", first upload", st, s_n);
                     s_lines++; s_n = 0; s_next = GetTickCount() + 1000;
                 }
-                if (reupload && l == 0) return g_pg.dyn_tex;
+                if (reupload && l == 0) return g_pg_host.dyn_tex;
                 return (s_tex_fail_line = __LINE__, (IDirect3DTexture8 *)NULL);
             }
             srcp += lsize;
@@ -1338,16 +1317,25 @@ static IDirect3DTexture8 *get_dynamic_texture_impl(IDirect3DDevice8 *dev)
         /* Supply the complete mip chain at creation instead of creating an
          * empty allocation and issuing one driver upload per mip. Cached
          * allocations continue to use their normal ordered update path. */
-        if (d3d8_TextureFinishUpload(g_pg.dyn_tex) != 0) return (s_tex_fail_line = __LINE__, (IDirect3DTexture8 *)NULL);
-        g_pg.texcache[upload_slot].uploaded = (swizzled || compressed);
-        g_pg.texcache[upload_slot].sig = sig;
+        if (d3d8_TextureFinishUpload(g_pg_host.dyn_tex) != 0) return (s_tex_fail_line = __LINE__, (IDirect3DTexture8 *)NULL);
+        g_pg_host.texcache[upload_slot].uploaded = (swizzled || compressed);
+        g_pg_host.texcache[upload_slot].sig = sig;
+        if (swizzled || compressed) {   /* rollback branch: keep the exact source */
+            if (!g_pg_host.texcache[upload_slot].source)
+                g_pg_host.texcache[upload_slot].source = (uint8_t *)malloc(source_size + palette_size);
+            if (g_pg_host.texcache[upload_slot].source) {
+                memcpy(g_pg_host.texcache[upload_slot].source, source, source_size);
+                if (palette_size)
+                    memcpy(g_pg_host.texcache[upload_slot].source + source_size, palette, palette_size);
+            }
+        }
         doa3_perf_end("Texture decode/upload", upload_begin);
         if (upload_begin) {
             s_tex_perf.upload_ticks += doa3_perf_now() - upload_begin;
             s_tex_perf.uploaded++;
         }
     }
-    return g_pg.dyn_tex;
+    return g_pg_host.dyn_tex;
 }
 
 /* Called by the recompiled D3D draw wrapper before each inline draw. */
@@ -1357,7 +1345,6 @@ void pgraph_d3d11_set_inline_hint(uint32_t nverts, uint32_t declared_dw)
     g_pg.hint_declared_dw = declared_dw;
 }
 
-static int g_pg_cpu_layout_seen;   /* a CPU-side DrawVerticesUP hook supplies layouts (3.0) */
 void pgraph_d3d11_set_vertex_layout(uint32_t stride_dw, int pos_dw,
                                     int uv_off, int color_off)
 {
@@ -1491,13 +1478,6 @@ static void nv_transform_clip(const float in[4], OutputVertex *v,
         c[0] = in[0]; c[1] = in[1]; c[2] = in[2]; c[3] = in[3];
     }
 
-    {   /* DOA3 DIAG: DOA3_FLIPW=1 negates the homogeneous position (same
-         * screen point, opposite w) to test which side the composite's w
-         * row puts the intended scene on. */
-        static int s_flip = -1;
-        if (s_flip < 0) { const char *e = getenv("DOA3_FLIPW"); s_flip = (e && *e == '1'); }
-        if (s_flip && apply_composite) { c[0] = -c[0]; c[1] = -c[1]; c[2] = -c[2]; c[3] = -c[3]; }
-    }
     w = c[3];
     inv = (w != 0.0f) ? (1.0f / w) : 1.0f;
 
@@ -1574,6 +1554,35 @@ static void nv_transform_clip(const float in[4], OutputVertex *v,
  * and what did it produce? Reported on the [PG-ARRAY] line. */
 int   g_vp_used, g_vpn;
 float g_mv[16];
+
+static uint64_t live_renderer_epoch(void *context)
+{
+    (void)context;
+    return g_pg_owner==GetCurrentThreadId() && g_pg_host.initialized && !g_pg.in_draw ?
+        g_pg_checkpoint_generation:0;
+}
+static void live_renderer_invalidate(void *context)
+{
+    (void)context;
+    pgraph_d3d11_invalidate_guest_uploads();
+}
+int pgraph_d3d11_rollback_snapshot_source(Nv2aRendererCheckpointSource *out)
+{
+    D3D8BoundaryProbe probe;
+    if (!out) return 0;
+    memset(out,0,sizeof(*out));
+    d3d8_pipeline_probe(g_pg_owner,&probe);
+    if (!(probe.flags&D3D8_PROBE_OWNER) && g_pg.in_draw) probe.flags|=D3D8_PROBE_BATCH;
+    fprintf(stderr,"[ROLLBACK-RENDER] capture boundary: flags=%u images=%u image_bytes=%llu\n",
+        probe.flags,probe.image_count,(unsigned long long)probe.image_bytes);
+    if (probe.flags || !live_renderer_epoch(NULL)) return 0;
+    *out=(Nv2aRendererCheckpointSource){&g_pg,&g_pg_aux,g_mv,NULL,
+        live_renderer_epoch,live_renderer_invalidate};
+    {   extern void (*g_nv2a_full_load_targets)(void);
+        extern void pgraph_d3d11_full_load_targets(void);
+        g_nv2a_full_load_targets = pgraph_d3d11_full_load_targets; }
+    return 1;
+}
 float g_vp_in0[4], g_vp_out0[4], g_fix_in0[4];
 float g_vp_d0[4], g_vp_t0[4], g_vpbb[8];
 
@@ -1873,14 +1882,7 @@ static void nv_build_array_vertex(uint32_t index, OutputVertex *v,
              * The divide is per vertex: the floors are finely tessellated. */
             if ((g_pg.shader_prog & 0x1Fu) == 1u) {
                 float q = out[NV2A_VP_OUT_T0][3];
-                {   /* DOA3 DIAG: projective texcoords behind the projector */
-                    static DWORD s_nx; static unsigned s_neg, s_tot;
-                    s_tot++; if (q < 0.0f) s_neg++;
-                    if (GetTickCount() >= s_nx) {
-                        if (s_neg) fprintf(stderr, "[PROJ] last 5 s: %u of %u projective vertices with q < 0\n", s_neg, s_tot);
-                        s_nx = GetTickCount() + 5000; s_neg = s_tot = 0;
-                    }
-                }
+                
                 if (q == q && (q > 1e-6f || q < -1e-6f) && q != 1.0f) { v->u /= q; v->v /= q; }
             }
             return;
@@ -1929,9 +1931,7 @@ static void nv_build_array_vertex(uint32_t index, OutputVertex *v,
  * background gradient are position+diffuse only (5 dwords), and binding the
  * stale dynamic texture for them sampled texel (0,0) and multiplied them away.
  * The array path leaves this set, so only the inline path can clear it. */
-static int g_nv_draw_has_uv = 1;
 /* DOA3: 1 while submit_draw (the inline 2D path) is applying state. */
-static int g_nv_draw_inline = 0;
 /* Stage 1 from the guest's texture-stage table when it is CURRENT x TFACTOR
  * with no texture of its own (the beach's palm shadow is 0x99FFFFFF, the
  * Kowloon street's additive wet-road sheen 0x23FFFFFF: a pink gradient blended
@@ -1962,13 +1962,9 @@ static void nv_apply_stage1_factor(IDirect3DDevice8 *dev)
     dev->lpVtbl->SetTextureStageState(dev, 1, 6 /*ALPHAARG2*/, 3 /*TFACTOR*/);
 }
 
-static uint32_t g_pg_surf_coff;   /* defined with g_pg_surf_pitch below */
-static uint32_t g_pg_blend_color = 0xFFFFFFFFu;   /* NV097_SET_BLEND_COLOR */
 /* Colour surfaces that are the frame buffer (both flip buffers), recorded by
  * nv_sync_render_target. A draw sampling one of them reads the frame on
  * screen -- the previous presented frame. */
-static uint32_t g_fb_offs[4];
-static int      g_fb_offs_n;
 static int nv_samples_framebuffer(uint32_t tex_off)
 {
     int k;
@@ -1994,7 +1990,6 @@ typedef struct {
 } NvPostOps;
 
 /* Raw value of every NV097 method last written (index = method >> 2). */
-static uint32_t g_nvreg[0x800];
 #define NVREG(m) g_nvreg[(m) >> 2]
 
 static int nv_use_vertex_diffuse(int all_zero)
@@ -2053,15 +2048,7 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
         DWORD zf = (g_pg.depth_func >= 0x200 && g_pg.depth_func <= 0x207)
                  ? (g_pg.depth_func - 0x200) + 1 : 4 /*LESSEQUAL*/;
         dev->lpVtbl->SetRenderState(dev, D3DRS_ZFUNC, zf);
-        {   extern volatile int g_doa3_post_movie;
-            static DWORD s_nx = 0; static uint32_t s_t, s_nt, s_m, s_nm;
-            if (g_pg.depth_test) s_t++; else s_nt++;
-            if (g_pg.depth_mask) s_m++; else s_nm++;
-            if (g_doa3_post_movie && GetTickCount() >= s_nx) {
-                s_nx = GetTickCount() + 2000;
-                 s_t = s_nt = s_m = s_nm = 0;
-            }
-        }
+        
     }
     dev->lpVtbl->SetRenderState(dev, D3DRS_LIGHTING, FALSE);
     {   /* Fog. Only the GPU fixed-function path computes a per-vertex factor;
@@ -2085,14 +2072,7 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
             cm = (front_cw == cull_front) ? 2 /*CW*/ : 3 /*CCW*/;
         }
         dev->lpVtbl->SetRenderState(dev, D3DRS_CULLMODE, cm);
-        {   extern volatile int g_doa3_post_movie;
-            static DWORD s_nx = 0; static uint32_t s_on, s_off;
-            if (cm != 1) s_on++; else s_off++;
-            if (g_doa3_post_movie && GetTickCount() >= s_nx) {
-                s_nx = GetTickCount() + 2000;
-                 s_on = s_off = 0;
-            }
-        }
+        
     }
 
     /* Stencil. */
@@ -2117,14 +2097,7 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
         dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILFAIL, nv_d3d_stencil_op(g_pg.stencil_fail));
         dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILZFAIL, nv_d3d_stencil_op(g_pg.stencil_zfail));
         dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILPASS, nv_d3d_stencil_op(g_pg.stencil_zpass));
-        {   extern volatile int g_doa3_post_movie;
-            static DWORD s_nx = 0; static uint32_t s_on, s_off;
-            if (g_pg.stencil_enable) s_on++; else s_off++;
-            if (g_doa3_post_movie && GetTickCount() >= s_nx) {
-                s_nx = GetTickCount() + 2000;
-                 s_on = s_off = 0;
-            }
-        }
+        
     }
     /* Blending. This used to be forced on with SRCALPHA/INVSRCALPHA for every
      * draw while SET_BLEND_ENABLE/SFACTOR/DFACTOR were tracked and never read.
@@ -2134,16 +2107,15 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
      * depend on an alpha channel it was not written for, and rendered the
      * additive pass as an ordinary blend. */
     {
-        static DWORD s_sf = D3DBLEND_SRCALPHA, s_df = D3DBLEND_INVSRCALPHA;
         DWORD sf = nv2a_blend_to_d3d(g_pg.blend_sfactor);
         DWORD df = nv2a_blend_to_d3d(g_pg.blend_dfactor);
-        if (sf) s_sf = sf;          /* a non-factor is parse garbage: keep the */
-        if (df) s_df = df;          /* last value the guest really programmed  */
+        if (sf) g_pg_aux.blend_src_valid = sf;          /* a non-factor is parse garbage: keep the */
+        if (df) g_pg_aux.blend_dst_valid = df;          /* last value the guest really programmed  */
         dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHABLENDENABLE,
                                     g_pg.blend_enable ? TRUE : FALSE);
-        dev->lpVtbl->SetRenderState(dev, D3DRS_SRCBLEND, s_sf);
-        dev->lpVtbl->SetRenderState(dev, D3DRS_DESTBLEND, s_df);
-        if (s_sf >= D3DBLEND_BLENDFACTOR || s_df >= D3DBLEND_BLENDFACTOR) {
+        dev->lpVtbl->SetRenderState(dev, D3DRS_SRCBLEND, g_pg_aux.blend_src_valid);
+        dev->lpVtbl->SetRenderState(dev, D3DRS_DESTBLEND, g_pg_aux.blend_dst_valid);
+        if (g_pg_aux.blend_src_valid >= D3DBLEND_BLENDFACTOR || g_pg_aux.blend_dst_valid >= D3DBLEND_BLENDFACTOR) {
             /* CONSTANT_ALPHA factors use the blend colour's alpha for every
              * channel, CONSTANT_COLOR its rgba. */
             extern void d3d8_SetBlendFactor(float r, float g, float b, float a);
@@ -2168,14 +2140,7 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
         dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHATESTENABLE, g_pg.alpha_test ? TRUE : FALSE);
         dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHAFUNC, func);
         dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHAREF, g_pg.alpha_ref & 0xFF);
-        {   extern volatile int g_doa3_post_movie;
-            static DWORD s_nx = 0; static uint32_t s_on, s_off;
-            if (g_pg.alpha_test) s_on++; else s_off++;
-            if (g_doa3_post_movie && GetTickCount() >= s_nx) {
-                s_nx = GetTickCount() + 2000;
-                 s_on = s_off = 0;
-            }
-        }
+        
     }
 
     /* Set FVF for pre-transformed 2D with texture */
@@ -2186,8 +2151,8 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
      * Global.txd entries identified via xemu dimension/format matching. */
     if (g_textures_loaded) {
         /* Build lookup table on first use */
-        if (!g_pg.texture_lookup_done) {
-            g_pg.texture_lookup_done = 1;
+        if (!g_pg_host.texture_lookup_done) {
+            g_pg_host.texture_lookup_done = 1;
             /* Dump all texture names+sizes for reference */
             for (int ti = 0; ti < g_global_txd.count; ti++) {
             }
@@ -2218,12 +2183,12 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
                 return;  /* Skip draw */
             case 0x021C4100:
                 /* Font atlas — create from captured DXT5 data on first use */
-                if (!g_pg.font_atlas) {
-                    g_pg.font_atlas = create_dxt5_texture(dev,
+                if (!g_pg_host.font_atlas) {
+                    g_pg_host.font_atlas = create_dxt5_texture(dev,
                         FONT_ATLAS_WIDTH, FONT_ATLAS_HEIGHT,
                         font_atlas_dxt5, FONT_ATLAS_SIZE);
                 }
-                tex = g_pg.font_atlas;
+                tex = g_pg_host.font_atlas;
                 break;
             case 0: tex = NULL; break;  /* No texture set — vertex color only */
             default: tex = NULL; break; /* Unknown — render with vertex color only */
@@ -2388,17 +2353,17 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
             int use_diffuse = use_vertex_diffuse;
             /* Does the bound image carry an alpha channel worth sampling? */
             int tex_has_alpha =
-                (g_pg.dyn_fmt == (uint32_t)D3DFMT_LIN_A8R8G8B8 ||
-                 g_pg.dyn_fmt == (uint32_t)D3DFMT_LIN_A1R5G5B5 ||
-                 g_pg.dyn_fmt == (uint32_t)D3DFMT_LIN_A4R4G4B4 ||
-                 g_pg.dyn_fmt == (uint32_t)D3DFMT_A8R8G8B8 ||
-                 g_pg.dyn_fmt == (uint32_t)D3DFMT_A1R5G5B5 ||
-                 g_pg.dyn_fmt == (uint32_t)D3DFMT_A4R4G4B4 ||
-                 g_pg.dyn_fmt == (uint32_t)D3DFMT_A8 ||
-                 g_pg.dyn_fmt == (uint32_t)D3DFMT_A8L8 ||
-                 g_pg.dyn_fmt == (uint32_t)D3DFMT_DXT1 ||
-                 g_pg.dyn_fmt == (uint32_t)D3DFMT_DXT3 ||
-                 g_pg.dyn_fmt == (uint32_t)D3DFMT_DXT5);
+                (g_pg_host.dyn_fmt == (uint32_t)D3DFMT_LIN_A8R8G8B8 ||
+                 g_pg_host.dyn_fmt == (uint32_t)D3DFMT_LIN_A1R5G5B5 ||
+                 g_pg_host.dyn_fmt == (uint32_t)D3DFMT_LIN_A4R4G4B4 ||
+                 g_pg_host.dyn_fmt == (uint32_t)D3DFMT_A8R8G8B8 ||
+                 g_pg_host.dyn_fmt == (uint32_t)D3DFMT_A1R5G5B5 ||
+                 g_pg_host.dyn_fmt == (uint32_t)D3DFMT_A4R4G4B4 ||
+                 g_pg_host.dyn_fmt == (uint32_t)D3DFMT_A8 ||
+                 g_pg_host.dyn_fmt == (uint32_t)D3DFMT_A8L8 ||
+                 g_pg_host.dyn_fmt == (uint32_t)D3DFMT_DXT1 ||
+                 g_pg_host.dyn_fmt == (uint32_t)D3DFMT_DXT3 ||
+                 g_pg_host.dyn_fmt == (uint32_t)D3DFMT_DXT5);
             /* An alpha-only image carries no colour: A8 samples as
              * (0,0,0,A). The glyph atlas the in-scene dialogue is drawn from
              * is one of these -- 128x128 A8, one quad per character, diffuse
@@ -2406,7 +2371,7 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
              * texture's RGB into it painted every letter black with the
              * right shape. The colour has to come from the diffuse, and only
              * the alpha from the image. */
-            int tex_alpha_only = (g_pg.dyn_fmt == (uint32_t)D3DFMT_A8);
+            int tex_alpha_only = (g_pg_host.dyn_fmt == (uint32_t)D3DFMT_A8);
             int mask_stage = 0;
             dev->lpVtbl->SetTexture(dev, 0, (IDirect3DBaseTexture8 *)dtex);
             dev->lpVtbl->SetTextureStageState(dev, 0, 1 /*COLOROP*/,
@@ -2697,7 +2662,6 @@ static uint32_t nv_clip_batch(const OutputVertex *out, uint32_t n, int prim, Out
  * width restores the swap chain. Keying this on the clip rectangle or on
  * learning offsets both misclassified one of the two frame buffers at some
  * point, which routed the scene offscreen and froze the picture. */
-static uint32_t g_pg_surf_coff, g_pg_surf_pitch;
 extern int  d3d8_OffscreenTargetActive(void);
 /* Map guest screen coordinates onto the host backbuffer.
  *
@@ -2800,6 +2764,12 @@ static int nv_apply_window_clip(int hud)
     unsigned gh = (g_pg.surface_clip_v >> 16) & 0xFFFF;
     unsigned bw = d3d8_GetBackbufferWidth(), bh = d3d8_GetBackbufferHeight();
     uint32_t hz = g_pg.window_clip_h[0], vt = g_pg.window_clip_v[0];
+    {   /* rollback.197: a clip inside an offscreen target scales to that
+         * target's own size, not the back buffer's */
+        extern int d3d8_OffscreenTargetActive(void);
+        extern UINT d3d8_GetTargetWidth(void), d3d8_GetTargetHeight(void);
+        if (!hud && d3d8_OffscreenTargetActive()) { bw = d3d8_GetTargetWidth(); bh = d3d8_GetTargetHeight(); }
+    }
     unsigned x0, y0, x1, y1;
     int sx0, sy0, sx1, sy1;
 
@@ -2882,6 +2852,14 @@ static int nv_hud_geometry(const OutputVertex *out, uint32_t n, unsigned w, unsi
         x0 = fminf(x0, out[i].x); x1 = fmaxf(x1, out[i].x);
         y0 = fminf(y0, out[i].y); y1 = fmaxf(y1, out[i].y);
     }
+    /* 1.0.4 (rollback.129): the boot legal text is one textured quad that
+     * overfills the screen sideways (-152.5 .. 875 of 720, centred, its
+     * text in the middle). As a "full-screen" quad it was stretched over
+     * the whole 21:9 / 32:9 target; it is a 16:9 picture like the TECMO
+     * logo, so a textured quad overfilling both sides by 64 px or more goes
+     * into the centred 16:9 canvas (whose clip cuts the overfill). Fades
+     * and movies fit the screen to within 2 px. */
+    if (g_pg.tex[0].enabled && x0 <= -64.0f && x1 >= (float)w + 64.0f) return 1;
     /* Full-screen quads start at -0.5 or 0.53125 and gain the 0.53125
      * screen-space offset of the passthrough program (0.0.163), so allow
      * up to 2 pixels at each edge. */
@@ -2981,7 +2959,7 @@ static void nv_sync_render_target(void)
      * surface and then classed the frame buffer itself as offscreen. */
     unsigned pw = (g_pg_surf_pitch & 0xFFFF) / 4;
     unsigned h  = (g_pg.surface_clip_v >> 16) & 0xFFFF;
-    extern uint32_t g_doa3_offrt_offs[64]; extern int g_doa3_offrt_n;
+
     if (pw < 16 || pw > 2048) return;             /* pitch not programmed yet */
     if (g_doa3_offrt_n) {
         /* Colour-offset routing: the SetRenderTarget wrapper records every
@@ -3027,6 +3005,20 @@ static void nv_sync_render_target(void)
                 }
             }
             if (w >= 512) { w = d3d8_GetBackbufferWidth(); h = d3d8_GetBackbufferHeight(); }
+            else {
+                /* rollback.188: Reflection resolution (Display menu). The
+                 * smaller render-to-texture passes (the 256x256 stage
+                 * reflections and shadows) render at a multiple of their
+                 * Xbox size. Every draw into a target maps the guest
+                 * surface onto -1..1 through a viewport of the target's own
+                 * size, and the textures are sampled with normalised
+                 * coordinates, so only the sharpness changes. */
+                unsigned sc = (unsigned)video_get_reflection_scale();
+                if (sc > 1) {
+                    while (sc > 1 && (w * sc > 4096 || h * sc > 4096)) sc >>= 1;
+                    w *= sc; h *= sc;
+                }
+            }
             d3d8_SetOffscreenTarget(g_pg_surf_coff, w, h);
         }
         return;
@@ -3039,11 +3031,26 @@ static void nv_sync_render_target(void)
     }
 }
 
+/* rollback.59: a full state load whose render targets did not fit (another
+ * scene since the save) restored the surface registers but left the host
+ * bound to whatever target it was drawing into, so the loaded frames went to
+ * an off-screen target and never reached the screen (black, the sound going
+ * on): loading a fight's state from the next fight. Put the host on the
+ * swap chain, then route from the restored surface offset as a new
+ * SET_SURFACE_COLOR_OFFSET would. Host routing only. */
+void pgraph_d3d11_full_load_targets(void)
+{
+    extern void d3d8_RestoreDefaultTarget(void);
+    d3d8_RestoreDefaultTarget();
+    nv_sync_render_target();
+}
+
 volatile int g_doa3_fbsample_seen;   /* a draw sampled a frame buffer this frame (Omega's after-image) */
 
 /* DOA3 DIAG: one line per submitted draw in the method trace (mtrace_*.txt):
  * where it lands on the host target, its depth range, colours and the state
  * it is drawn with, plus its first vertices. */
+unsigned g_doa3_lifebar_frame = 0xF0000000u;   /* rollback.460: last frame the life bars were drawn */
 static void nv_mtrace_draw(const char *path, const OutputVertex *o, uint32_t n)
 {
     extern FILE *g_doa3_mtrace;
@@ -3069,6 +3076,12 @@ static void nv_mtrace_draw(const char *path, const OutputVertex *o, uint32_t n)
                 g_pg.tex[0].offset, g_pg.tex[0].enabled ? 'E' : '-', g_pg.depth_test, g_pg.depth_func,
                 g_pg.depth_mask, g_pg.blend_enable, g_pg.blend_sfactor, g_pg.blend_dfactor,
                 g_pg.color_mask, g_pg.stencil_enable, d3d8_OffscreenTargetActive());
+        fprintf(f, "@   light %u mask=%X cm=%X nz=%u amb(%.2f %.2f %.2f) em(%.2f %.2f %.2f) L0 a(%.2f %.2f %.2f) d(%.2f %.2f %.2f)\n",
+                g_pg.lighting, g_pg.light_mask, g_pg.color_material, g_pg.normalize_en,
+                g_pg.scene_ambient[0], g_pg.scene_ambient[1], g_pg.scene_ambient[2],
+                g_pg.emission[0], g_pg.emission[1], g_pg.emission[2],
+                g_pg.light[0].amb[0], g_pg.light[0].amb[1], g_pg.light[0].amb[2],
+                g_pg.light[0].dif[0], g_pg.light[0].dif[1], g_pg.light[0].dif[2]);   /* rollback.373 */
         for (i = 0; i < n && i < 4; i++)
             fprintf(f, "@   v%u %.2f %.2f z%.5f rhw%.5f %08X uv %.3f %.3f\n",
                     i, o[i].x, o[i].y, o[i].z, o[i].rhw, o[i].color, o[i].u, o[i].v);
@@ -3291,8 +3304,8 @@ static int submit_inline_points(IDirect3DDevice8 *dev, const uint32_t *src, uint
         if (clipped) { extern void d3d8_ResetScissorRect(void); d3d8_ResetScissorRect(); }
         if (got == 0) dev->lpVtbl->SetVertexShader(dev, prev_vs);
     }
-    g_pg.stats.draw_calls++;
-    g_pg.stats.vertices_submitted += num_verts;
+    g_pg_host.stats.draw_calls++;
+    g_pg_host.stats.vertices_submitted += num_verts;
     return 1;
 }
 
@@ -3457,15 +3470,15 @@ static IDirect3DTexture8 *nv_stage_texture(IDirect3DDevice8 *dev, int stage)
 {
     IDirect3DTexture8 *t;
     unsigned char save0[sizeof g_pg.tex[0]];
-    IDirect3DTexture8 *sdt = g_pg.dyn_tex;
-    uint32_t so = g_pg.dyn_src_off, sw = g_pg.dyn_w, sh = g_pg.dyn_h, sf = g_pg.dyn_fmt, sl = g_pg.dyn_levels;
-    int sv = g_pg.dyn_src_valid;
+    IDirect3DTexture8 *sdt = g_pg_host.dyn_tex;
+    uint32_t so = g_pg_host.dyn_src_off, sw = g_pg_host.dyn_w, sh = g_pg_host.dyn_h, sf = g_pg_host.dyn_fmt, sl = g_pg_host.dyn_levels;
+    int sv = g_pg_host.dyn_src_valid;
     memcpy(save0, &g_pg.tex[0], sizeof save0);
     memcpy(&g_pg.tex[0], &g_pg.tex[stage], sizeof save0);
     t = get_dynamic_texture(dev);
     memcpy(&g_pg.tex[0], save0, sizeof save0);
-    g_pg.dyn_tex = sdt; g_pg.dyn_src_off = so; g_pg.dyn_w = sw; g_pg.dyn_h = sh;
-    g_pg.dyn_fmt = sf; g_pg.dyn_levels = sl; g_pg.dyn_src_valid = sv;
+    g_pg_host.dyn_tex = sdt; g_pg_host.dyn_src_off = so; g_pg_host.dyn_w = sw; g_pg_host.dyn_h = sh;
+    g_pg_host.dyn_fmt = sf; g_pg_host.dyn_levels = sl; g_pg_host.dyn_src_valid = sv;
     return t;
 }
 
@@ -3552,6 +3565,40 @@ static __inline uint32_t nv_attr_color(const NvAttrReader *r, uint32_t index, ui
     return dflt;
 }
 
+/* Snapshot all bytes a fixed-function pack can read. Merge overlapping
+ * interleaved streams, but conservatively include gaps and a full 16 bytes
+ * at the last vertex. Reject overflow and excessively sparse spans. */
+static int nv_geometry_inputs(NvGeometryKey *key,NvGeometrySpan spans[5],unsigned *ns,
+                              uint32_t mask,int prim,int quads)
+{
+    static const unsigned slots[5]={0,2,3,9,10};
+    uint32_t lo=UINT32_MAX,hi=0;size_t total=(size_t)g_pg.idx_count*4;
+    memset(key,0,sizeof(*key));*ns=0;
+    if(!g_pg.idx_count || total>NV_GEOM_SOURCE_LIMIT)return 0;
+    for(unsigned i=0;i<g_pg.idx_count;i++){if(g_pg.idx[i]<lo)lo=g_pg.idx[i];if(g_pg.idx[i]>hi)hi=g_pg.idx[i];}
+    key->count=g_pg.idx_count;key->prim=prim;key->quads=quads;key->mask=mask;
+    key->fp_control=_mm_getcsr()&0xFFC0u; /* conversion rounding/denormal policy */
+    for(unsigned i=0;i<5;i++)if(mask&(1u<<i)){
+        uint32_t fmt=g_pg.attr_fmt[slots[i]],off=g_pg.attr_off[slots[i]],stride=fmt>>8;
+        uint64_t begin=(uint64_t)off+(uint64_t)lo*stride,end=(uint64_t)off+(uint64_t)hi*stride+16;
+        if(!off || !((fmt>>4)&15) || begin>=0x08000000u || end>0x08000000u || end-begin>NV_GEOM_SOURCE_LIMIT)return 0;
+        key->fmt[i]=fmt;key->off[i]=off;
+        NvGeometrySpan span={(uint32_t)begin,(uint32_t)(end-begin)};
+        unsigned j=(*ns)++;
+        while(j && spans[j-1].address>span.address){spans[j]=spans[j-1];--j;}
+        spans[j]=span;
+    }
+    unsigned count=0;
+    for(unsigned i=0;i<*ns;i++){
+        if(count && spans[i].address<=spans[count-1].address+spans[count-1].size){
+            uint32_t end=spans[i].address+spans[i].size;
+            if(end>spans[count-1].address+spans[count-1].size)spans[count-1].size=end-spans[count-1].address;
+        }else spans[count++]=spans[i];
+    }
+    *ns=count;for(unsigned i=0;i<count;i++)total+=spans[i].size;
+    return total<=NV_GEOM_SOURCE_LIMIT;
+}
+
 /* 1 = drawn (or legitimately dropped) on the GPU, 0 = use the CPU path. */
 /* Per-draw timing of the GPU fixed-function path (always on since
  * 0.0.185): QPC ticks per phase, summed over successful draws and
@@ -3569,8 +3616,15 @@ static int nv_gpu_ff_submit(IDirect3DDevice8 *dev, const NvBatchCtx *ctx, int pr
     NvAttrReader r_pos, r_nrm, r_uv1, r_col, r_uv;
     NvDrawSummary sum;
     NvPostOps post;
-    static int s_flip = -1;
-    if (s_flip < 0) { const char *e = getenv("DOA3_FLIPW"); s_flip = (e && *e == '1'); }
+    NvGeometryKey geometry_key;
+    NvGeometrySpan geometry_spans[5];unsigned geometry_ns=0;
+    NvGeometryEntry *geometry=NULL;
+    uint64_t geometry_hash=0;
+    int geometry_valid=0,geometry_hit=0;
+    const Nv2aFFVertex *draw_verts;
+    const uint16_t *draw_indices;
+    extern ptrdiff_t g_xbox_mem_offset;
+    const unsigned char *geometry_ram=(const unsigned char *)(uintptr_t)g_xbox_mem_offset;
 
     /* Always timed (0.0.185): six QPC reads per GPU draw, so every log has
      * the 5-second [DRAWTIME] split next to [PERF-5S]. */
@@ -3579,7 +3633,7 @@ static int nv_gpu_ff_submit(IDirect3DDevice8 *dev, const NvBatchCtx *ctx, int pr
      * ~6.6% of the frame in ntdll). The averages are unchanged. */
     static unsigned s_dt_tick;
     LONGLONG dt0 = ((++s_dt_tick & 15u) == 0) ? doa3_perf_now() : 0, dt1 = 0, dt2 = 0, dt3 = 0, dt4 = 0, dt5 = 0;
-    if (ctx->run_program || !g_pg.composite_seen || s_flip || !d3d8_Nv2aFF_Available()) return 0;
+    if (ctx->run_program || !g_pg.composite_seen || !d3d8_Nv2aFF_Available()) return 0;
     if (prim != D3DPT_TRIANGLELIST && prim != D3DPT_TRIANGLESTRIP && prim != D3DPT_TRIANGLEFAN) return 0;
     if (g_pg.tex[0].offset && nv_samples_framebuffer(g_pg.tex[0].offset)) return 0;
     for (i = 0; i < 16; i++) if (!isfinite(g_pg.composite[i])) return 0;
@@ -3601,6 +3655,19 @@ static int nv_gpu_ff_submit(IDirect3DDevice8 *dev, const NvBatchCtx *ctx, int pr
          * alpha to be non-zero to be decidable without lighting on the CPU. */
         int a = (int)(g_pg.material_alpha * 255.0f + 0.5f);
         if (a <= 0) return 0;
+    }
+    if(!force_geometry_rebuild){
+        uint32_t mask=1u | ((lit || (need_nrm && nv_attr_enabled(2))) ? 2u:0u) |
+            (has_color ? 4u:0u) | (has_uv ? 8u:0u) | (has_uv1 ? 16u:0u);
+        geometry_valid=nv_geometry_inputs(&geometry_key,geometry_spans,&geometry_ns,mask,prim,is_quads);
+        if(geometry_valid){
+            geometry_hash=nv_geometry_hash(&geometry_key,g_pg.idx);
+            geometry=nv_geometry_find(&g_geometry,&geometry_key,geometry_spans,geometry_ns,g_pg.idx,geometry_ram,geometry_hash);
+            if(geometry){
+                nv=geometry->nv;ni=geometry->ni;all_zero=geometry->all_zero;geometry_hit=1;
+                draw_verts=geometry->verts;draw_indices=geometry->indices;goto geometry_ready;
+            }
+        }
     }
     if (!nv_vreuse_begin(g_pg.idx, n, &lo)) return 0;
 
@@ -3747,6 +3814,11 @@ static int nv_gpu_ff_submit(IDirect3DDevice8 *dev, const NvBatchCtx *ctx, int pr
         for (i = 0; i < n; i++) s_gi[ni++] = s_gs[i];
     }
     if (ni < 3) return 1;
+    draw_verts=s_gv;draw_indices=s_gi;
+    if(geometry_valid)geometry=nv_geometry_store(&g_geometry,&geometry_key,geometry_spans,geometry_ns,
+        g_pg.idx,geometry_ram,geometry_hash,s_gv,nv,s_gi,ni,all_zero);
+
+geometry_ready:
 
     /* The vertex colour summary, from the inputs. */
     if (has_color)              sum.all_zero = all_zero;
@@ -3861,19 +3933,15 @@ static int nv_gpu_ff_submit(IDirect3DDevice8 *dev, const NvBatchCtx *ctx, int pr
     /* Register combiners: the pixel stage from the NV2A's own combiner
      * registers instead of the D3D8 texture-stage approximation, with the
      * second texture bound when stage 1 is on (character and water env maps,
-     * specular). DOA3_NO_COMBINERS=1 returns to the old single-stage path. */
-    {   static int s_off = -1;
-        if (s_off < 0) { const char *e = getenv("DOA3_NO_COMBINERS"); s_off = (e && *e == '1'); }
+     * specular). */
+    {
         /* Every GPU fixed-function draw (0.0.71). The texture-stage
          * approximation modulated every texture by the vertex colour, but
          * DOA3 often combines T0 alone (lights, signs: cICW 0x08200000),
          * takes alpha from V0 rather than T0 (aICW 0x00002014) or scales by
          * a combiner factor (the Kowloon street's wet-road sheen) -- the
-         * DOATEC bridge lights and the full-strength street sheen.
-         * DOA3_COMB_STAGE1_ONLY=1 keeps the 0.0.68 scope (two-stage draws). */
-        static int s_s1 = -1;
-        if (s_s1 < 0) { const char *e = getenv("DOA3_COMB_STAGE1_ONLY"); s_s1 = (e && *e == '1'); }
-        use_comb = !s_off && (!s_s1 || (g_pg.tex[1].enabled && ((g_pg.shader_prog >> 5) & 0x1Fu) != 0u));
+         * DOATEC bridge lights and the full-strength street sheen. */
+        use_comb = 1;
     }
     if (doa3_perf_enabled > 0) { /* Census is diagnostic work, not draw state. */
         static uint32_t s_seen[64][4]; static int s_n;
@@ -3912,9 +3980,18 @@ static int nv_gpu_ff_submit(IDirect3DDevice8 *dev, const NvBatchCtx *ctx, int pr
     {
         int clipped = nv_apply_window_clip(0);
         dev->lpVtbl->BeginScene(dev);
-        d3d8_DrawNv2aFF(s_gv, nv, s_gi, ni,
-                        (prim == D3DPT_TRIANGLESTRIP) ? 5 /* D3D11 TRIANGLESTRIP */ : 4 /* TRIANGLELIST */,
-                        &cb);
+        int topology=(prim == D3DPT_TRIANGLESTRIP) ? 5 : 4;
+        /* Admit GPU buffers only on a verified second use. One-off animated
+         * geometry keeps the existing upload rings, avoiding CreateBuffer
+         * churn. Exact source matches remain mandatory for every reuse. */
+        if(geometry_hit && !geometry->mesh)
+            geometry->mesh=d3d8_Nv2aFF_MeshCreate(draw_verts,nv,draw_indices,ni);
+        if(geometry_hit && geometry->mesh && d3d8_DrawNv2aFFMesh(geometry->mesh,topology,&cb)>=0)
+            ++g_geometry_resident_draws;
+        else {
+            if(geometry && geometry->mesh){d3d8_Nv2aFF_MeshDestroy(geometry->mesh);geometry->mesh=NULL;}
+            d3d8_DrawNv2aFF(draw_verts,nv,draw_indices,ni,topology,&cb);
+        }
         if (clipped) { extern void d3d8_ResetScissorRect(void); d3d8_ResetScissorRect(); }
     }
     if (dt0) dt5 = doa3_perf_now();
@@ -3928,8 +4005,8 @@ static int nv_gpu_ff_submit(IDirect3DDevice8 *dev, const NvBatchCtx *ctx, int pr
     g_gpuff_stat[0]++;
     g_doa3_dt_all++;
     g_gpuff_stat[2] += nv;
-    g_pg.stats.draw_calls++;
-    g_pg.stats.vertices_submitted += ni;
+    g_pg_host.stats.draw_calls++;
+    g_pg_host.stats.vertices_submitted += ni;
     if (dt0) {
         LONGLONG end = doa3_perf_now();
         g_doa3_dt[0] += dt1 - dt0;  g_doa3_dt[1] += dt2 - dt1;
@@ -3946,7 +4023,10 @@ static void nv_gpu_draw_line(FILE *f, uint32_t n, int lit)
     fprintf(f, "@DRAW gpu mode%u idx%u tex0=%08X%c zt=%d zf=%X zw=%d bl=%d %X/%X cm=%08X st=%d off=%d"
             " | sf=%X ref=%X rm=%X wm=%X op=%X/%X/%X fog=%u/%X/%u col=%d lit=%d tex1=%08X%c"
             " | verts %u box(%.0f,%.0f)-(%.0f,%.0f) w[%.3g,%.3g] z/w[%.4g,%.4g] behind %u"
-            " | pixels %llu rt %d vp(%.0f,%.0f %.0fx%.0f) sc(%ld,%ld)-(%ld,%ld)\n",
+            " | pixels %llu rt %d vp(%.0f,%.0f %.0fx%.0f) sc(%ld,%ld)-(%ld,%ld)"
+            " | cull %d/%X/%X at %d/%X/%02X tf=%08X"   /* rollback.366: culling, alpha test, tex0's format */
+            " | light %u mask=%X cm=%X nz=%u nrm=%d amb(%.2f %.2f %.2f) em(%.2f %.2f %.2f)"
+            " L0 a(%.2f %.2f %.2f) d(%.2f %.2f %.2f) L1 a(%.2f %.2f %.2f) d(%.2f %.2f %.2f)\n",   /* rollback.373 */
             g_pg.draw_mode, n, g_pg.tex[0].offset, g_pg.tex[0].enabled ? 'E' : '-',
             g_pg.depth_test, g_pg.depth_func, g_pg.depth_mask, g_pg.blend_enable,
             g_pg.blend_sfactor, g_pg.blend_dfactor, g_pg.color_mask, g_pg.stencil_enable,
@@ -3959,7 +4039,16 @@ static void nv_gpu_draw_line(FILE *f, uint32_t n, int lit)
             s_dbg_box[4], s_dbg_box[5], s_dbg_box[6], s_dbg_box[7], s_dbg_behind,
             (unsigned long long)g_d3d8_probe_pixels, g_d3d8_probe_rt,
             g_d3d8_probe_vp[0], g_d3d8_probe_vp[1], g_d3d8_probe_vp[2], g_d3d8_probe_vp[3],
-            g_d3d8_probe_sc[0], g_d3d8_probe_sc[1], g_d3d8_probe_sc[2], g_d3d8_probe_sc[3]);
+            g_d3d8_probe_sc[0], g_d3d8_probe_sc[1], g_d3d8_probe_sc[2], g_d3d8_probe_sc[3],
+            g_pg.cull_enable, g_pg.cull_face, g_pg.front_face, g_pg.alpha_test, g_pg.alpha_func, g_pg.alpha_ref & 0xFF,
+            g_pg.tex[0].format,
+            g_pg.lighting, g_pg.light_mask, g_pg.color_material, g_pg.normalize_en, nv_attr_enabled(2),
+            g_pg.scene_ambient[0], g_pg.scene_ambient[1], g_pg.scene_ambient[2],
+            g_pg.emission[0], g_pg.emission[1], g_pg.emission[2],
+            g_pg.light[0].amb[0], g_pg.light[0].amb[1], g_pg.light[0].amb[2],
+            g_pg.light[0].dif[0], g_pg.light[0].dif[1], g_pg.light[0].dif[2],
+            g_pg.light[1].amb[0], g_pg.light[1].amb[1], g_pg.light[1].amb[2],
+            g_pg.light[1].dif[0], g_pg.light[1].dif[1], g_pg.light[1].dif[2]);
 }
 
 /* Array-draw outcomes, reported every 5 s by pgraph_d3d11_flush's caller:
@@ -4105,40 +4194,7 @@ static void submit_array_draw(void)
         s_vppre.active = 0;
         g_doa3_vpt[1] += doa3_perf_now() - bt1;
 
-        {   /* Post-movie the title screen submits ~500 of these per frame and the
-             * window stays black. pos0 alone cannot separate a degenerate batch
-             * (every vertex on one point) from a shading problem, so report the
-             * screen bounding box, the colour range and the bound texture. */
-            extern volatile int g_doa3_post_movie;
-            static int s_n = 0, s_pm = 0;
-            static DWORD s_next = 0;
-            static int s_burst = 0;
-            int want = (s_n < 8);
-            /* Post-movie: a burst of draws every couple of seconds rather than the
-             * first 20 in a row, so the sample spans different batches. */
-            if (!want && g_doa3_post_movie && s_pm < 80) {
-                DWORD now = GetTickCount();
-                if (now >= s_next) { s_next = now + 2000; s_burst = 0; }
-                if (s_burst < 4) { s_burst++; s_pm++; want = 1; }
-            }
-            if (want) {
-                float x0 = out[0].x, x1 = out[0].x, y0 = out[0].y, y1 = out[0].y;
-                uint32_t cmin = out[0].color, cmax = out[0].color, k;
-                for (k = 1; k < out_n; k++) {
-                    if (out[k].x < x0) x0 = out[k].x;
-                    if (out[k].x > x1) x1 = out[k].x;
-                    if (out[k].y < y0) y0 = out[k].y;
-                    if (out[k].y > y1) y1 = out[k].y;
-                    if (out[k].color < cmin) cmin = out[k].color;
-                    if (out[k].color > cmax) cmax = out[k].color;
-                }
-                if (s_n < 8) s_n++;
-                { extern int g_vp_used, g_vpn;
-                  extern float g_vp_in0[4], g_vp_out0[4], g_vp_d0[4], g_vp_t0[4], g_vpbb[8];
-                { extern float g_fix_in0[4];
-                   } }
-                 }
-        }
+        
     }
 
     {   /* A non-finite transform output cannot be rasterised into anything
@@ -4171,18 +4227,9 @@ static void submit_array_draw(void)
         OutputVertex *cl = nv_scratch_verts(1, ntri * 9);
         if (!cl) { g_pg.idx_count = 0; g_pg.idx_dropped = 0; return; }
         uint32_t cn = nv_clip_batch(out, out_n, prim, cl);
-        {   /* DOA3 DIAG: clip statistics, one line every ~2 s. */
-            static DWORD s_next = 0; static uint32_t s_b = 0, s_ti = 0, s_to = 0, s_empty = 0;
-            s_b++; s_ti += ntri; s_to += cn / 3; if (cn < 3) s_empty++;
-            if (GetTickCount() >= s_next) {
-                s_next = GetTickCount() + 2000;
-                s_b = s_ti = s_to = s_empty = 0;
-            }
-        }
-        if (!getenv("DOA3_NOCLIP")) {
-            if (cn < 3) { g_doa3_drop[1]++; g_pg.idx_count = 0; return; }
-            out = cl; out_n = cn; prim = D3DPT_TRIANGLELIST; prim_count = cn / 3;
-        }
+        
+        if (cn < 3) { g_doa3_drop[1]++; g_pg.idx_count = 0; return; }
+        out = cl; out_n = cn; prim = D3DPT_TRIANGLELIST; prim_count = cn / 3;
     }
 
     {   DWORD prev_vs = 0;
@@ -4215,9 +4262,9 @@ static void submit_array_draw(void)
         if (clipped) { extern void d3d8_ResetScissorRect(void); d3d8_ResetScissorRect(); }
         if (got == 0) dev->lpVtbl->SetVertexShader(dev, prev_vs);
     }
-    g_pg.stats.draw_calls++;
+    g_pg_host.stats.draw_calls++;
     g_doa3_drop[2]++;
-    g_pg.stats.vertices_submitted += out_n;
+    g_pg_host.stats.vertices_submitted += out_n;
     g_pg.idx_count = 0;
     g_pg.idx_dropped = 0;
 }
@@ -4286,6 +4333,22 @@ static void submit_draw(void)
 static void submit_draw_inner(void)
 {
     nv_sync_render_target();
+    if(skip_replay_preparation){
+        /* END still consumes the batch and the caller ends in_draw. Command
+         * registers, input payload, target routing and GPU completion handling
+         * remain live. No vertex fetch/program, clipping, packing, texture
+         * binding, material setup or host draw is needed for this hidden frame.
+         * Do NOT synthesize derived state from a recorded reference endpoint.
+         * The final normally rendered frame must independently reproduce it. */
+        if(g_pg.idx_count || g_pg.inline_count){
+            ++skipped_prep_batches;
+            skipped_prep_indices+=g_pg.idx_count;
+            skipped_prep_inline_words+=g_pg.inline_count;
+        }
+        g_pg.idx_count=0;
+        g_pg.idx_dropped=0;
+        return;
+    }
     if (nv_is_aa_resolve()) {
         g_pg.idx_count = 0;
         g_pg.inline_count = 0;
@@ -4417,10 +4480,7 @@ static void submit_draw_inner(void)
     }
     g_dbail[4]++;
 
-    {   /* DOA3 DIAG: per-draw-mode tally (count, last vert count, stride). */
-            int dm = g_pg.draw_mode & 15;
-        g_dstat[dm][0]++; g_dstat[dm][1] = num_verts; g_dstat[dm][2] = stride;
-    }
+    
 
     const uint32_t *src = g_pg.inline_data;
 
@@ -4430,40 +4490,7 @@ static void submit_draw_inner(void)
     }
 
 
-    {   /* DOA3 DIAG: census of post-FMV draws -- what is actually being
-         * submitted, and why none of it reaches the screen. */
-        extern uint32_t g_census[12];
-        if (g_pg.stats.draw_calls > 150000) {
-            uint32_t nv = num_verts;
-            int all_zero_col = 1, any_alpha = 0;
-            float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
-            for (uint32_t i = 0; i < nv && i < 64; i++) {
-                uint32_t b = i * stride;
-                float x = u2f(src[b + 0]), y = u2f(src[b + 1]);
-                if (x < mnx) mnx = x;
-                if (x > mxx) mxx = x;
-                if (y < mny) mny = y;
-                if (y > mxy) mxy = y;
-                if (lay_col >= 0) {
-                    uint32_t c = src[b + lay_col];
-                    if (c) all_zero_col = 0;
-                    if (c >> 24) any_alpha = 1;
-                }
-            }
-            g_census[0]++;
-            if (all_zero_col) g_census[1]++;
-            if (any_alpha) g_census[2]++;
-            if (g_pg.tex[0].offset) g_census[3]++;
-            if (mnx >= 0.0f && mxx <= 720.0f && mny >= 0.0f && mxy <= 512.0f)
-                g_census[4]++;      /* plausibly on-screen */
-            else
-                g_census[5]++;      /* off-screen / not screen space */
-            if (g_pg.blend_enable) g_census[6]++;
-            if (g_pg.alpha_test) g_census[7]++;
-            if ((g_pg.xform_mode & 3) == 2) g_census[8]++;
-            if (mxx - mnx > 8.0f && mxy - mny > 8.0f) g_census[9]++;
-        }
-    }
+    
 
     int actual_prim_type = g_pg.d3d_prim_type;
     uint32_t out_vert_count = num_verts;
@@ -4638,7 +4665,7 @@ static void submit_draw_inner(void)
     }
 
     /* Log first few draws' vertex positions (once) */
-    if (g_pg.stats.draw_calls < 3 && num_verts >= 3) {
+    if (g_pg_host.stats.draw_calls < 3 && num_verts >= 3) {
         uint32_t show = num_verts < 8 ? num_verts : 8;
         for (uint32_t i = 0; i < show; i++) {
             uint32_t b = i * stride;
@@ -4710,6 +4737,22 @@ static void submit_draw_inner(void)
         }
     }
     int hud = nv_fit_to_backbuffer(out, out_vert_count, 1);
+    /* rollback.460: the life bars' stencil rectangles (textured 4-vertex
+     * sprites, colour writes off, stencil on, 24 rows of the 720-wide fight
+     * surface starting at row 25..45) mark a frame with the fight HUD up; the
+     * netplay name tags show only then. */
+    if (out_vert_count == 4 && g_pg.tex[0].enabled && g_pg.color_mask == 0 && g_pg.stencil_enable &&
+        !g_pg.depth_test && !d3d8_OffscreenTargetActive() && ((g_pg.surface_clip_h >> 16) & 0xFFFF) <= 720u) {
+        float y0 = out[0].y, y1 = out[0].y, pp = g_fit_surface_px[1] > 1e-3f ? g_fit_surface_px[1] : 1.0f;
+        uint32_t i_;
+        for (i_ = 1; i_ < 4; ++i_) { if (out[i_].y < y0) y0 = out[i_].y; if (out[i_].y > y1) y1 = out[i_].y; }
+        {   float rows = (y1 - y0) / pp, top = (y0 - g_fit_origin[1]) / pp;
+            if (fabsf(rows - 24.0f) < 0.6f && top >= 24.5f && top <= 45.5f) {
+                extern unsigned g_doa3_frames_presented;
+                g_doa3_lifebar_frame = g_doa3_frames_presented;
+            }
+        }
+    }
     if (vignette && hud) {
         unsigned bw = d3d8_GetBackbufferWidth();
         float hx = 0.0f, hwid = (float)bw;
@@ -4732,18 +4775,7 @@ static void submit_draw_inner(void)
     /* Begin scene if needed */
     dev->lpVtbl->BeginScene(dev);
 
-    {   /* DOA3 DIAG: the D3D11 state the draw actually lands in.
-         * movie_present.c binds its own RTV and viewport for the intro
-         * movie and never restores the D3D8 layer's, so a post-movie
-         * draw can be perfectly valid and still rasterise nowhere. */
-        extern volatile int g_doa3_post_movie;
-        extern void d3d8_DebugDumpTargetState(void);
-        static int s_n = 0;
-        (void)g_doa3_post_movie;
-        /* Sampled unconditionally: the same wiring question applies to the
-         * draws issued while the movie is still playing. */
-        if (s_n < 3 || (g_doa3_post_movie && s_n < 6)) { s_n++; d3d8_DebugDumpTargetState(); }
-    }
+    
     /* Draw.
      *
      * OutputVertex is PRE-TRANSFORMED (XYZRHW screen space, diffuse, one
@@ -4796,9 +4828,6 @@ static void submit_draw_inner(void)
                             g_pg.blend_dfactor == 0x0303;
             int coverage = all_rgb && !g_pg.stencil_enable && !g_pg.depth_mask &&
                            (!g_pg.blend_enable || std_blend) && !d3d8_OffscreenTargetActive();
-            {   static int s_env = -1;
-                if (s_env < 0) { const char *e = getenv("DOA3_LINE_COVERAGE"); s_env = !(e && *e == '0'); }
-                if (!s_env) coverage = 0; }
             if (tx > 1.25f || ty > 1.25f || coverage) {
                 uint32_t nseg = (g_pg.d3d_prim_type == D3DPT_LINELIST) ? out_vert_count / 2 : out_vert_count - 1;
                 uint32_t span = 17;
@@ -4823,7 +4852,7 @@ static void submit_draw_inner(void)
                         float s0 = horiz ? (a->x < b->x ? a->x : b->x) : (a->y < b->y ? a->y : b->y);
                         float s1 = horiz ? (a->x < b->x ? b->x : a->x) : (a->y < b->y ? b->y : a->y);
                         float covs[16];
-                        int r, r0, nr, k0, k1, kk;
+                        int r, r0, nr, k0, k1, kk, whole = 1;
                         if (pp < 1e-3f) pp = 1e-3f;
                         {   /* 0.2.26: the ends too. Along the line it covers
                              * the surface pixels whose centres lie between
@@ -4879,9 +4908,13 @@ static void submit_draw_inner(void)
                             float A_ = org + (float)k0 * pp, B_ = org + (float)(k1 + 1) * pp;
                             int ra = (int)ceilf(A_ - 0.5f), rb = (int)ceilf(B_ - 0.5f);
                             if (rb <= ra) rb = ra + 1;
-                            r0 = ra; nr = rb - ra;
-                            if (nr > 16) nr = 16;
-                            for (r = 0; r < nr; ++r) covs[r] = 1.0f;
+                            /* rollback.456 (Matt): one quad for the whole
+                             * span. One per host row was capped at 16 rows, so
+                             * from 4x the Player Entry boxes' 0x20 lines (4
+                             * surface px: 19 host px wide at 4x, 24 at 5x) lost
+                             * their far rows and columns. */
+                            r0 = ra; nr = 1; whole = rb - ra;
+                            covs[0] = 1.0f;
                         }
                         for (r = r0; r < r0 + nr && m + 6 <= nseg * 6 * span; ++r) {
                             float cov = covs[r - r0];
@@ -4893,11 +4926,11 @@ static void submit_draw_inner(void)
                             col = (a->color & 0x00FFFFFFu) | (alpha << 24);
                             c[0] = *a; c[1] = *a; c[2] = *b; c[3] = *b;
                             if (horiz) {
-                                c[0].x = s0; c[0].y = (float)r;      c[1].x = s0; c[1].y = (float)(r + 1);
-                                c[2].x = s1; c[2].y = (float)r;      c[3].x = s1; c[3].y = (float)(r + 1);
+                                c[0].x = s0; c[0].y = (float)r;      c[1].x = s0; c[1].y = (float)(r + whole);
+                                c[2].x = s1; c[2].y = (float)r;      c[3].x = s1; c[3].y = (float)(r + whole);
                             } else {
-                                c[0].y = s0; c[0].x = (float)r;      c[1].y = s0; c[1].x = (float)(r + 1);
-                                c[2].y = s1; c[2].x = (float)r;      c[3].y = s1; c[3].x = (float)(r + 1);
+                                c[0].y = s0; c[0].x = (float)r;      c[1].y = s0; c[1].x = (float)(r + whole);
+                                c[2].y = s1; c[2].x = (float)r;      c[3].y = s1; c[3].x = (float)(r + whole);
                             }
                             c[0].color = c[1].color = c[2].color = c[3].color = col;
                             q[m++] = c[0]; q[m++] = c[2]; q[m++] = c[3];
@@ -4930,8 +4963,8 @@ static void submit_draw_inner(void)
                 if (m) dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, m / 3, q, sizeof(OutputVertex));
                 if (clipped) { extern void d3d8_ResetScissorRect(void); d3d8_ResetScissorRect(); }
                 if (got == 0) dev->lpVtbl->SetVertexShader(dev, prev_vs);
-                g_pg.stats.draw_calls++;
-                g_pg.stats.vertices_submitted += num_verts;
+                g_pg_host.stats.draw_calls++;
+                g_pg_host.stats.vertices_submitted += num_verts;
                 return;
             }
         }
@@ -4949,10 +4982,9 @@ static void submit_draw_inner(void)
             (g_pg.d3d_prim_type == D3DPT_TRIANGLESTRIP || g_pg.d3d_prim_type == D3DPT_TRIANGLEFAN) &&
             (g_fit_surface_px[0] < 0.999f || g_fit_surface_px[1] < 0.999f) &&
             !d3d8_OffscreenTargetActive()) {
-            static int s_tenv = -1;
+            const int s_tenv = 1;   /* rollback.483: DOA3_SPRITE_TEXEL_SNAP=0 is gone */
             float x0 = out[0].x, x1 = out[0].x, y0 = out[0].y, y1 = out[0].y;
             int i_, rect = 1;
-            if (s_tenv < 0) { const char *e = getenv("DOA3_SPRITE_TEXEL_SNAP"); s_tenv = !(e && *e == '0'); }
             for (i_ = 1; i_ < 4; ++i_) {
                 if (out[i_].x < x0) x0 = out[i_].x; if (out[i_].x > x1) x1 = out[i_].x;
                 if (out[i_].y < y0) y0 = out[i_].y; if (out[i_].y > y1) y1 = out[i_].y;
@@ -5001,14 +5033,13 @@ static void submit_draw_inner(void)
          * it does not reach that far. Per axis, if the first / last covered
          * host pixel samples outside [first texel centre, last texel centre]
          * of the piece, the mapping is pulled in to those centres.
-         * DOA3_SPRITE_CLAMP=0 turns it off. */
+         */
         if (out_vert_count == 4 && g_pg.tex[0].enabled &&
             (g_pg.d3d_prim_type == D3DPT_TRIANGLESTRIP || g_pg.d3d_prim_type == D3DPT_TRIANGLEFAN) &&
             !d3d8_OffscreenTargetActive()) {
-            static int s_cenv = -1;
+            const int s_cenv = 1;   /* rollback.483: DOA3_SPRITE_CLAMP=0 is gone */
             float x0 = out[0].x, x1 = out[0].x, y0 = out[0].y, y1 = out[0].y;
             int i_, rect = 1;
-            if (s_cenv < 0) { const char *e = getenv("DOA3_SPRITE_CLAMP"); s_cenv = !(e && *e == '0'); }
             for (i_ = 1; i_ < 4; ++i_) {
                 if (out[i_].x < x0) x0 = out[i_].x; if (out[i_].x > x1) x1 = out[i_].x;
                 if (out[i_].y < y0) y0 = out[i_].y; if (out[i_].y > y1) y1 = out[i_].y;
@@ -5053,6 +5084,86 @@ static void submit_draw_inner(void)
                 }
             }
         }
+        /* rollback.453 (Matt): a light one-pixel line along the top of an
+         * empty life bar at 2x and up. The bar's dark backdrop (black, alpha
+         * 0x80, the bar-shape texture 0x03ACD000) and its frame (0x03AC8C00)
+         * are separate textured sprites over the same 24 rows, 1 texel per
+         * fight-surface row, made to meet at the 720x480 surface's pixel
+         * centres. At 1x each host row samples a texel centre; at 2x and up
+         * host rows sample between texels, so the row where the frame's edge
+         * fades out is also where the backdrop's edge fades in, and the stage
+         * shows through both. On the fight surface, during a fight, a black
+         * translucent axis-aligned textured sprite with 1 texel per surface
+         * row whose surface rows are more than one host pixel tall is drawn
+         * one surface row at a time, each row sampling its texel at the row's
+         * centre as the 720x480 surface does.
+         * rollback.455: the line stayed with the backdrop alone in rows (rb454
+         * trace 06825, 2x: frame shadow 105 73 70 73, then 116, then the
+         * backdrop 106 95): the frame is filtered between its last shadow row
+         * and the transparent row under it, half covering the host row where
+         * the backdrop has not started. The frame is drawn in rows too now --
+         * both layers as at 1x, where they meet -- for any colour of sprite
+         * in the life bar band (24 surface rows starting at row 25..45). */
+        if (out_vert_count == 4 && g_pg.tex[0].enabled && g_pg.blend_enable && !g_pg.depth_test &&
+            g_pg.blend_sfactor == 0x0302 && g_pg.blend_dfactor == 0x0303 &&
+            (g_pg.d3d_prim_type == D3DPT_TRIANGLESTRIP || g_pg.d3d_prim_type == D3DPT_TRIANGLEFAN) &&
+            ((g_pg.surface_clip_h >> 16) & 0xFFFF) <= 720u && !d3d8_OffscreenTargetActive() &&
+            g_fit_surface_px[1] > 1.5f && (out[0].color >> 24) > 0u) {
+            extern int training_fight_phase(void);
+            const int s_benv = 1;   /* rollback.483: DOA3_HUD_BACKDROP_ROWS=0 is gone */
+            int ph = training_fight_phase(), i_, rect = 1;
+            float x0 = out[0].x, x1 = out[0].x, y0 = out[0].y, y1 = out[0].y;
+            float u_l = 0, u_r = 0, v_t = 0, v_b = 0;
+            for (i_ = 1; i_ < 4; ++i_) {
+                if (out[i_].color != out[0].color) rect = 0;
+                if (out[i_].x < x0) x0 = out[i_].x; if (out[i_].x > x1) x1 = out[i_].x;
+                if (out[i_].y < y0) y0 = out[i_].y; if (out[i_].y > y1) y1 = out[i_].y;
+            }
+            for (i_ = 0; i_ < 4 && rect; ++i_) {
+                int lx = fabsf(out[i_].x - x0) < 1e-3f, ly = fabsf(out[i_].y - y0) < 1e-3f;
+                if ((!lx && fabsf(out[i_].x - x1) > 1e-3f) || (!ly && fabsf(out[i_].y - y1) > 1e-3f)) rect = 0;
+                if (lx) u_l = out[i_].u; else u_r = out[i_].u;
+                if (ly) v_t = out[i_].v; else v_b = out[i_].v;
+            }
+            for (i_ = 0; i_ < 4 && rect; ++i_) {   /* u along x, v along y only */
+                int lx = fabsf(out[i_].x - x0) < 1e-3f, ly = fabsf(out[i_].y - y0) < 1e-3f;
+                if (fabsf(out[i_].u - (lx ? u_l : u_r)) > 1e-6f || fabsf(out[i_].v - (ly ? v_t : v_b)) > 1e-6f) rect = 0;
+            }
+            if (rect && s_benv && ph >= 0 && ph <= 5 && x1 - x0 > 1.0f && y1 - y0 > 1.0f) {
+                uint32_t fmt = g_pg.tex[0].format;
+                float th = (float)(1u << ((fmt >> 24) & 0xF)), pp = g_fit_surface_px[1], org = g_fit_origin[1];
+                float rows = (y1 - y0) / pp, texels = fabsf(v_b - v_t) * th;
+                if (fabsf(v_b) > 1.5f || fabsf(v_t) > 1.5f) texels = fabsf(v_b - v_t);   /* texel coordinates */
+                int jt = (int)ceilf((y0 - org) / pp - 0.5f);
+                /* rollback.455: the life bar band only -- 24 surface rows from
+                 * row 25..45 (the frame and its backdrop: rows 33..56); the
+                 * names, timer and round marks are other heights. */
+                if (fabsf(rows - 24.0f) < 0.6f && jt >= 25 && jt <= 45 && fabsf(texels - rows) < 0.05f * rows) {
+                    int j0 = jt, j1 = (int)ceilf((y1 - org) / pp - 0.5f), j, m = 0;
+                    OutputVertex *q = (OutputVertex *)_alloca((size_t)(j1 - j0 + 1) * 6 * sizeof(OutputVertex));
+                    for (j = j0; j < j1; ++j) {
+                        float ya = org + (float)j * pp, yb = ya + pp, yc = ya + pp * 0.5f;
+                        float v = v_t + (yc - y0) * (v_b - v_t) / (y1 - y0);
+                        float ts = (fabsf(v_b) > 1.5f || fabsf(v_t) > 1.5f) ? 1.0f : th;   /* rollback.454: */
+                        v = (floorf(v * ts) + 0.5f) / ts;                                   /* the texel's centre */
+                        OutputVertex c0 = out[0], c1, c2, c3;
+                        c0.x = x0; c0.y = ya; c0.u = u_l; c0.v = v;
+                        c1 = c0; c1.x = x1; c1.u = u_r;
+                        c2 = c1; c2.y = yb;
+                        c3 = c0; c3.y = yb;
+                        q[m++] = c0; q[m++] = c1; q[m++] = c2;
+                        q[m++] = c0; q[m++] = c2; q[m++] = c3;
+                    }
+                    nv_mtrace_draw("inline-backdroprows", q, (uint32_t)m);
+                    if (m) dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, (UINT)m / 3, q, sizeof(OutputVertex));
+                    if (clipped) { extern void d3d8_ResetScissorRect(void); d3d8_ResetScissorRect(); }
+                    if (got == 0) dev->lpVtbl->SetVertexShader(dev, prev_vs);
+                    g_pg_host.stats.draw_calls++;
+                    g_pg_host.stats.vertices_submitted += num_verts;
+                    return;
+                }
+            }
+        }
         /* 0.2.29: plain-colour rectangles on the supersampled menus get the
          * same surface-grid edges as the lines above. The Sparring pause
          * menu's grey option panels are a translucent quad (325.1..614.5 at
@@ -5064,7 +5175,7 @@ static void submit_draw_inner(void)
          * each with its alpha scaled. Only when the surface is finer than the
          * host on an axis (1x menus), the quad is untextured, axis-aligned
          * and one colour, and the state allows the alpha to carry coverage.
-         * DOA3_QUAD_COVERAGE=0 turns it off. */
+         */
         /* 0.2.30: also translucent ones on the 720x480 fight surface when it
          * is stretched to the host (16:9: 1.186 host px per surface px): the
          * Sparring pause menu is drawn there, not on the menus' surface. */
@@ -5080,11 +5191,10 @@ static void submit_draw_inner(void)
              ((fabsf(g_fit_surface_px[0] - 1.0f) > 1e-3f || fabsf(g_fit_surface_px[1] - 1.0f) > 1e-3f) &&
               g_pg.blend_enable && (out[0].color >> 24) < 0xFFu)) &&
             !d3d8_OffscreenTargetActive()) {
-            static int s_qenv = -1;
+            const int s_qenv = 1;   /* rollback.483: DOA3_QUAD_COVERAGE=0 is gone */
             uint32_t cm = g_pg.color_mask;
             float x0 = out[0].x, x1 = out[0].x, y0 = out[0].y, y1 = out[0].y;
             int rect = 1, i_;
-            if (s_qenv < 0) { const char *e = getenv("DOA3_QUAD_COVERAGE"); s_qenv = !(e && *e == '0'); }
             for (i_ = 1; i_ < 4; ++i_) {
                 if (out[i_].color != out[0].color) rect = 0;
                 /* a textured one must map u along x and v along y only */
@@ -5192,8 +5302,136 @@ static void submit_draw_inner(void)
                     if (m) dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, m / 3, q, sizeof(OutputVertex));
                     if (clipped) { extern void d3d8_ResetScissorRect(void); d3d8_ResetScissorRect(); }
                     if (got == 0) dev->lpVtbl->SetVertexShader(dev, prev_vs);
-                    g_pg.stats.draw_calls++;
-                    g_pg.stats.vertices_submitted += num_verts;
+                    g_pg_host.stats.draw_calls++;
+                    g_pg_host.stats.vertices_submitted += num_verts;
+                    return;
+                }
+            }
+        }
+        /* rollback.452 (Matt): the fight life bars' slanted edges. Each bar
+         * is an untextured 4-vertex strip with a top-to-bottom gradient whose
+         * long top / bottom edges slope a few pixels over the bar's length
+         * (2x: 70.1 -> 76.1 over 626 host px), so the rasteriser drew them as
+         * long stair steps, worse the higher the internal resolution. On the
+         * fight surface (720 wide; the menus are drawn on the 1440-wide
+         * supersampled one), during a fight (phase 0..5), an untextured,
+         * convex 4-vertex 2D strip / fan with slanted edges gets each slanted
+         * edge feathered over one host pixel: the shape shrunk by half a pixel
+         * at full alpha, a ring out to half a pixel past the edge fading to 0.
+         * Axis-aligned edges stay hard.
+         * rollback.454: neither ran in rb453 either: both required nv_fit_to_backbuffer's
+         * return, which is only set for the ultrawide / menu-panel HUD canvas, never at 16:9.
+         * rollback.453: rb452 never ran -- the bar is drawn with the stencil
+         * test on (EQUAL 0, set to 0 by the frame's rectangle sprites drawn
+         * with colour writes off), which it excluded. The test only reads
+         * here; the feather ring stays inside those rectangles. */
+        {   extern FILE *g_doa3_mtrace;   /* rollback.454: why a bar was or was not feathered */
+            extern int training_fight_phase(void);
+            if (g_doa3_mtrace && out_vert_count == 4 && !g_pg.tex[0].enabled && !g_pg.depth_test)
+                fprintf(g_doa3_mtrace, "@EDGEAA check: surface %u wide, phase %d, prim %d, zw %d, st %d, bl %d %X/%X, cm %08X, off %d\n",
+                        (unsigned)((g_pg.surface_clip_h >> 16) & 0xFFFF), training_fight_phase(), (int)g_pg.d3d_prim_type,
+                        (int)g_pg.depth_mask, (int)g_pg.stencil_enable, (int)g_pg.blend_enable, g_pg.blend_sfactor,
+                        g_pg.blend_dfactor, g_pg.color_mask, d3d8_OffscreenTargetActive());
+        }
+        if (out_vert_count == 4 && !g_pg.tex[0].enabled && !g_pg.depth_test &&
+            (g_pg.d3d_prim_type == D3DPT_TRIANGLESTRIP || g_pg.d3d_prim_type == D3DPT_TRIANGLEFAN) &&
+            ((g_pg.surface_clip_h >> 16) & 0xFFFF) <= 720u && !d3d8_OffscreenTargetActive() &&
+            !g_pg.depth_mask &&   /* rollback.453: the bar is drawn through a stencil (the frame's rectangles) */
+            (g_pg.color_mask & NV097_SET_COLOR_MASK_RED_WRITE_ENABLE) &&
+            (g_pg.color_mask & NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE) &&
+            (g_pg.color_mask & NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE) &&
+            (!g_pg.blend_enable || (g_pg.blend_sfactor == 0x0302 && g_pg.blend_dfactor == 0x0303))) {
+            extern int training_fight_phase(void);
+            const int s_aenv = 1;   /* rollback.483: DOA3_HUD_EDGE_AA=0 is gone */
+            int ph = training_fight_phase();
+            {   extern FILE *g_doa3_mtrace;   /* rollback.453 */
+                if (g_doa3_mtrace && !(ph >= 0 && ph <= 5)) fprintf(g_doa3_mtrace, "@EDGEAA skipped: phase %d\n", ph);
+            }
+            if (s_aenv && ph >= 0 && ph <= 5) {
+                /* corners in polygon order (a strip's are 0 1 3 2) */
+                static const int k_strip[4] = { 0, 1, 3, 2 }, k_fan[4] = { 0, 1, 2, 3 };
+                const int *ord = g_pg.d3d_prim_type == D3DPT_TRIANGLESTRIP ? k_strip : k_fan;
+                float px[4], py[4], nx[4], ny[4], dd[4], ext[4], cx = 0.0f, cy = 0.0f, crs0 = 0.0f;
+                int i_, ok = 1, slanted = 0;
+                for (i_ = 0; i_ < 4; ++i_) {
+                    px[i_] = out[ord[i_]].x; py[i_] = out[ord[i_]].y;
+                    cx += px[i_] * 0.25f; cy += py[i_] * 0.25f;
+                }
+                for (i_ = 0; i_ < 4 && ok; ++i_) {   /* edge i: corner i -> i+1 */
+                    int j_ = (i_ + 1) & 3, k_ = (i_ + 2) & 3;
+                    float ex = px[j_] - px[i_], ey = py[j_] - py[i_], len = sqrtf(ex * ex + ey * ey);
+                    float crs = ex * (py[k_] - py[j_]) - ey * (px[k_] - px[j_]);
+                    if (len < 1.0f || fabsf(crs) < 1e-3f) { ok = 0; break; }
+                    if (i_ == 0) crs0 = crs; else if ((crs > 0.0f) != (crs0 > 0.0f)) { ok = 0; break; }   /* convex */
+                    nx[i_] = ey / len; ny[i_] = -ex / len;
+                    if (nx[i_] * (cx - px[i_]) + ny[i_] * (cy - py[i_]) > 0.0f) { nx[i_] = -nx[i_]; ny[i_] = -ny[i_]; }   /* outward */
+                    dd[i_] = (fabsf(ex) >= 0.5f && fabsf(ey) >= 0.5f) ? 0.5f : 0.0f;
+                    /* rollback.455: the long top / bottom edges reach one
+                     * surface row further, under the frame drawn over them, so
+                     * the frame's own edge is the one seen (rb454 trace 06825:
+                     * a dark row of backdrop between the frame's shadow and
+                     * the bar where the frame's art steps). */
+                    ext[i_] = (dd[i_] > 0.0f && fabsf(ey) < 0.25f * fabsf(ex)) ? g_fit_surface_px[1] : 0.0f;
+                    if (dd[i_] > 0.0f) slanted = 1;
+                }
+                if (ok && slanted) {
+                    OutputVertex in_[4], ou_[4], q[30];
+                    uint32_t m = 0;
+                    for (i_ = 0; i_ < 4; ++i_) {
+                        /* corner i between edges p = i-1 and i: the offset x with
+                         * x.n_p = s * d_p and x.n_i = s * d_i (s = -1 in, +1 out) */
+                        int p_ = (i_ + 3) & 3, s;
+                        float det = nx[p_] * ny[i_] - ny[p_] * nx[i_];
+                        for (s = -1; s <= 1; s += 2) {
+                            float a1 = ext[p_] + (float)s * dd[p_], a2 = ext[i_] + (float)s * dd[i_], ox, oy;
+                            float lim = 3.0f + 2.0f * g_fit_surface_px[1];
+                            OutputVertex v = out[ord[i_]];
+                            if (fabsf(det) > 0.05f) {
+                                ox = (a1 * ny[i_] - a2 * ny[p_]) / det;
+                                oy = (nx[p_] * a2 - nx[i_] * a1) / det;
+                            } else {
+                                ox = nx[i_] * a2; oy = ny[i_] * a2;
+                            }
+                            if (ox > lim) ox = lim; if (ox < -lim) ox = -lim;
+                            if (oy > lim) oy = lim; if (oy < -lim) oy = -lim;
+                            v.x += ox; v.y += oy;
+                            if (s < 0) {
+                                if (!g_pg.blend_enable) v.color |= 0xFF000000u;
+                                in_[i_] = v;
+                            } else {
+                                v.color &= 0x00FFFFFFu;
+                                ou_[i_] = v;
+                            }
+                        }
+                    }
+                    /* the inside, split on the guest's own diagonal (its colours
+                     * interpolate as they did): strip 0-1-2 / 1-2-3 is corners
+                     * 0 1 3 | 1 3 2 in polygon order; a fan 0 1 2 | 0 2 3 */
+                    if (ord == k_strip) {
+                        q[m++] = in_[0]; q[m++] = in_[1]; q[m++] = in_[3];
+                        q[m++] = in_[1]; q[m++] = in_[2]; q[m++] = in_[3];
+                    } else {
+                        q[m++] = in_[0]; q[m++] = in_[1]; q[m++] = in_[2];
+                        q[m++] = in_[0]; q[m++] = in_[2]; q[m++] = in_[3];
+                    }
+                    for (i_ = 0; i_ < 4; ++i_) {
+                        int j_ = (i_ + 1) & 3;
+                        if (dd[i_] <= 0.0f) continue;
+                        q[m++] = in_[i_]; q[m++] = in_[j_]; q[m++] = ou_[j_];
+                        q[m++] = in_[i_]; q[m++] = ou_[j_]; q[m++] = ou_[i_];
+                    }
+                    if (!g_pg.blend_enable) {
+                        dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, TRUE);
+                        dev->lpVtbl->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+                        dev->lpVtbl->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+                    }
+                    dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHATESTENABLE, FALSE);
+                    nv_mtrace_draw("inline-edgeaa", q, m);
+                    dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, m / 3, q, sizeof(OutputVertex));
+                    if (clipped) { extern void d3d8_ResetScissorRect(void); d3d8_ResetScissorRect(); }
+                    if (got == 0) dev->lpVtbl->SetVertexShader(dev, prev_vs);
+                    g_pg_host.stats.draw_calls++;
+                    g_pg_host.stats.vertices_submitted += num_verts;
                     return;
                 }
             }
@@ -5215,8 +5453,8 @@ static void submit_draw_inner(void)
             dev->lpVtbl->SetVertexShader(dev, prev_vs);
     }
 
-    g_pg.stats.draw_calls++;
-    g_pg.stats.vertices_submitted += num_verts;
+    g_pg_host.stats.draw_calls++;
+    g_pg_host.stats.vertices_submitted += num_verts;
 
     {   /* DOA3 DIAG: what the post-movie screen actually submits --
          * which texture, where on screen, and with what colour. */
@@ -5245,14 +5483,14 @@ static void submit_draw_inner(void)
     /* The draw-numbered boot captures (frame_at5/15/30/400/1200/2400.bmp)
      * and the post-movie frame_postN.bmp shots are gone (0.0.136): ~11-22 MB
      * each at 32:9, written mid-frame, and nothing needs them any more. */
-    if (g_pg.stats.draw_calls <= 5 || (g_pg.stats.draw_calls % 1000) == 0) {
+    if (g_pg_host.stats.draw_calls <= 5 || (g_pg_host.stats.draw_calls % 1000) == 0) {
     }
 }
 
 /* Presented-frame counter (the 3.1 flip path counts it) and the frames on
  * which draws 30 / 400 were captured, for frame-numbered captures. */
 unsigned g_doa3_frames_presented, g_doa3_frame_at_draw30, g_doa3_frame_at_draw400;
-unsigned pgraph_draw_count(void) { return g_pg.stats.draw_calls; }
+unsigned pgraph_draw_count(void) { return g_pg_host.stats.draw_calls; }
 
 /* ══════════════════════════════════════════════════════════════════════
  * Method Handler
@@ -5479,6 +5717,60 @@ static void nv_bad_depth_func(uint32_t param)
     fflush(stderr);
 }
 
+static int force_scalar_data;
+int pgraph_d3d11_force_scalar_data(int force)
+{
+    int previous=force_scalar_data;
+    force_scalar_data=force!=0;
+    return previous;
+}
+uint64_t pgraph_d3d11_bulk_words(void) { return g_pg_host.bulk_words; }
+
+int pgraph_d3d11_data_packet(int subchannel, uint32_t method,
+                           const uint32_t *words, uint32_t count)
+{
+    (void)subchannel; /* Same 3D-class routing as the scalar handler. */
+    if(force_scalar_data || g_doa3_mtrace || !g_pg_host.initialized ||
+       !words || !count || count>0x7FF ||
+       (method!=0x1818 && method!=0x1800 && method!=0x1808))return 0;
+    /* These three methods have no MF_PRE/MF_POST behavior and never submit
+     * a draw. Intermediate register-shadow writes are unobservable until the
+     * next method. Preserve final shadow, stats and even discarded payloads. */
+    g_nvreg[method>>2]=words[count-1];
+    g_pg_host.stats.methods_handled+=count;
+    g_pg_host.bulk_words+=count;
+    if(!g_pg.in_draw)return 1;
+    if(method==0x1818) {
+        uint32_t capacity=MAX_INLINE_VERTS*INLINE_VERT_DWORDS;
+        uint32_t room=g_pg.inline_count<capacity ? capacity-g_pg.inline_count:0;
+        uint32_t n=count<room ? count:room;
+        if(n)memcpy(g_pg.inline_data+g_pg.inline_count,words,n*sizeof(*words));
+        g_pg.inline_count+=n;
+    } else {
+        uint32_t total=method==0x1800 ? count*2:count;
+        uint32_t room=g_pg.idx_count<MAX_IDX ? MAX_IDX-g_pg.idx_count:0;
+        uint32_t n=total<room ? total:room;
+        uint32_t *out=g_pg.idx+g_pg.idx_count;
+        if(method==0x1808) {
+            if(n)memcpy(out,words,n*sizeof(*words));
+        } else {
+            for(uint32_t i=0;i<n;i++)out[i]=(words[i/2]>>((i&1)*16))&0xFFFFu;
+        }
+        g_pg.idx_count+=n;
+        g_pg.idx_dropped+=total-n;
+    }
+    return 1;
+}
+
+static void nv_bad_state(uint32_t method, uint32_t param)
+{
+    static unsigned n;
+    extern unsigned g_doa3_frames_presented;
+    if (n >= 8) return;
+    n++;
+    fprintf(stderr, "[BADSTATE] method %04X value %08X ignored at frame %u\n", method, param, g_doa3_frames_presented);
+}
+
 int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
 {
     const NvMethodEntry *me;
@@ -5503,10 +5795,10 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
         /* Outside the table (the push-buffer walker masks methods to 0x1FFC,
          * so this never happens): no handler matched such a method before
          * either, so it went straight to the switch default. */
-        if (!g_pg.initialized) return 0;
-        g_pg.stats.methods_handled++;
+        if (!g_pg_host.initialized) return 0;
+        g_pg_host.stats.methods_handled++;
         if (nv_method_silent(method)) return 1;
-        g_pg.stats.methods_ignored++;
+        g_pg_host.stats.methods_ignored++;
         return 0;
     }
     g_nvreg[method >> 2] = param;     /* raw shadow of every 3D-class register */
@@ -5551,17 +5843,12 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
             return 1;
         }
     }
-    if (!g_pg.initialized)
+    if (!g_pg_host.initialized)
         return 0;
 
-    g_pg.stats.methods_handled++;
+    g_pg_host.stats.methods_handled++;
 
-    {   /* DOA3 DIAG: exact per-method histogram + transform mode. */
-        extern uint32_t g_mhist[0x800];
-        extern uint32_t g_xmode, g_xmode_n[4];
-        g_mhist[method >> 2]++;
-        if (f & MF_XMODE) { g_xmode = param; g_xmode_n[param & 3]++; }
-    }
+    
 
     if (f & MF_POST) {
         /* Range methods: the pushbuffer streams these as runs, so they cannot be
@@ -5713,7 +6000,7 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
                       }
             }
         }
-        g_pg.stats.clears++;
+        g_pg_host.stats.clears++;
         return 1;
     }
 
@@ -5723,7 +6010,9 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
         return 1;
 
     case NV097_SET_DEPTH_FUNC:
-        g_pg.depth_func = param;
+        /* 1.0.4: not a compare function (logged as [BADZFUNC]): keep the
+         * last real one */
+        if (param >= 0x200 && param <= 0x207) g_pg.depth_func = param;
         return 1;
 
     case NV097_SET_DEPTH_MASK:
@@ -5765,12 +6054,18 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
         g_pg.cull_enable = param ? 1 : 0;
         return 1;
 
+    /* 1.0.4.28: only real values (Gultigargar: the fighters drawn inside
+     * out after a Story ending; a word of data read as SET_FRONT_FACE, which
+     * the game sets once, made every CW-front model cull its front faces).
+     * Anything else keeps the last real one. */
     case NV097_SET_CULL_FACE:
-        g_pg.cull_face = param;
+        if (param == 0x404 || param == 0x405 || param == 0x408) g_pg.cull_face = param;
+        else nv_bad_state(method, param);
         return 1;
 
     case NV097_SET_FRONT_FACE:
-        g_pg.front_face = param;
+        if (param == 0x900 || param == 0x901) g_pg.front_face = param;
+        else nv_bad_state(method, param);
         return 1;
 
     case NV097_SET_STENCIL_TEST_ENABLE:
@@ -5929,12 +6224,42 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
         g_pg.window_clip_v[(method - NV097_SET_WINDOW_CLIP_VERTICAL) >> 2] = param;
         return 1;
 
+    /* 1.0.4: a clip no surface can have (wider or taller than 4096, or
+     * empty) is a word of data read as a method (osricen's black screen:
+     * 0xBF08xxxx / 0x3F08xxxx left every draw scissored to a corner); keep
+     * the last real one. */
     case NV097_SET_SURFACE_CLIP_HORIZONTAL:
-        g_pg.surface_clip_h = param;
-        return 1;
-
     case NV097_SET_SURFACE_CLIP_VERTICAL:
-        g_pg.surface_clip_v = param;
+        /* 1.0.4.24: osricen's second log had a clip of about 2102 x 8378
+         * (scissor 1170x110): the width passed the size test. Surfaces are
+         * whole multiples of 8 pixels (720, 1440, 640, 480, 960, 256), so a
+         * size that is not is refused too. The first 16 different clips
+         * accepted are logged ([SURFCLIP]) to confirm that. */
+        if ((param >> 16) == 0 || (param >> 16) > 4096 || ((param >> 16) & 7u) ||
+            (param & 0xFFFFu) > 4096) {
+            static unsigned s_bad;
+            if (s_bad < 6) {
+                s_bad++;
+                fprintf(stderr, "[BADCLIP] SET_SURFACE_CLIP_%s %08X ignored at frame %u\n",
+                        method == NV097_SET_SURFACE_CLIP_HORIZONTAL ? "HORIZONTAL" : "VERTICAL",
+                        param, g_pg_host.frame);
+            }
+            return 1;
+        }
+        {   static uint32_t s_seen[16];
+            static unsigned s_n;
+            uint32_t key = param ^ (method == NV097_SET_SURFACE_CLIP_VERTICAL ? 0x80000000u : 0u);
+            unsigned k;
+            for (k = 0; k < s_n && s_seen[k] != key; k++) {}
+            if (k == s_n && s_n < 16) {
+                s_seen[s_n++] = key;
+                fprintf(stderr, "[SURFCLIP] %s %u at %u (frame %u)\n",
+                        method == NV097_SET_SURFACE_CLIP_HORIZONTAL ? "width" : "height",
+                        param >> 16, param & 0xFFFFu, g_pg_host.frame);
+            }
+        }
+        if (method == NV097_SET_SURFACE_CLIP_HORIZONTAL) g_pg.surface_clip_h = param;
+        else g_pg.surface_clip_v = param;
         return 1;
 
     /* DOA3 DIAG: colour surface offset/format/pitch (0x0210/0x0208/0x020C),
@@ -5990,15 +6315,7 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
         int stage = (method - NV097_SET_TEXTURE_CONTROL0) / 0x40;
         g_pg.tex[stage].control0 = param;
         g_pg.tex[stage].enabled = (param >> 30) & 1;
-        {   extern volatile int g_doa3_post_movie;
-            static DWORD s_nx = 0; static uint32_t s_w[4], s_en[4], s_last[4];
-            s_w[stage & 3]++; if ((param >> 30) & 1) s_en[stage & 3]++;
-            s_last[stage & 3] = param;
-            if (g_doa3_post_movie && GetTickCount() >= s_nx) {
-                s_nx = GetTickCount() + 2000;
-                 memset(s_w, 0, sizeof s_w); memset(s_en, 0, sizeof s_en);
-            }
-        }
+        
         return 1;
     }
 
@@ -6048,7 +6365,7 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
         }
         if (f & MF_SILENT)
             return 1;  /* Silently handled (ignored but acknowledged) */
-        g_pg.stats.methods_ignored++;
+        g_pg_host.stats.methods_ignored++;
         return 0;  /* Truly unhandled */
     }
 }
@@ -6066,29 +6383,29 @@ void pgraph_d3d11_method_run(int subchannel, uint32_t method, const uint32_t *pa
     if (!s_mtab_ready) nv_mtab_init();
     for (i = 0; i < count; i++) {
         uint32_t m = incr ? method + i * 4 : method, param = params[i];
-        if (!g_doa3_mtrace && g_pg.initialized && m < 0x2000) {
+        if (!g_doa3_mtrace && g_pg_host.initialized && m < 0x2000) {
             const NvMethodEntry *me = &s_mtab[m >> 2];
             if (me->fast == 1) {
                 float fl = u2f(param);
                 g_nvreg[m >> 2] = param;
                 if (me->cdst) *me->cdst = fl;
-                g_pg.stats.methods_handled++;
+                g_pg_host.stats.methods_handled++;
                 g_mhist[m >> 2]++;
                 *me->fdst = fl;
                 if (me->fseen) g_pg.composite_seen = 1;
-                if (!me->fret) g_pg.stats.methods_ignored++;
+                if (!me->fret) g_pg_host.stats.methods_ignored++;
                 continue;
             }
             if (me->fast == 3) {           /* only the switch default handles it */
                 g_nvreg[m >> 2] = param;
-                g_pg.stats.methods_handled++;
+                g_pg_host.stats.methods_handled++;
                 g_mhist[m >> 2]++;
-                if (!me->fret) g_pg.stats.methods_ignored++;
+                if (!me->fret) g_pg_host.stats.methods_ignored++;
                 continue;
             }
             if (me->fast == 2) {
                 g_nvreg[m >> 2] = param;
-                g_pg.stats.methods_handled++;
+                g_pg_host.stats.methods_handled++;
                 g_mhist[m >> 2]++;
                 if (g_pg.in_draw && g_pg.inline_count < MAX_INLINE_VERTS * INLINE_VERT_DWORDS)
                     g_pg.inline_data[g_pg.inline_count++] = param;
@@ -6118,9 +6435,9 @@ void pgraph_d3d11_flush(void)
         submit_draw();
         g_pg.in_draw = 0;
     }
-    g_pg.stats.frames++;
+    g_pg_host.stats.frames++;
     if (InterlockedExchange(&g_doa3_texdump_request, 0)) {
-        s_texdump_frame = g_pg.frame + 1u;   /* the next frame, from its start */
+        s_texdump_frame = g_pg_host.frame + 1u;   /* the next frame, from its start */
         s_texdump_n = 0;
     }
     if (s_tex_perf.created || s_tex_perf.reused || s_tex_perf.uploaded) {
@@ -6131,10 +6448,10 @@ void pgraph_d3d11_flush(void)
         if (s_tex_perf.created || s_tex_perf.reused || allocation_ms + upload_ms >= 2.0)
             fprintf(stderr, "[PERF-TEX] frame %u created %u reused %u uploaded %u allocation %.3f ms upload %.3f ms resident %.2f MB\n",
                 g_doa3_frames_presented, s_tex_perf.created, s_tex_perf.reused, s_tex_perf.uploaded,
-                allocation_ms, upload_ms, g_pg.texcache_bytes / (1024.0 * 1024.0));
+                allocation_ms, upload_ms, g_pg_host.texcache_bytes / (1024.0 * 1024.0));
         memset(&s_tex_perf, 0, sizeof s_tex_perf);
     }
-    g_pg.frame++;
+    g_pg_host.frame++;
 }
 
 void pgraph_d3d11_set_chyron_scroll(uint32_t pixels)
@@ -6144,5 +6461,5 @@ void pgraph_d3d11_set_chyron_scroll(uint32_t pixels)
 
 void pgraph_d3d11_get_stats(PgraphD3D11Stats *out)
 {
-    if (out) *out = g_pg.stats;
+    if (out) *out = g_pg_host.stats;
 }

@@ -2780,6 +2780,11 @@ struct plm_video_t {
 
 	int has_reference_frame;
 	int assume_no_b_frames;
+
+	// DOA3: set by the caller to leave B pictures undecoded (they are never
+	// references); `skipped` reports that the last returned frame is one.
+	int skip_b;
+	int skipped;
 };
 
 static inline uint8_t plm_clamp(int n) {
@@ -3134,6 +3139,20 @@ void plm_video_decode_picture(plm_video_t *self) {
 			return;
 		}
 		self->motion_backward.r_size = f_code - 1;
+	}
+
+	self->skipped = FALSE;
+	if (self->picture_type == PLM_VIDEO_PICTURE_TYPE_B && self->skip_b) {
+		// DOA3: step over the picture's slices without decoding them.
+		do {
+			self->start_code = plm_buffer_next_start_code(self->buffer);
+		} while (
+			self->start_code == PLM_START_EXTENSION ||
+			self->start_code == PLM_START_USER_DATA ||
+			PLM_START_IS_SLICE(self->start_code)
+		);
+		self->skipped = TRUE;
+		return;
 	}
 
 	plm_frame_t frame_temp = self->frame_forward;

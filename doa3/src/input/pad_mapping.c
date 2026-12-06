@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <xinput.h>
+#include "ds4_device.h"   /* rollback.337 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +15,6 @@ static int        g_menu_open = 0;
 static int        g_use_keys  = 1;   /* set per call by pad_mapping_apply_port */
 static int        g_initialised = 0;
 static int        g_focus_only = 1;
-static int        g_capture_menu = 1;
 
 /* ── Row metadata ──────────────────────────────────────────────────────── */
 
@@ -108,7 +108,6 @@ static void reset_mapping(PadMapping *m)
 void pad_mapping_reset_defaults(void)
 {
     g_focus_only = 1;
-    g_capture_menu = 1;
     for (int p = 0; p < 4; ++p) {
         reset_mapping(&g_maps[p]);
         g_devices[p] = p == 0 ? PAD_DEVICE_AUTO : PAD_DEVICE_NONE;
@@ -125,8 +124,11 @@ PadMapping *pad_mapping_get_player(int player)
 PadMapping *pad_mapping_get(void) { return pad_mapping_get_player(0); }
 int pad_mapping_focus_only(void) { pad_mapping_get(); return g_focus_only; }
 void pad_mapping_set_focus_only(int enabled) { pad_mapping_get(); g_focus_only = enabled != 0; }
-int pad_mapping_capture_menu(void) { pad_mapping_get(); return g_capture_menu; }
-void pad_mapping_set_capture_menu(int enabled) { pad_mapping_get(); g_capture_menu = enabled != 0; }
+/* rollback.339: the open menu always takes the controllers (Matt: a full
+ * screen menu with the game behind it still playing has no use); the
+ * option is gone and an older ini's CaptureMenu=0 is ignored */
+int pad_mapping_capture_menu(void) { return 1; }
+void pad_mapping_set_capture_menu(int enabled) { (void)enabled; }
 /* 0.2.18: the keyboard layout "Reset to defaults" gives a player whose input
  * device is Keyboard (Matt's layout): WASD for the D-pad, Enter / Backspace
  * for Start / Back, K L over M , for X Y over A B, ; Black, J White, N / .
@@ -181,7 +183,15 @@ void pad_mapping_set_type(int p, int type)
     xbox_InputConfigurationChanged();
 }
 
-void pad_mapping_set_menu_open(int open) { g_menu_open = open ? 1 : 0; }
+/* 1.0.4: after the Escape menu closes, a player's input stays neutral until
+ * everything they hold is let go, so the B / Enter that closed it (or a
+ * held stick) does not reach the game as a fresh press. */
+static unsigned g_release_wait;
+void pad_mapping_set_menu_open(int open)
+{
+    if (g_menu_open && !open) g_release_wait = 0xFFu;
+    g_menu_open = open ? 1 : 0;
+}
 int  pad_mapping_menu_open(void)         { return g_menu_open; }
 
 int pad_mapping_player_has_key(int player)
@@ -193,6 +203,54 @@ int pad_mapping_player_has_key(int player)
     return 0;
 }
 int pad_mapping_has_key_binding(void) { return pad_mapping_player_has_key(0); }
+
+static int menu_keyboard_player(int p)
+{
+    int device = pad_mapping_device(p);
+    return device == PAD_DEVICE_KEYBOARD ||
+           (p == 0 && device == PAD_DEVICE_AUTO && pad_mapping_player_has_key(0));
+}
+
+unsigned pad_mapping_menu_key_controls(void)
+{
+    unsigned held = 0;
+    int p, i;
+    for (p = 0; p < 4; p++) {
+        PadMapping *m;
+        if (!menu_keyboard_player(p)) continue;
+        m = pad_mapping_get_player(p);
+        for (i = 0; i < PADCTL_COUNT; i++)
+            if (m->b[i].kind == PADSRC_KEY && m->b[i].code != VK_ESCAPE &&
+                (GetAsyncKeyState(m->b[i].code) & 0x8000))
+                held |= 1u << i;
+    }
+    return held;
+}
+
+/* rollback.101: the controls that mean something in the Escape menu (move,
+ * A accept, B back, X clear). A key bound to anything else, such as the
+ * default keyboard layout's arrows on the right stick or Enter on Start,
+ * keeps its menu meaning (Matt). */
+static int menu_control(int i)
+{
+    return (i >= PADCTL_DPAD_UP && i <= PADCTL_DPAD_RIGHT) ||
+           (i >= PADCTL_LX_NEG && i <= PADCTL_LY_POS) ||
+           i == PADCTL_A || i == PADCTL_B || i == PADCTL_X;
+}
+
+int pad_mapping_menu_key_bound(int vk)
+{
+    int p, i;
+    if (vk == VK_ESCAPE) return 0;
+    for (p = 0; p < 4; p++) {
+        PadMapping *m;
+        if (!menu_keyboard_player(p)) continue;
+        m = pad_mapping_get_player(p);
+        for (i = 0; i < PADCTL_COUNT; i++)
+            if (menu_control(i) && m->b[i].kind == PADSRC_KEY && m->b[i].code == vk) return 1;
+    }
+    return 0;
+}
 
 /* ── Labels ────────────────────────────────────────────────────────────── */
 
@@ -282,7 +340,14 @@ int pad_mapping_save(const char *path)
     if (fopen_s(&f, path, "wb") != 0 || !f) return 0;
     fprintf(f, "# DOA3 pad mapping. Control = kind:code\n");
     fprintf(f, "# kind 0=unbound 1=pad button 2=pad trigger 3=pad axis 4=key(VK)\n");
-    fprintf(f, "[Input]\nFocusOnly=%d\nCaptureMenu=%d\n", g_focus_only, g_capture_menu);
+    fprintf(f, "[Input]\nFocusOnly=%d\n", g_focus_only);
+    for (i = 0; i < 4; ++i) {   /* rollback.337: each DirectInput slot's controller, so Device= keeps meaning it */
+        GUID g;
+        if (ds4_slot_guid(i, &g))
+            fprintf(f, "DirectInput%d={%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\n", i + 1,
+                    (unsigned long)g.Data1, g.Data2, g.Data3, g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3],
+                    g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+    }
     for (p = 0; p < 4; ++p) {
         PadMapping *m = pad_mapping_get_player(p);
         fprintf(f, "[Player%d]\nDevice=%d\nType=%d\n", p + 1, g_devices[p], g_types[p]);
@@ -321,12 +386,26 @@ int pad_mapping_load(const char *path)
         eq = strchr(line, '=');
         if (!eq) continue;
         *eq = 0;
+        if (player == -3 && !strncmp(line, "DirectInput", 11)) {   /* rollback.337 */
+            unsigned long d1; unsigned d2, d3, b[8];
+            int slot = atoi(line + 11) - 1;
+            if (slot >= 0 && slot < 4 &&
+                sscanf_s(eq + 1, "{%8lx-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x}", &d1, &d2, &d3,
+                         &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7]) == 11) {
+                GUID g;
+                int k;
+                g.Data1 = d1; g.Data2 = (unsigned short)d2; g.Data3 = (unsigned short)d3;
+                for (k = 0; k < 8; ++k) g.Data4[k] = (unsigned char)b[k];
+                ds4_pin(slot, &g);
+            }
+            continue;
+        }
         if (player == -3) {
             char extra;
             if (sscanf_s(eq + 1, "%d %c", &value, &extra, 1u) == 1 &&
                 (value == 0 || value == 1)) {
                 if (!strcmp(line, "FocusOnly")) g_focus_only = value;
-                if (!strcmp(line, "CaptureMenu")) g_capture_menu = value;
+                /* CaptureMenu: ignored (rollback.339) */
             }
             continue;
         }
@@ -453,7 +532,7 @@ void pad_mapping_apply_player(int player, const void *xinput_state, XBOX_GAMEPAD
     memset(out, 0, sizeof(*out));
     /* Keep raw controller reads available to menu navigation and rebinding.
      * Only the guest-facing state is neutral while the Escape menu owns it. */
-    if (g_menu_open && g_capture_menu) return;
+    if (g_menu_open) return;   /* rollback.339: always */
     g_use_keys = use_keyboard ? 1 : 0;
 
     /* Digital controls -> wButtons bits. */
@@ -478,4 +557,14 @@ void pad_mapping_apply_player(int player, const void *xinput_state, XBOX_GAMEPAD
                                axis_magnitude(m->b[PADCTL_RX_NEG], xi));
     out->sThumbRY = clamp_axis(axis_magnitude(m->b[PADCTL_RY_POS], xi) -
                                axis_magnitude(m->b[PADCTL_RY_NEG], xi));
+
+    if (player >= 0 && player < 8 && (g_release_wait & (1u << player))) {
+        int held = out->wButtons != 0;
+        for (i = 0; i < 8; i++) if (out->bAnalogButtons[i] > 30) held = 1;
+        if (out->sThumbLX > 8000 || out->sThumbLX < -8000 || out->sThumbLY > 8000 || out->sThumbLY < -8000 ||
+            out->sThumbRX > 8000 || out->sThumbRX < -8000 || out->sThumbRY > 8000 || out->sThumbRY < -8000)
+            held = 1;
+        if (held) memset(out, 0, sizeof(*out));
+        else g_release_wait &= ~(1u << player);
+    }
 }

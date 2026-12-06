@@ -71,8 +71,13 @@ jobs:
       - name: Configure
         if: steps.version.outputs.exists != 'true'
         shell: pwsh
+        env:
+          # rollback.230: the online server built in as the default ("host:port"), from the
+          # repository's secret (or variable) DOA3_LOBBY_SERVER; [Online] Server in the ini overrides it
+          DOA3_LOBBY_SERVER: ${{ secrets.DOA3_LOBBY_SERVER || vars.DOA3_LOBBY_SERVER }}
         run: |
           cmake --version
+          if ($env:DOA3_LOBBY_SERVER) { Write-Host "Online server: built in" } else { Write-Host "Online server: none built in (DOA3_LOBBY_SERVER not set)" }
           cmake -S doa3 -B doa3/build -A x64
 
       - name: Build

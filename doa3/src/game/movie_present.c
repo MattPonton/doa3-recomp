@@ -23,7 +23,7 @@
 #include <math.h>
 #include <limits.h>
 
-#include "../apu/apu_xaudio2.h"
+#include "../audio/dsound_hle.h"
 #include "debug_capture.h"
 #include "video_settings.h"
 #include "recomp/gen/xbe_layout.h"   /* DOA3_XBE_ID_* */
@@ -169,10 +169,10 @@ void doa3_movie_arm(void)
     movie_decoder_stop();
     s_host_frame = NULL;
     /* Fresh voice: a movie that played to its end leaves its voice alive,
-     * and xa2_movie_start would reuse it with SamplesPlayed still counting
+     * and audio_movie_start would reuse it with its played count still running
      * from the previous movie -- the video clock started minutes ahead and
      * the next movie raced to catch up. */
-    xa2_movie_stop();
+    audio_movie_stop();
     free(s_host_audio); s_host_audio = NULL;
     s_host_audio_samples = s_host_audio_submitted = 0;
     s_host_audio_active = 0;
@@ -436,7 +436,7 @@ static void movie_queue_audio(void)
         uint32_t remaining = s_host_audio_samples - s_host_audio_submitted;
         int count = remaining > 2048 ? 2048 : (int)remaining;
         int end = s_host_audio_submitted + count == s_host_audio_samples;
-        if (!xa2_movie_submit(s_host_audio + (size_t)s_host_audio_submitted * 2,
+        if (!audio_movie_submit(s_host_audio + (size_t)s_host_audio_submitted * 2,
                               count, end))
             break;
         s_host_audio_submitted += count;
@@ -554,7 +554,7 @@ static const void *movie_host_frame(void)
         }
         QueryPerformanceFrequency(&s_host_frequency);
         QueryPerformanceCounter(&s_host_start);
-        if (s_prep.pcm_ok && xa2_movie_start()) {
+        if (s_prep.pcm_ok && audio_movie_start()) {
             s_host_audio = s_prep.pcm;
             s_host_audio_samples = s_prep.samples;
             s_prep.pcm = NULL;            /* owned by the presenter now */
@@ -576,7 +576,7 @@ static const void *movie_host_frame(void)
         movie_queue_audio();
         QueryPerformanceCounter(&now);
         if (s_host_audio_active) {
-            uint64_t played = xa2_movie_samples_played();
+            uint64_t played = audio_movie_samples_played();
             target = played >= s_host_audio_samples ? UINT_MAX :
                 (unsigned)(played * 30 / 48000);
         } else
@@ -968,4 +968,366 @@ void doa3_present_movie_surface(const void *src, int w, int h, int pitch)
     d3d8_RestoreDefaultTarget();           /* see doa3_present_movie_frame */
 
     s_frames++;
+}
+
+/* ---- rollback.74: guest timing, host pictures ------------------------------
+ * The guest's Sofdec keeps playing every movie -- its clock, buffering,
+ * audio and frame copies -- but its picture decode is skipped (the MPV
+ * macroblock loops, recomp_manual.c, while g_doa3_movie_hybrid). That decode
+ * ran on the game thread and cost 25-30 ms a picture on a slower PC, every
+ * other frame. Instead pl_mpeg decodes the same .sfd on a thread of its own,
+ * streaming the video packets from the file, and the n-th guest frame copy
+ * of a movie shows the n-th picture in display order. When the thread falls
+ * behind it leaves B pictures undecoded (never references) until it has
+ * caught up; the screen keeps the previous picture for those. None of this
+ * touches the guest, so the controlled clock stays the same on every PC.
+ * DOA3_GUEST_MOVIE_DECODE=1 brings back the guest's own decode. */
+#define GA_MOVIE_TABLE  0x2D4DD8u   /* movie number -> "d:\\xxx.sfd" */
+#define GA_MOVIE_PLAYER 0x73C308u   /* Sofdec player of the running movie; 0 once torn down */
+extern ptrdiff_t g_xbox_mem_offset;
+#define HY_MEM32(a) (*(volatile uint32_t *)((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset))
+#define HY_MEM8(a)  (*(volatile uint8_t *)((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset))
+int g_doa3_movie_hybrid = -1;
+enum { HY_SLOTS = 8, HY_DEMUX = 1u << 20 };
+typedef struct {
+    FILE    *file;
+    uint8_t *buf;
+    size_t   len, pos;
+    int      eof;
+} HyDemux;
+static struct {
+    HANDLE             thread;
+    SRWLOCK            lock;
+    CONDITION_VARIABLE room, ready;
+    unsigned char     *slot[HY_SLOTS];
+    unsigned char      skip[HY_SLOTS];
+    unsigned           head, count;    /* queued pictures, oldest at head */
+    unsigned           pushed, popped; /* pictures handed over / taken */
+    volatile LONG      want;           /* picture the game is showing */
+    int                eof, quit, failed, seen_player;
+    char               path[MAX_PATH];
+    double             ms_sum, ms_max;
+    unsigned           ms_n, skipped, late;
+} s_hy;
+static int s_hy_locks;
+
+/* Refill the demux window, keeping the unread bytes. */
+static int hy_fill(HyDemux *d)
+{
+    size_t n;
+    if (d->pos) { memmove(d->buf, d->buf + d->pos, d->len - d->pos); d->len -= d->pos; d->pos = 0; }
+    if (d->eof || d->len == HY_DEMUX) return 0;
+    n = fread(d->buf + d->len, 1, HY_DEMUX - d->len, d->file);
+    d->len += n;
+    if (!n) d->eof = 1;
+    return n != 0;
+}
+/* pl_mpeg asks for more video: demux packets (as movie_extract_streams) until
+ * about 64 KB of elementary stream have been appended, or the file ends. */
+static void hy_load(plm_buffer_t *self, void *user)
+{
+    HyDemux *d = (HyDemux *)user;
+    size_t wrote = 0;
+    while (wrote < 65536) {
+        size_t avail = d->len - d->pos, packet_end, payload;
+        const uint8_t *in;
+        uint8_t id;
+        if (avail < 16 && !hy_fill(d) && d->len - d->pos < 6) break;
+        in = d->buf + d->pos; avail = d->len - d->pos;
+        if (in[0] != 0 || in[1] != 0 || in[2] != 1) { d->pos++; continue; }
+        id = in[3];
+        if (id == 0xBA) {
+            if (avail < 14 && !hy_fill(d)) break;
+            in = d->buf + d->pos;
+            d->pos += (in[4] & 0xC0) == 0x40 ? 14u + (in[13] & 7u) : 12u;
+            continue;
+        }
+        if (id == 0xB9) { d->pos += 4; continue; }
+        packet_end = 6u + ((size_t)in[4] << 8) + in[5];
+        if (packet_end > avail) {
+            if (!hy_fill(d)) break;
+            continue;
+        }
+        if (id != 0xE0) { d->pos += packet_end; continue; }
+        payload = 6;
+        while (payload < packet_end && in[payload] == 0xFF) payload++;
+        if (payload + 1 < packet_end && (in[payload] & 0xC0) == 0x40) payload += 2;
+        if (payload < packet_end) {
+            if ((in[payload] & 0xF0) == 0x20) payload += 5;
+            else if ((in[payload] & 0xF0) == 0x30) payload += 10;
+            else if (in[payload] == 0x0F) payload++;
+            else if ((in[payload] & 0xC0) == 0x80 && payload + 2 < packet_end) payload += 3u + in[payload + 2];
+        }
+        if (payload < packet_end) {
+            plm_buffer_write(self, (uint8_t *)in + payload, packet_end - payload);
+            wrote += packet_end - payload;
+        }
+        d->pos += packet_end;
+    }
+    if (!wrote && d->eof && d->pos >= d->len) self->has_ended = TRUE;
+}
+
+/* rollback.78: pictures are kept as Y / Cb / Cr and converted at the frame
+ * copy with the game's own tables. Its conversion (0x19EA30 -> 0x19E410 ->
+ * MMX loop 0x1A3480) adds three tables of four int16 lanes -- +0x000 by Y,
+ * +0x800 and +0x1000 by the two chroma samples -- shifts right by 6 and
+ * saturates to bytes (B, G, R, A). There are two table sets, built once by
+ * 0x19E9B0: 0xCA09C0 (straight) and 0xC9F1C0, built after 0x19E4A0 bends
+ * the curves (luma at half slope through the mid tones, chroma pulled
+ * toward grey). The frame copy picks the second set while the picture's
+ * time falls inside one of the movie's ranges -- Team NINJA's storm, for
+ * one. Using the live tables gives the game's exact colors and levels. */
+#define HY_Y_SIZE  (720u * 480u)
+#define HY_C_SIZE  (360u * 240u)
+static void hy_store_planes(unsigned char *dst, const plm_frame_t *f)
+{
+    unsigned y;
+    for (y = 0; y < 480; y++) memcpy(dst + y * 720u, f->y.data + y * f->y.width, 720);
+    for (y = 0; y < 240; y++) {
+        memcpy(dst + HY_Y_SIZE + y * 360u, f->cb.data + y * f->cb.width, 360);
+        memcpy(dst + HY_Y_SIZE + HY_C_SIZE + y * 360u, f->cr.data + y * f->cr.width, 360);
+    }
+}
+/* Convert one stored picture into the mapped texture with the guest table
+ * set at `table` (0 when the game has not built them: pl_mpeg's own). */
+static void hy_convert(const unsigned char *src, uint32_t table, unsigned char *out, unsigned pitch)
+{
+    static int16_t t[3][256][4];
+    const unsigned char *Y = src, *Cb = src + HY_Y_SIZE, *Cr = src + HY_Y_SIZE + HY_C_SIZE;
+    const unsigned char *c1 = Cb, *c2 = Cr;
+    unsigned char full[256];
+    int stretch = video_get_movie_full_range();
+    unsigned x, y, i;
+    if (table >= 0x10000u && table + 0x1800u < 0x08000000u) {
+        memcpy(t, (const void *)((uintptr_t)table + g_xbox_mem_offset), sizeof t);
+        /* which chroma table is Cb: it moves blue (lane 0) the most */
+        if (abs(t[2][255][0] - t[2][128][0]) > abs(t[1][255][0] - t[1][128][0])) { c1 = Cr; c2 = Cb; }
+    } else {
+        /* no game tables: BT.601 in video levels, as the straight set */
+        for (i = 0; i < 256; i++) {
+            double v = (double)i, c = v - 128.0;
+            t[0][i][0] = t[0][i][1] = t[0][i][2] = (int16_t)(v * 64.0 + 0.5); t[0][i][3] = 0;
+            t[1][i][0] = (int16_t)(c * 1.732 * 64.0); t[1][i][1] = (int16_t)(c * -0.336 * 64.0); t[1][i][2] = 0; t[1][i][3] = 0;
+            t[2][i][0] = 0; t[2][i][1] = (int16_t)(c * -0.698 * 64.0); t[2][i][2] = (int16_t)(c * 1.371 * 64.0); t[2][i][3] = 0;
+        }
+    }
+    for (i = 0; i < 256; i++) {
+        int v = ((int)i - 16) * 255 / 219;
+        full[i] = (unsigned char)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+    for (y = 0; y < 480; y++) {
+        const unsigned char *yr = Y + y * 720u;
+        const unsigned char *ar = c1 + (y >> 1) * 360u, *br = c2 + (y >> 1) * 360u;
+        unsigned char *o = out + (size_t)y * pitch;
+        for (x = 0; x < 720; x++) {
+            const int16_t *ty = t[0][yr[x]], *ta = t[1][ar[x >> 1]], *tb = t[2][br[x >> 1]];
+            for (i = 0; i < 3; i++) {
+                int v = (int16_t)(ty[i] + ta[i] + tb[i]) >> 6;   /* paddw wraps; psraw 6 */
+                v = v < 0 ? 0 : v > 255 ? 255 : v;               /* packuswb */
+                o[i] = stretch ? full[v] : (unsigned char)v;
+            }
+            o[3] = 0xFF;
+            o += 4;
+        }
+    }
+}
+
+static DWORD WINAPI hy_thread(LPVOID unused)
+{
+    HyDemux d = { 0 };
+    plm_buffer_t *buffer = NULL;
+    plm_video_t *video = NULL;
+    LARGE_INTEGER f;
+    (void)unused;
+    QueryPerformanceFrequency(&f);
+    d.file = fopen(s_hy.path, "rb");
+    d.buf = (uint8_t *)malloc(HY_DEMUX);
+    if (d.file && d.buf && (buffer = plm_buffer_create_with_capacity(1u << 20)) != NULL) {
+        plm_buffer_set_load_callback(buffer, hy_load, &d);
+        video = plm_video_create_with_buffer(buffer, TRUE);
+        if (!video) plm_buffer_destroy(buffer);
+    }
+    if (!video || !plm_video_has_header(video) ||
+        plm_video_get_width(video) != 720 || plm_video_get_height(video) != 480) {
+        AcquireSRWLockExclusive(&s_hy.lock);
+        s_hy.failed = s_hy.eof = 1;
+        ReleaseSRWLockExclusive(&s_hy.lock);
+        WakeAllConditionVariable(&s_hy.ready);
+        fprintf(stderr, "[HYBRIDFMV] %s: could not start the decoder\n", s_hy.path);
+        fflush(stderr);
+        goto done;
+    }
+    for (;;) {
+        plm_frame_t *frame;
+        unsigned char *dst;
+        LARGE_INTEGER t0, t1;
+        AcquireSRWLockExclusive(&s_hy.lock);
+        while (!s_hy.quit && s_hy.count >= HY_SLOTS - 1)
+            SleepConditionVariableSRW(&s_hy.room, &s_hy.lock, INFINITE, 0);
+        if (s_hy.quit) { ReleaseSRWLockExclusive(&s_hy.lock); break; }
+        dst = s_hy.slot[(s_hy.head + s_hy.count) % HY_SLOTS];
+        /* behind: the game already wants a picture past the next one */
+        video->skip_b = !s_hy.count && (unsigned)s_hy.want > s_hy.pushed + 1;
+        ReleaseSRWLockExclusive(&s_hy.lock);
+
+        QueryPerformanceCounter(&t0);
+        frame = plm_video_decode(video);
+        if (frame && !video->skipped)
+            hy_store_planes(dst, frame);
+        QueryPerformanceCounter(&t1);
+
+        AcquireSRWLockExclusive(&s_hy.lock);
+        if (frame) {
+            double ms = 1000.0 * (double)(t1.QuadPart - t0.QuadPart) / (double)f.QuadPart;
+            s_hy.skip[(s_hy.head + s_hy.count) % HY_SLOTS] = (unsigned char)video->skipped;
+            s_hy.count++; s_hy.pushed++;
+            if (video->skipped) s_hy.skipped++;
+            else { s_hy.ms_sum += ms; s_hy.ms_n++; if (ms > s_hy.ms_max) s_hy.ms_max = ms; }
+        } else
+            s_hy.eof = 1;
+        ReleaseSRWLockExclusive(&s_hy.lock);
+        WakeAllConditionVariable(&s_hy.ready);
+        if (!frame) break;
+    }
+done:
+    if (video) plm_video_destroy(video);
+    if (d.file) fclose(d.file);
+    free(d.buf);
+    return 0;
+}
+
+static void hy_stop(const char *why)
+{
+    if (!s_hy.thread) return;
+    AcquireSRWLockExclusive(&s_hy.lock);
+    s_hy.quit = 1;
+    ReleaseSRWLockExclusive(&s_hy.lock);
+    WakeAllConditionVariable(&s_hy.room);
+    WaitForSingleObject(s_hy.thread, INFINITE);
+    CloseHandle(s_hy.thread);
+    s_hy.thread = NULL;
+    fprintf(stderr, "[HYBRIDFMV] %s %s: %u pictures shown, %u decoded (%.1f ms average, %.1f ms worst), "
+            "%u B pictures skipped to catch up, %u frames shown late\n",
+            s_hy.path, why, s_hy.popped, s_hy.ms_n, s_hy.ms_n ? s_hy.ms_sum / s_hy.ms_n : 0.0,
+            s_hy.ms_max, s_hy.skipped, s_hy.late);
+    fflush(stderr);
+}
+
+static int hy_enabled(void)
+{
+    if (g_doa3_movie_hybrid < 0) {
+#if defined(DOA3_XBE_ID_JAPAN)
+        const char *v = getenv("DOA3_GUEST_MOVIE_DECODE");
+        g_doa3_movie_hybrid = !(v && *v == '1');
+#else
+        g_doa3_movie_hybrid = 0;   /* the movie table and player addresses are 3.1's */
+#endif
+        fprintf(stderr, "[HYBRIDFMV] movie pictures decoded by %s\n",
+                g_doa3_movie_hybrid ? "the host (pl_mpeg thread); guest picture decode skipped" : "the game (DOA3_GUEST_MOVIE_DECODE)");
+    }
+    return g_doa3_movie_hybrid;
+}
+
+/* Movie start (0xA47E0): the game is about to open this movie. */
+void doa3_movie_hybrid_start(uint32_t index)
+{
+    uint32_t p;
+    char name[64];
+    unsigned i;
+    if (!hy_enabled()) return;
+    hy_stop("replaced");
+    if (!s_hy_locks) { InitializeSRWLock(&s_hy.lock); InitializeConditionVariable(&s_hy.room);
+                       InitializeConditionVariable(&s_hy.ready); s_hy_locks = 1; }
+    for (i = 0; i < HY_SLOTS; i++)
+        if (!s_hy.slot[i] && !(s_hy.slot[i] = (unsigned char *)malloc(DEC_FRAME_SIZE))) return;
+    p = index < 64 ? HY_MEM32(GA_MOVIE_TABLE + 4u * index) : 0;
+    name[0] = 0;
+    if (p >= 0x10000u && p < 0x08000000u) {
+        unsigned n = 0, start = 0;
+        char full[64];
+        for (i = 0; i < sizeof full - 1; i++) { full[i] = (char)HY_MEM8(p + i); if (!full[i]) break; }
+        full[i] = 0;
+        for (i = 0; full[i]; i++) if (full[i] == '\\' || full[i] == '/' || full[i] == ':') start = i + 1;
+        for (i = start; full[i] && n < sizeof name - 1; i++) name[n++] = full[i];
+        name[n] = 0;
+    }
+    s_hy.head = s_hy.count = s_hy.pushed = s_hy.popped = 0;
+    s_hy.want = 0;
+    s_hy.eof = s_hy.quit = s_hy.failed = s_hy.seen_player = 0;
+    s_hy.ms_sum = s_hy.ms_max = 0; s_hy.ms_n = s_hy.skipped = s_hy.late = 0;
+    snprintf(s_hy.path, sizeof s_hy.path, "HDD\\D\\%s", name[0] ? name : "?");
+    if (!name[0]) { s_hy.failed = s_hy.eof = 1; fprintf(stderr, "[HYBRIDFMV] movie %u: no file name\n", index); return; }
+    s_hy.thread = CreateThread(NULL, 0, hy_thread, NULL, 0, NULL);
+    if (!s_hy.thread) s_hy.failed = s_hy.eof = 1;
+    fprintf(stderr, "[HYBRIDFMV] movie %u: decoding %s on a host thread\n", index, s_hy.path);
+    fflush(stderr);
+}
+
+/* Each frame: stop the thread once the game has torn the movie down. */
+void doa3_movie_hybrid_poll(void)
+{
+    if (!s_hy.thread) return;
+    if (HY_MEM32(GA_MOVIE_PLAYER)) s_hy.seen_player = 1;
+    else if (s_hy.seen_player) hy_stop("ended");
+}
+
+/* The guest's frame copy: show the host's picture for this copy. */
+void doa3_present_movie_hybrid(uint32_t table)
+{
+    ID3D11Device *dev = d3d8_GetD3D11Device();
+    ID3D11DeviceContext *ctx = d3d8_GetD3D11Context();
+    unsigned want;
+    if (!dev || !ctx || s_failed) return;
+    if (!s_tex) {
+        if (!movie_present_init(dev, 720, 480)) {
+            s_failed = 1;
+            fprintf(stderr, "[MVPRES] init FAILED -- movie present disabled\n");
+            fflush(stderr);
+            return;
+        }
+    }
+    want = (unsigned)InterlockedIncrement(&s_hy.want);
+    if (s_hy_locks) {
+        int show = -1, waited = 0;
+        AcquireSRWLockExclusive(&s_hy.lock);
+        while (s_hy.popped < want) {
+            if (!s_hy.count) {
+                /* a few ms for a picture that is nearly done; never longer */
+                if (s_hy.eof || waited++ >= 2 ||
+                    !SleepConditionVariableSRW(&s_hy.ready, &s_hy.lock, 3, 0)) {
+                    if (!s_hy.count) break;
+                }
+                continue;
+            }
+            {   unsigned at = s_hy.head;
+                s_hy.head = (s_hy.head + 1) % HY_SLOTS;
+                s_hy.count--; s_hy.popped++;
+                if (!s_hy.skip[at]) show = (int)at;
+            }
+        }
+        if (s_hy.popped < want && !s_hy.eof) s_hy.late++;
+        /* upload under the lock: once the lock is released the producer may
+         * reuse every slot but the one behind head */
+        if (show >= 0) {
+            D3D11_MAPPED_SUBRESOURCE map;
+            if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)s_tex, 0,
+                                                  D3D11_MAP_WRITE_DISCARD, 0, &map))) {
+                hy_convert(s_hy.slot[show], table, (unsigned char *)map.pData, map.RowPitch);
+                ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)s_tex, 0);
+            }
+        }
+        ReleaseSRWLockExclusive(&s_hy.lock);
+        WakeConditionVariable(&s_hy.room);
+    }
+    movie_draw_to_guest(ctx);
+    if (!(s_guest_present_tick && GetTickCount() - s_guest_present_tick < 100))
+        d3d8_PresentFrame();
+    movie_restore_guest_viewport(ctx);
+    d3d8_RestoreDefaultTarget();
+    s_guest_movie_tick = GetTickCount();
+    if (s_guest_movie_frames++ % 300 == 0) {
+        fprintf(stderr, "[HYBRIDFMV] frame copy %u: %u decoded (%.1f ms average), %u B skipped, %u late\n",
+                want, s_hy.ms_n, s_hy.ms_n ? s_hy.ms_sum / s_hy.ms_n : 0.0, s_hy.skipped, s_hy.late);
+        fflush(stderr);
+    }
 }

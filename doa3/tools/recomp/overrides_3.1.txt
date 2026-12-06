@@ -1,5 +1,11 @@
 # Guest functions replaced by hand-written code in src/game/recomp/recomp_manual.c
+# (DirectSound: src/game/recomp/recomp_dsound.c)
 # (tools.recomp.apply_overrides renames the generated body to sub_X_gen).
+0x00011110  Opt-in explicit input-task continuation for rollback research
+0x000B4720  Opt-in explicit fight-task continuation for rollback research
+0x000A00D0  Opt-in explicit fight-task continuation for rollback research
+0x00098DB0  Opt-in explicit fight-task continuation for rollback research
+0x0007F470  Opt-in explicit collision-task continuation for rollback research
 0x00011980  Training recording: provide dummy input before native command decoding
 0x00012B60  Training recording: restore input routing before the input fiber yields
 0x001894B0  Sparring initialization: clear session-only input recordings
@@ -15,16 +21,16 @@
 0x0018C9D3  XAPI SwitchToFiber
 0x0019A330  CRI message sink: log the text
 0x000A5C60  DSOUND effects-image download -> success (3.0: 0x9F640); its failure skipped the CRI setup
-0x001F2A27  IDirectSound_SetI3DL2Listener: room reverb parameters to the host reverb (apu_dsp.c)
 0x001B73D0  CRT memmove -> native (jump-table tail the lifter cannot follow)
 0x001B7CB0  CRT memmove (second copy) -> native
 0x001926B0  CRI idle/watchdog thread: yield each lap (3.0: 0x16A530)
 0x00191D60  CRI file server tick: counted for the watchdog
 0x0019DC30  ADX stereo decoder: argument trace (writes past guest RAM)
 0x0019EA30  Sofdec frame copy + CSC: show the converted movie frame
+0x0020FA60  MPV I-picture macroblock loop: skipped (slice stepped over) while the host decodes movie pictures
+0x00210320  MPV P-picture macroblock loop: as 0x20FA60
+0x0020FE60  MPV B-picture macroblock loop: as 0x20FA60
 0x0019A380  CRI formatted-error sink: logged
-0x001F3FA0  DSOUND DPC voice service: check the voice lists before walking them
-0x001F5157  DSOUND voice retire wait: deliver the APU interrupt while spinning (3.0: doa3_apu_wait_retire)
 0x0021157D  XAPI XGetDevices -> host pads
 0x0021159F  XAPI XGetDeviceChanges -> host pad changes
 0x00211823  XAPI XInputOpen -> fake handle
@@ -37,6 +43,7 @@
 0x00053EB0  title-attract exit fade (START during mv_op): log its gate
 0x0008A2E0  battle pause trigger (which player asked to pause): log why
 0x001DC8E0  D3DDevice_SetRenderTarget: record offscreen (render-to-texture) surfaces for the translator
+0x001C1D0F  Zack costume 3 reflection capture: also recapture when a Survival opponent joins
 0x001C7920  Streamed voice requests: suppress intermediate Survival KO/Fight; opt-in state trace
 0x00191DD0  ADXT_StartAfs: note which bgm.afs song each ADX player starts (streamer mode)
 0x00020C80  SaveGame: never store streamer mode's temporary music level of 0
@@ -49,11 +56,99 @@
 0x000CD7C0  costume button count: all storage costumes with the carousel dip switch
 0x000D18A0  Character Select costume list draw: scroll window for the carousel dip switch
 0x0006DF00  2D sprite draw: relabels the costume buttons (COS.10+) for the carousel dip switch
+0x00086AD0  TDATA scan: then the DOA2U costumes of characters with no storage files (1.0.4)
 0x00086CC0  TDATA storage costumes: copy pairs into the (enlarged) pair table, loop instead of 7 unrolled copies
 0x00086C20  TDATA scan, one file: storage costume options (<prefix>NN.<x|y|l>.<xpr|cat>)
 0x000CD110  confirm button -> costume option: storage options past the disc ones
 0x000CD900  costume id -> costume slot + option: storage options
 0x000CCC70  Character Select costume-taken check: same costume, different option (dip switch)
+0x000235B0  # Opt-in restorable camera task
+0x000BB500  # Opt-in restorable rumble-request task
+0x00054110  # Opt-in restorable per-frame state task
+0x000BE4A0  # Opt-in restorable match-state task
+0x00072070  # Opt-in restorable match flow with nested continuations
+0x001C60AB  # Opt-in restorable player status/history task
+0x00087420  # Opt-in restorable main game flow with nested waits
+0x000E8030  # Opt-in restorable stage/display-state task
+0x00049790  # Opt-in restorable per-player display task
+0x000851A0  # Opt-in restorable task (title / menu side task, three frame yields; rollback.42)
+0x000691F0  # Opt-in restorable scene/display-state task
+0x001926F0  # Opt-in CRI vsync worker outer continuation
+0x00192760  # Opt-in CRI playback worker outer continuation
+0x001927D0  # Opt-in CRI file worker self-suspend continuation
+0x0017D900  # Model material/geometry command builder: retained during replay
+0x0017DF00  # Alpha model material/geometry command builder: retained during replay
+0x00052046  # Intermediate replay only: rendered vertex deformation
+0x00190B00  AFS partition status poll: a virtual vblank per busy-wait lap on the controlled clock
+0x001907A0  ADXF file status poll: a virtual vblank per busy-wait lap on the controlled clock
 0x000D65A0  mode setup: remembers the select state, so the Random stage dip switch can move its stage cursor (+0x1EA)
 0x000B9140  hit pass: clears the throw damage carried over a second ledge after the first impact (LedgeThrowDamage dip)
 0x001DC360  D3DDevice_SetGammaRamp: hands the ramp to the present blit (Regulator: gamma, brightness, contrast)
+0x001F2E65  DirectSoundCreate -> high-level DirectSound on OpenAL Soft (recomp_dsound.c, src/audio/dsound_hle.c)
+0x001F1F01  DirectSoundDoWork (no-op: the voices run on the mixer thread)
+0x001F13C5  DirectSoundUseFullHRTF (no-op)
+0x001F2CAB  IDirectSound_CreateSoundBuffer
+0x001F1D46  IDirectSound_GetSpeakerConfig -> stereo
+0x001F1D62  IDirectSound_DownloadEffectsImage -> success (no GP DSP)
+0x001F2A27  IDirectSound_SetI3DL2Listener -> EAX reverb on the I3DL2 send
+0x001F29BD  IDirectSound_SetPosition (listener)
+0x001F29F2  IDirectSound_SetVelocity (listener)
+0x001F23CC  IDirectSound_CommitDeferredSettings
+0x001F13AF  IDirectSoundBuffer_Release
+0x001F2A47  IDirectSoundBuffer_SetBufferData
+0x001F1E59  IDirectSoundBuffer_SetLoopRegion
+0x001F1DF9  IDirectSoundBuffer_Play
+0x001F1E1D  IDirectSoundBuffer_Stop
+0x001F1E35  IDirectSoundBuffer_StopEx
+0x001F1E79  IDirectSoundBuffer_GetStatus
+0x001F1E95  IDirectSoundBuffer_GetCurrentPosition
+0x001F1EB5  IDirectSoundBuffer_SetCurrentPosition
+0x001F1ED1  IDirectSoundBuffer_Lock (pointers into the buffer's guest memory)
+0x001F1D89  IDirectSoundBuffer_SetVolume
+0x001F1DA5  IDirectSoundBuffer_SetHeadroom
+0x001F23E4  IDirectSoundBuffer_SetFrequency
+0x001F1DC1  IDirectSoundBuffer_SetMixBins
+0x001F1DDD  IDirectSoundBuffer_SetMixBinVolumes
+0x001F2400  IDirectSoundBuffer_SetMinDistance
+0x001F2424  IDirectSoundBuffer_SetPosition
+0x001F2459  IDirectSoundBuffer_SetVelocity
+0x001B7C48  rand(): drawing / camera random states (rollback.126 / 141)
+0x000DDEE0  particle drawing: its rand() calls use the drawing random state (rollback.126)
+0x001B7C3B  srand(): from drawing, seeds the drawing random state (rollback.127)
+0x0017D7B0  sphere-in-view test: game-logic callers use the 16:9 view width (rollback.136)
+0x00058510  world point to screen pixels: optionally through the 16:9 view-projection twin (rollback.137)
+0x000A3E70  world point to screen: optionally through the 16:9 view-projection twin (rollback.137)
+0x0005A770  legal screen frame: the boot skip (rollback.149)
+0x0008AAE0  TECMO logo fade step: the boot skip (rollback.149)
+0x00053E60  title-attract movie action: the boot opening-movie skip (rollback.152)
+0x000D8CE0  one-controller mode setup: the Co-Op partner for Time Attack / Survival Tag (rollback.158)
+0x000CAAA0  character select again: the Co-Op side back to one controller (rollback.167)
+0x000CCEF0  select: a controller record's slot, Co-Op as Tag Battle (rollback.170; gen renamed to _gen by hand, a leaf)
+0x000CCFE0  select: a controller record's member, Co-Op as Tag Battle (rollback.170; gen renamed by hand)
+0x000CC760  a select pick confirmed: Co-Op Tag Sparring's pick counts (rollback.175)
+0x00189590  Sparring's BACK reset: either Co-Op player (rollback.176)
+0x001895D0  Sparring pause menu open: the Co-Op player who paused drives it (rollback.186)
+0x000D7660  stage select setup: the Co-Op Sparring chooser picks the stage (rollback.186)
+0x000237E0  camera task frame start: the hidden 16:9 camera runs first (rollback.199)
+0x00027CC0  camera task frame end: the hidden camera notes the state (rollback.199; gen renamed to _gen by hand, no probe)
+0x000498E0  battle drawing task (0x49790) frame start: the 4:3 drawing camera swapped in (rollback.203; gen renamed to _gen by hand, no probe)
+0x00049AE0  battle drawing task frame end: the game's 16:9 camera back (rollback.203)
+0x000CA620  select setup: Co-Op Singles Sparring human side is the chooser's (rollback.187; gen renamed to _gen by hand, no probe)
+0x000CCD90  select: the same-team character block, Co-Op Tag Sparring's opponent cursor (rollback.178)
+0x0014FAA0  stage lightning (camera effect request, rand): runs on the game's 16:9 activation under the hidden camera (rollback.211; no probe)
+0x0014FF70  stage lightning, second variant: the same (rollback.211; no probe)
+0x000E24B0  stage wind particles: their rand() on the drawing random state (rollback.213; no probe)
+0x000C37F0  options cursor: in netplay the Video page skips its widescreen rows (as at 4:3) on every game (rollback.245; probe removed by hand)
+0x00154C00  stage layer flags 0xA3FCF0/0xA3FCF1 from the game's 16:9 eye under the hidden camera (rollback.243; gen renamed to _gen by hand, no probe)
+0x000D4A50  main menu page: the netplay room's Press Start shortcut (rollback.234)
+0x000D4B90  Singles/Tag page: the netplay room's Press Start shortcut (rollback.234)
+0x0003DE90  cloth grid offsets: DOA2U's turned offsets (w = 1.0 marker) (1.0.4)
+0x000437A0  type-3 cloth draw: DOA2U's mode 4 (fur layers) (1.0.4)
+0x0003B850  one fighter's cloth: Debug > Show cloth colliders capture (1.0.4)
+0x00043CC0  type-5 jiggle write: DOA2U records drawn by another bone's object turned (1.0.4)
+0x0003B120  cloth setup: DOA2U overflow chains (1.0.4)
+0x00045710  cloth CAT loader: DOA2U overflow chain pointers (1.0.4)
+0x0004A180  cloth set selector: DOA2U Zack costumes with taunt particles pass the costume-2 test (1.0.4)
+0x00041DC0  cloth effect slots: DOA2U type 12 (flipbook particles, zac04) (1.0.4)
+0x0001E060  move condition: DOA2U Gen Fu costumes with a hat read as costume 1 (hat toss) (1.0.4)
+0x00040E80  hat record: DOA2U Gen Fu costumes with a hat read as costume 1 (1.0.4)

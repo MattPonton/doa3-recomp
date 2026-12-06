@@ -31,9 +31,9 @@ const char *d3d8_screenshot_status(void)
 {
     switch (InterlockedCompareExchange(&s_state, 0, 0)) {
     case SHOT_SAVING: return "Saving screenshot...";
-    case SHOT_SAVED: return "PNG saved in Screenshots next to DOA3.exe.";
+    case SHOT_SAVED: return "PNG saved in the Screenshots folder.";
     case SHOT_FAILED: return "Screenshot failed. Check available disk space and folder permissions.";
-    default: return "Screenshots save as PNGs in Screenshots next to DOA3.exe.";
+    default: return "Screenshots save as PNGs in the Screenshots folder.";
     }
 }
 void d3d8_screenshot_shutdown(void)
@@ -83,6 +83,8 @@ static DWORD WINAPI encode_screenshot(void *data)
             }
         }
     }
+    if (!ok) fprintf(stderr, "[SHOT] could not write the %ux%u screenshot to the Screenshots folder (error %lu)\n",
+                     shot->w, shot->h, (unsigned long)GetLastError());
     free(shot->pixels); free(shot);
     InterlockedExchange(&s_state, ok ? SHOT_SAVED : SHOT_FAILED);
     InterlockedIncrement(&s_finished);
@@ -100,13 +102,20 @@ void d3d8_screenshot_capture(ID3D11Texture2D *source)
     if (s_worker) { CloseHandle(s_worker); s_worker = NULL; }
     InterlockedExchange(&s_state, SHOT_SAVING);
     ID3D11Texture2D_GetDesc(source, &td);
+    /* rollback.223: up to 64 megapixels (16384 x 4096): 5x internal
+     * resolution at 32:9 is 8533 x 2400, past the old 16-megapixel limit,
+     * and every screenshot there failed */
     if (td.Format != DXGI_FORMAT_R8G8B8A8_UNORM || td.SampleDesc.Count != 1 ||
-        !td.Width || !td.Height || (uint64_t)td.Width * td.Height > 16777216) goto fail;
+        !td.Width || !td.Height || (uint64_t)td.Width * td.Height > 67108864u) {
+        fprintf(stderr, "[SHOT] cannot save a %ux%u screenshot (format %d, %u samples)\n",
+                td.Width, td.Height, (int)td.Format, td.SampleDesc.Count);
+        goto fail;
+    }
     shot = calloc(1, sizeof(*shot));
     if (!shot) goto fail;
     shot->w = td.Width; shot->h = td.Height;
     shot->pixels = malloc((size_t)td.Width * td.Height * 3);
-    if (!shot->pixels) goto fail;
+    if (!shot->pixels) { fprintf(stderr, "[SHOT] out of memory for %ux%u\n", td.Width, td.Height); goto fail; }
     td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ; td.MiscFlags = 0;
     if (FAILED(ID3D11Device_CreateTexture2D(d3d8_GetD3D11Device(), &td, NULL, &staging))) goto fail;
     ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)staging, (ID3D11Resource *)source);

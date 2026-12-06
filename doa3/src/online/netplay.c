@@ -16,19 +16,26 @@
  * joiner sends hellos to both (and on the local network).
  */
 #include "../game/exe_path.h"
+#include "../game/doa3_version.h"
+/* rollback.251 (netboot.h) */
+void netboot_set_slot(int slot, int players);
+void netboot_set_names4(const char *const names[4]);
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <mstcpip.h>
 #include <windows.h>
+#include <iphlpapi.h>   /* rollback.466: wired or Wi-Fi */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 #include <stdarg.h>
 #include <math.h>
 #include "netplay.h"
 #include "netplay_session.h"
 #include "net_upnp.h"
 #include "join_code.h"
+#include "lobby.h"   /* rollback.220 */
 #include "gekkonet.h"
 
 #ifndef SIO_UDP_CONNRESET
@@ -58,20 +65,31 @@ void doa3_pump_messages(void);        /* main.c */
 #define STUN_REFRESH_MS    15000        /* keeps the NAT mapping alive while waiting */
 #define STUN_GIVEUP_MS     4000
 
-enum { PK_HELLO = 1, PK_WELCOME, PK_PING, PK_PONG, PK_READY, PK_CHUNK, PK_ACK, PK_LEAVE, PK_BYE, PK_PUNCH, PK_DIGEST };
+enum { PK_HELLO = 1, PK_WELCOME, PK_PING, PK_PONG, PK_READY, PK_CHUNK, PK_ACK, PK_LEAVE, PK_BYE, PK_PUNCH, PK_DIGEST,
+       PK_NETBOOT, PK_NETBOOT_ACK,     /* rollback.89: restart both games into netplay from boot */
+       PK_PEER,                        /* rollback.244: name and ready, every PING_MS while connected */
+       PK_ROSTER,                      /* rollback.251: the host to its joiners: who is in, who is ready */
+       PK_KICK };                      /* rollback.333: the host to a joiner: removed from the room */
 enum { MSG_START = 1, MSG_RESYNC = 2 };
 enum { LEAVE_LEFT = 0, LEAVE_CANCEL, LEAVE_DESYNC, LEAVE_MISMATCH, LEAVE_BADSTART };
 
 #pragma pack(push, 1)
 typedef struct { uint32_t magic; uint8_t type; uint8_t flags; uint16_t len; } pk_hdr;
-typedef struct { uint32_t proto, build; uint8_t layout[10]; uint8_t laysel; } pk_hello;
-typedef struct { uint32_t proto, build; uint8_t accept; char reason[96]; } pk_welcome;
+/* rollback.104: the version text follows the old fields, so an older build
+ * still reads its part (and a shorter packet from one has no text). */
+typedef struct { uint32_t proto, build; uint8_t layout[10]; uint8_t laysel; char ver[24]; uint32_t token; } pk_hello;   /* rollback.220: token, the host's session secret */
+typedef struct { uint32_t proto, build; uint8_t accept; char reason[96]; char ver[24]; } pk_welcome;
+#define PK_HELLO_OLD   (offsetof(pk_hello, ver))
+#define PK_WELCOME_OLD (offsetof(pk_welcome, ver))
 typedef struct { uint32_t t; } pk_ping;
 typedef struct { uint8_t tag; } pk_ready;
 typedef struct { uint32_t id; uint8_t msg_type; uint8_t nchunks; uint8_t idx; uint8_t pad; } pk_chunk;
 typedef struct { uint32_t id; uint64_t have; } pk_ack;
 typedef struct { uint32_t token; uint8_t reason; } pk_leave;   /* token: the match's, from START */
 typedef struct { uint32_t frame; uint32_t n; } pk_digest;      /* + n x uint32 region hashes */
+typedef struct { uint32_t token; uint8_t delay, coop, fight_delay, slot; } pk_netboot;   /* rollback.251: slot, the joiner's player (1-3) */
+typedef struct { uint8_t players, ready[4]; char name[4][LOBBY_NAME_MAX + 1]; uint8_t d2[4]; uint8_t type; uint8_t link[4]; } pk_roster;   /* rollback.465: type, the room's (shown to the joiners) */   /* rollback.251; rollback.401: d2 */
+typedef struct { uint8_t ready; char name[LOBBY_NAME_MAX + 1]; uint8_t d2; uint8_t link; } pk_peer;   /* rollback.466: link, the sender's (0 ?, 1 wired, 2 Wi-Fi) */   /* rollback.401: d2, the sender has the DOA2U costumes */   /* rollback.244 */   /* rollback.156: coop; rollback.190: delay = the menus' (Auto), fight_delay = the host's Input delay setting (rollback.191: the host's own only) */
 #pragma pack(pop)
 
 /* ── state ─────────────────────────────────────────────────────────── */
@@ -87,9 +105,34 @@ static char     s_peer_str[64];
 static int      s_have_peer;
 static DWORD    s_peer_last_rx, s_hello_sent, s_punch_sent, s_ping_sent, s_connect_t0, s_host_t0;
 static uint8_t  s_peer_layout[10], s_peer_laysel;
+/* rollback.251: a four-player room's players 3 and 4, on the host. Player 2
+ * is s_peer as before; these connect the same way (the lobby's
+ * introduction, HELLO, WELCOME) while the room is not full. A joiner learns
+ * who is in from PK_ROSTER. */
+typedef struct {
+    int on, ready, info, rtt_n, acked, d2, link;   /* rollback.401: d2; rollback.466: link */
+    uint32_t key;                    /* rollback.333: the lobby's player key (from its introduction) */
+    struct sockaddr_in a;
+    char str[64], name[LOBBY_NAME_MAX + 1];
+    DWORD last_rx, toast_t;
+    float rtt;
+} np_xpeer;
+static np_xpeer s_xp[2];
+static pk_roster s_roster;           /* a joiner: the host's last roster */
+static int      s_roster_got;
+static unsigned s_nb_acked;          /* host: the joiners that answered the start (bit = slot) */
+static int xp_find(const struct sockaddr_in *a)
+{
+    int i;
+    for (i = 0; i < 2; i++) if (s_xp[i].on && a->sin_addr.s_addr == s_xp[i].a.sin_addr.s_addr && a->sin_port == s_xp[i].a.sin_port) return i;
+    return -1;
+}
+static int xp_count(void) { return s_xp[0].on + s_xp[1].on; }
+static void toast(const char *fmt, ...);
 static float    s_rtt_avg;
 static int      s_rtt_n;
 static int      s_delay_auto = 1, s_delay_manual = 3, s_delay_used = 2;
+static int      s_coop;     /* rollback.156: the host's Co-Op choice for Start netplay */
 static int      s_diag;               /* diagnostic logs on/off (developer setting) */
 static char     s_last_join[128];
 static char     s_lan_ip[64];
@@ -98,6 +141,74 @@ static char     s_lan_ip[64];
 static join_endpoint s_cand[JOIN_CODE_MAX_EP];
 static int      s_ncand;
 static int      s_punching;                       /* host: sending punches to s_cand */
+/* rollback.220: the session secret. The host picks a new one each time it
+ * hosts; its direct code and the lobby carry it; a HELLO without it is
+ * refused, so a code someone learned once stops working. */
+static uint32_t s_sess_token;                     /* host: this hosting's */
+static uint32_t s_join_token;                     /* joiner: the host's, from its code or the lobby */
+static int      s_host_priv, s_host_pin;          /* the lobby: private, PIN */
+static int      s_replay_priv = 1;                /* rollback.244: a private room's spectators and replay need the PIN too ([Online] PrivateReplay) */
+/* rollback.244: the other player's name and ready, the toast for the host */
+static int      s_my_ready, s_peer_ready_up, s_peer_info;
+static int      s_peer_d2;   /* rollback.401: the other player (the host: player 2) has the DOA2U costumes */
+/* rollback.401: bit 0 the DOA2U costumes imported; rollback.474: bit 1
+ * DEAD OR ALIVE 3++'s costumes.afs imported (pd2 / the 2U badge: bit 0) */
+static int my_d2(void)
+{
+    extern int doa2u_imported(void);
+    extern int doa3pp_costumes_imported(void);
+    return (doa2u_imported() ? 1 : 0) | (doa3pp_costumes_imported() ? 2 : 0);
+}
+/* rollback.466: how this PC reaches the internet: the adapter Windows routes
+ * 8.8.8.8 through: 1 wired (Ethernet), 2 Wi-Fi, 0 anything else / unknown.
+ * Looked up again every 30 s at most. */
+static int my_link(void)
+{
+    static int v = -1;
+    static DWORD t;
+    DWORD now = GetTickCount(), idx = 0;
+    if (v >= 0 && now - t < 30000) return v;
+    t = now; v = 0;
+    if (GetBestInterface(0x08080808u, &idx) == NO_ERROR) {
+        ULONG sz = 16384;
+        IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)malloc(sz), *p;
+        ULONG fl = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        ULONG r = a ? GetAdaptersAddresses(AF_UNSPEC, fl, NULL, a, &sz) : ERROR_NOT_ENOUGH_MEMORY;
+        if (r == ERROR_BUFFER_OVERFLOW) {
+            IP_ADAPTER_ADDRESSES *b = (IP_ADAPTER_ADDRESSES *)realloc(a, sz);
+            if (b) { a = b; r = GetAdaptersAddresses(AF_UNSPEC, fl, NULL, a, &sz); }
+        }
+        if (r == NO_ERROR)
+            for (p = a; p; p = p->Next)
+                if (p->IfIndex == idx) { v = p->IfType == IF_TYPE_IEEE80211 ? 2 : p->IfType == IF_TYPE_ETHERNET_CSMACD ? 1 : 0; break; }
+        free(a);
+    }
+    return v;
+}
+static int s_peer_link;   /* rollback.466: player 2's (the host's, on a joiner) */
+static char     s_peer_name[LOBBY_NAME_MAX + 1], s_intro_name[LOBBY_NAME_MAX + 1];
+/* rollback.333: kicking. The host keeps who it removed while its room is
+ * open (their player keys, told to the lobby too, and their addresses), and
+ * refuses them; a removed joiner returns to the lobby with a notice. */
+static uint32_t s_peer_key, s_intro_key;
+static uint32_t s_kick_key[16];
+static struct sockaddr_in s_kick_addr[16];
+static int      s_nkick;
+static volatile LONG s_req_kick;     /* the UI: the slot (1-3) to remove */
+static volatile LONG s_kicked_note;  /* a joiner: removed (the UI takes it) */
+static int kicked_key(uint32_t k) { int i; for (i = 0; i < s_nkick; i++) if (k && s_kick_key[i] == k) return 1; return 0; }
+static int kicked_addr(const struct sockaddr_in *a)
+{
+    int i;
+    for (i = 0; i < s_nkick; i++)
+        if (s_kick_addr[i].sin_addr.s_addr == a->sin_addr.s_addr && s_kick_addr[i].sin_port == a->sin_port) return 1;
+    return 0;
+}
+static DWORD    s_join_toast_t;                   /* host: someone connected, the toast not given yet */
+static char     s_toast[96];
+static volatile LONG s_toast_n;
+static int      s_room_type = LOBBY_TYPE_SINGLES, s_room_players = 2;  /* rollback.226: the room's type and player count; rollback.346: VS Singles until one is chosen (was FREE PLAY, rollback.234) */
+static volatile LONG s_req_lobby;                 /* the Online screen wants the lobby (socket open offline) */
 
 /* STUN: this machine's address as the internet sees it */
 static CRITICAL_SECTION s_stun_cs;
@@ -109,6 +220,10 @@ static HANDLE   s_stun_thread;
 static uint8_t  s_stun_tid[12];
 static DWORD    s_stun_sent, s_stun_t0, s_stun_ok_t;
 static int      s_stun_valid;
+/* rollback.108: the public port each STUN server saw (the NAT check) */
+static int      s_nat_got[4];
+static uint8_t  s_nat_ip[4][4];
+static uint16_t s_nat_port[4];
 static join_endpoint s_pub;
 
 static DWORD    s_peer_ready_t;
@@ -161,7 +276,9 @@ static int      s_save_frame = -2;
 static char     s_event[200];
 static char     s_banner[160];
 static DWORD    s_banner_until;       /* 0 = until cleared */
-static volatile LONG s_req_host, s_req_code, s_req_disconnect;
+static volatile LONG s_req_host, s_req_code, s_req_disconnect, s_req_netboot;
+static pk_netboot s_netboot;          /* host: the start being offered */
+static DWORD    s_netboot_t0, s_netboot_sent;
 static unsigned short s_req_port;
 static char     s_req_code_text[128];
 
@@ -265,7 +382,7 @@ static int sock_open(unsigned short port, int must)
     struct sockaddr_in a;
     u_long nb = 1;
     DWORD b = FALSE, ret = 0;
-    if (s_sock != INVALID_SOCKET) { closesocket(s_sock); s_sock = INVALID_SOCKET; }
+    if (s_sock != INVALID_SOCKET) { lobby_detach(); closesocket(s_sock); s_sock = INVALID_SOCKET; }
     s_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s_sock == INVALID_SOCKET) return 0;
     memset(&a, 0, sizeof(a));
@@ -293,11 +410,13 @@ static int sock_open(unsigned short port, int must)
      * recvfrom fail with WSAECONNRESET for every later packet */
     WSAIoctl(s_sock, SIO_UDP_CONNRESET, &b, sizeof(b), NULL, 0, &ret, NULL, NULL);
     detect_lan_ip();
+    lobby_attach(s_sock, s_bound_port, s_lan_ip);   /* rollback.220 */
     return 1;
 }
 
 static void sock_close(void)
 {
+    if (s_sock != INVALID_SOCKET) lobby_detach();
     if (s_sock != INVALID_SOCKET) { closesocket(s_sock); s_sock = INVALID_SOCKET; }
     s_stun_valid = 0;
     s_stun_sent = 0;
@@ -453,6 +572,7 @@ static void stun_start(void)
     if (!s_stun_cs_init) { InitializeCriticalSection(&s_stun_cs); s_stun_cs_init = 1; }
     s_stun_valid = 0;
     s_stun_sent = 0;
+    memset(s_nat_got, 0, sizeof s_nat_got);
     s_stun_t0 = GetTickCount();
     s_stun_ok_t = 0;
     EnterCriticalSection(&s_stun_cs);
@@ -470,7 +590,7 @@ static void stun_send(void)
     uint8_t req[20];
     int i, n;
     struct sockaddr_in srv[4];
-    if (s_sock == INVALID_SOCKET) return;
+    if (s_sock == INVALID_SOCKET || !s_stun_cs_init) return;   /* rollback.222: before stun_start (the lobby's socket) */
     EnterCriticalSection(&s_stun_cs);
     n = s_stun_nsrv;
     memcpy(srv, s_stun_srv, sizeof(srv));
@@ -487,7 +607,7 @@ static void stun_send(void)
 }
 
 /* A STUN message: cookie at bytes 4..7. Returns 1 when consumed. */
-static int stun_handle(const uint8_t *d, int n)
+static int stun_handle(const uint8_t *d, int n, const struct sockaddr_in *from)
 {
     uint16_t mt, ml;
     int p;
@@ -512,6 +632,16 @@ static int stun_handle(const uint8_t *d, int n)
             }
             ep.port = port;
             s_pub = ep;
+            {   /* rollback.108: which server saw it */
+                int i;
+                EnterCriticalSection(&s_stun_cs);
+                for (i = 0; i < s_stun_nsrv && i < 4; i++)
+                    if (from && s_stun_srv[i].sin_addr.s_addr == from->sin_addr.s_addr &&
+                        s_stun_srv[i].sin_port == from->sin_port) {
+                        s_nat_got[i] = 1; memcpy(s_nat_ip[i], ep.ip, 4); s_nat_port[i] = port;
+                    }
+                LeaveCriticalSection(&s_stun_cs);
+            }
             s_stun_valid = 1;
             s_stun_ok_t = GetTickCount() ? GetTickCount() : 1;
             if (at == 0x0020) return 1;   /* the XOR form is authoritative */
@@ -796,11 +926,35 @@ static void banner_for_event(DWORD ms) { set_banner(s_event, ms); }
 static void drop_peer(const char *why)
 {
     int was_match = s_state == NPL_INMATCH;
+    if (s_is_host && s_state == NPL_CONNECTED && xp_count()) {
+        /* rollback.251: player 2 left a four-player room: player 3 moves up */
+        int i = s_xp[0].on ? 0 : 1;
+        np_xpeer x = s_xp[i];
+        if (why) set_event("%s", why);
+        toast("%s left your room", s_peer_name[0] ? s_peer_name : "A player");
+        memset(&s_xp[i], 0, sizeof s_xp[i]);
+        s_peer = x.a;
+        strncpy(s_peer_str, x.str, sizeof s_peer_str - 1); s_peer_str[sizeof s_peer_str - 1] = 0;
+        strcpy(s_peer_name, x.name);
+        s_peer_key = x.key;
+        s_peer_ready_up = x.ready; s_peer_info = x.info; s_peer_d2 = x.d2; s_peer_link = x.link;   /* rollback.466 */
+        s_peer_last_rx = x.last_rx;
+        s_rtt_avg = x.rtt; s_rtt_n = x.rtt_n;
+        s_join_toast_t = 0;
+        memset(&s_netboot, 0, sizeof s_netboot);
+        return;
+    }
     if (why) set_event("%s", why);
     if (was_match && why) netplay_session_set_end_note(why);
     s_have_peer = 0;
     s_peer_str[0] = 0;
     s_peer_ready_t = 0;
+    s_my_ready = s_peer_ready_up = s_peer_info = s_peer_d2 = s_peer_link = 0;   /* rollback.244; rollback.401 */
+    s_peer_name[0] = 0;
+    s_peer_key = 0;
+    s_join_toast_t = 0;
+    s_roster_got = 0;   /* rollback.251 */
+    memset(&s_netboot, 0, sizeof(s_netboot));
     tx_reset();
     rx_reset();
     start_reset();
@@ -809,6 +963,11 @@ static void drop_peer(const char *why)
     s_punching = 0;
     s_state = s_is_host ? NPL_HOSTING : NPL_OFFLINE;
     s_host_t0 = GetTickCount();
+    if (!s_is_host) {   /* rollback.445: a joined room of another version is over */
+        extern void netboot_set_session_version(int v);
+        netboot_set_session_version(-1);
+        lobby_set_variant(-1);
+    }
     if (!s_is_host) sock_close();
     netplay_set_armed(0, s_is_host ? NP_ROLE_HOST : NP_ROLE_JOINER);
     if (was_match) s_peer_left = 1;     /* the exchange loop ends the session */
@@ -818,6 +977,11 @@ static void drop_peer(const char *why)
 
 static void go_offline(void)
 {
+    if (s_is_host) lobby_unhost();   /* rollback.220 */
+    {   int i;   /* rollback.251: players 3 and 4 too */
+        for (i = 0; i < 2; i++) if (s_xp[i].on) { send_raw(&s_xp[i].a, PK_BYE, NULL, 0); send_raw(&s_xp[i].a, PK_BYE, NULL, 0); }
+        memset(s_xp, 0, sizeof s_xp);
+    }
     if (s_have_peer) { send_peer(PK_BYE, NULL, 0); send_peer(PK_BYE, NULL, 0); }
     drop_peer(NULL);
     if (s_is_host) upnp_unmap();
@@ -825,6 +989,26 @@ static void go_offline(void)
     s_is_host = 0;
     s_state = NPL_OFFLINE;
     netplay_set_provider(NULL);
+    {   extern void netboot_set_session_version(int v); netboot_set_session_version(-1); }   /* rollback.445 */
+    lobby_set_variant(-1);
+}
+
+/* rollback.258: who the other player is, for the screen: their name, never
+ * their address (anyone streaming or sharing a screenshot showed it) */
+static const char *peer_label(void)
+{
+    return s_peer_name[0] ? s_peer_name : s_is_host ? "the other player" : "the host";
+}
+/* rollback.354: a player for the log: the name and the player key, never
+ * the address (logs get shared, and an address locates someone) */
+static const char *log_who(char *buf, int cap, const char *name, uint32_t key, const char *none)
+{
+    if (name && name[0] && key) _snprintf(buf, cap - 1, "%s (%08X)", name, key);
+    else if (name && name[0]) _snprintf(buf, cap - 1, "%s", name);
+    else if (key) _snprintf(buf, cap - 1, "%s (%08X)", none, key);
+    else _snprintf(buf, cap - 1, "%s", none);
+    buf[cap - 1] = 0;
+    return buf;
 }
 
 static void on_connected(const struct sockaddr_in *from)
@@ -837,58 +1021,122 @@ static void on_connected(const struct sockaddr_in *from)
     s_rtt_n = 0;
     s_rtt_avg = 0;
     s_peer_ready_t = 0;
+    s_my_ready = s_peer_ready_up = s_peer_info = s_peer_d2 = s_peer_link = 0;   /* rollback.244; rollback.401 */
+    strcpy(s_peer_name, s_is_host ? s_intro_name : "");
+    s_peer_key = s_is_host ? s_intro_key : 0;
+    s_intro_name[0] = 0; s_intro_key = 0;
+    s_join_toast_t = s_is_host ? (GetTickCount() ? GetTickCount() : 1) : 0;
     s_desynced = 0;
     s_match_frame = 0;
     s_punching = 0;
     s_delay_used = s_delay_auto ? auto_delay() : s_delay_manual;
     s_state = NPL_CONNECTED;
     gk_create();
-    {
-        extern const np_provider k_provider;
-        netplay_set_provider(&k_provider);
-    }
-    netplay_set_armed(1, s_is_host ? NP_ROLE_HOST : NP_ROLE_JOINER);
-    set_event("Connected to %s.", s_peer_str);
+    /* rollback.89: no Versus-barrier session any more; netplay runs from
+     * boot after both games restart (Start, on the host's Online screen) */
+    {   char w[64];   /* rollback.354: who, not where */
+        fprintf(stderr, "[NETPLAY] connected to %s\n", log_who(w, sizeof w, s_peer_name, s_peer_key, s_is_host ? "the other player" : "the host")); }
+    set_event("Connected.");   /* rollback.258: no addresses on screen */
     s_event[0] = 0;   /* the status line already says it */
-    set_banner("Connected! Both players: open Versus and pick the same battle type (Single or Tag).", 8000);
+    set_banner(s_is_host ? "A player has joined. Start netplay once all players are ready."
+                         : "Joined a room. Ready up to allow the host to start.", 10000);
+}
+
+
+/* rollback.104/105: a build for the version message, by its release
+ * version ("1.0.4", what players see on a release); a build too old to send
+ * one is "an older version". Two builds of the same release show the same
+ * number: on the development branch that means one side needs rebuilding. */
+static void build_name(const char *ver, char *out, size_t cap)
+{
+    _snprintf(out, cap - 1, "%s", ver && ver[0] ? ver : "an older version");
+    out[cap - 1] = 0;
+}
+
+/* rollback.244: a short notice for the host over the game (doa3_ui.cpp) */
+static void toast(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf(s_toast, sizeof(s_toast) - 1, fmt, ap);
+    va_end(ap);
+    s_toast[sizeof(s_toast) - 1] = 0;
+    InterlockedIncrement(&s_toast_n);
 }
 
 static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, const uint8_t *body, unsigned blen)
 {
     DWORD now = GetTickCount();
     int from_peer = s_have_peer && same_addr(from, &s_peer);
+    int xi = s_is_host ? xp_find(from) : -1;   /* rollback.251: player 3 or 4 */
     if (from_peer) s_peer_last_rx = now;
+    if (xi >= 0) s_xp[xi].last_rx = now;
 
     switch (h->type) {
     case PK_HELLO: {
         pk_hello hl;
         pk_welcome w;
-        if (blen < sizeof(hl) || !s_is_host || s_state == NPL_OFFLINE) return;
-        memcpy(&hl, body, sizeof(hl));
+        if (blen < PK_HELLO_OLD || !s_is_host || s_state == NPL_OFFLINE) return;
+        memset(&hl, 0, sizeof(hl));
+        memcpy(&hl, body, blen < sizeof(hl) ? blen : sizeof(hl));
+        hl.ver[sizeof(hl.ver) - 1] = 0;
         memset(&w, 0, sizeof(w));
         w.proto = PROTO_VERSION;
         w.build = netplay_build_stamp();
-        if (s_have_peer && !from_peer) {
+        strcpy(w.ver, DOA3_VER_STR);
+        if (!from_peer && xi < 0 && kicked_addr(from)) {   /* rollback.333 */
             w.accept = 0;
-            strcpy(w.reason, "The host already has an opponent.");
+            strcpy(w.reason, "The host removed you from this room.");
+            send_raw(from, PK_WELCOME, &w, sizeof(w));
+            return;
+        }
+        if (s_have_peer && !from_peer && !(s_room_players >= 3 && (xi >= 0 || xp_count() < s_room_players - 2))) {
+            w.accept = 0;
+            strcpy(w.reason, s_room_players >= 3 ? "The room is full." : "The host already has an opponent.");
             send_raw(from, PK_WELCOME, &w, sizeof(w));
             return;
         }
         if (hl.proto != PROTO_VERSION || hl.build != netplay_build_stamp()) {
-            char who[64];
-            addr_str(from, who, sizeof(who));
+            char mine[48], theirs[48];
+            build_name(DOA3_VER_STR, mine, sizeof mine);
+            build_name(hl.ver, theirs, sizeof theirs);
             w.accept = 0;
             _snprintf(w.reason, sizeof(w.reason) - 1,
-                      "Different game build (host %08X, you %08X): both need the same DOA3.exe.",
-                      w.build, hl.build);
+                      "Different application version (host %s, yours %s).",
+                      mine, theirs);
             send_raw(from, PK_WELCOME, &w, sizeof(w));
-            set_event("Refused %s: different build (%08X, ours %08X).", who, hl.build, w.build);
+            fprintf(stderr, "[NETPLAY] refusing a player: different version\n");   /* rollback.354: no address in the log either */
+            set_event("Refused a player: different version (%s, yours %s).", theirs, mine);
+            return;
+        }
+        if (!from_peer && (blen < sizeof(hl) || (hl.token & 0xFFFFFFu) != s_sess_token)) {   /* rollback.220 */
+            w.accept = 0;
+            strcpy(w.reason, "That code is old: ask the host for their current code.");
+            send_raw(from, PK_WELCOME, &w, sizeof(w));
+            fprintf(stderr, "[NETPLAY] refusing a player: an old code\n");
+            set_event("Refused a player: Old code was used.");
             return;
         }
         if (!s_have_peer) {
             memcpy(s_peer_layout, hl.layout, 10);
             s_peer_laysel = hl.laysel;
             on_connected(from);
+        } else if (!from_peer && xi < 0) {   /* rollback.251: player 3 or 4 */
+            int i = s_xp[0].on ? 1 : 0;
+            memset(&s_xp[i], 0, sizeof s_xp[i]);
+            s_xp[i].on = 1;
+            s_xp[i].a = *from;
+            addr_str(from, s_xp[i].str, sizeof s_xp[i].str);
+            s_xp[i].last_rx = now;
+            _snprintf(s_xp[i].name, sizeof s_xp[i].name - 1, "%s", s_intro_name);
+            s_xp[i].key = s_intro_key;
+            s_intro_name[0] = 0; s_intro_key = 0;
+            s_xp[i].toast_t = now ? now : 1;
+            s_punching = 0;
+            memset(&s_netboot, 0, sizeof s_netboot);   /* a start under way waits for everyone again */
+            {   char w[64];   /* rollback.354 */
+                fprintf(stderr, "[NETPLAY] player %d is %s\n", i + 3, log_who(w, sizeof w, s_xp[i].name, s_xp[i].key, "a player")); }
+            set_event("Player %d connected%s%s.", i + 3, s_xp[i].name[0] ? ": " : "", s_xp[i].name);
         }
         w.accept = 1;
         send_raw(from, PK_WELCOME, &w, sizeof(w));
@@ -896,12 +1144,25 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
     }
     case PK_WELCOME: {
         pk_welcome w;
-        if (blen < sizeof(w) || s_is_host || s_state != NPL_CONNECTING) return;
+        if (blen < PK_WELCOME_OLD || s_is_host || s_state != NPL_CONNECTING) return;
         /* the answer may come from the host's LAN address when the code
          * carried its public one (same-network case) */
         (void)is_candidate;
-        memcpy(&w, body, sizeof(w));
+        memset(&w, 0, sizeof(w));
+        memcpy(&w, body, blen < sizeof(w) ? blen : sizeof(w));
         w.reason[sizeof(w.reason) - 1] = 0;
+        w.ver[sizeof(w.ver) - 1] = 0;
+        if (!w.accept && w.build != netplay_build_stamp()) {
+            /* rollback.104: written here from the welcome's version (the
+             * host's reason text has room for 95 characters) */
+            char mine[48], theirs[48];
+            build_name(w.ver, theirs, sizeof theirs);
+            build_name(DOA3_VER_STR, mine, sizeof mine);
+            set_event("Different application version (host %s, yours %s).", theirs, mine);
+            go_offline();
+            banner_for_event(8000);
+            return;
+        }
         if (!w.accept) {
             set_event("%s", w.reason[0] ? w.reason : "The host refused the connection.");
             go_offline();
@@ -915,25 +1176,33 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
         /* the host reaching out to us: answer where the packet came from */
         if (!s_is_host && s_state == NPL_CONNECTING && (from_peer || is_candidate(from))) {
             pk_hello hl;
+            memset(&hl, 0, sizeof hl);
             hl.proto = PROTO_VERSION;
             hl.build = netplay_build_stamp();
+            strcpy(hl.ver, DOA3_VER_STR);
+            hl.token = s_join_token;
             netplay_local_layout(hl.layout, &hl.laysel);
             send_raw(from, PK_HELLO, &hl, sizeof(hl));
         }
         break;
     case PK_PING: {
         pk_ping p;
-        if (blen < sizeof(p) || !from_peer) return;
+        if (blen < sizeof(p) || (!from_peer && xi < 0)) return;
         memcpy(&p, body, sizeof(p));
-        send_peer(PK_PONG, &p, sizeof(p));
+        send_raw(from, PK_PONG, &p, sizeof(p));
         break;
     }
     case PK_PONG: {
         pk_ping p;
         float rtt;
-        if (blen < sizeof(p) || !from_peer) return;
+        if (blen < sizeof(p) || (!from_peer && xi < 0)) return;
         memcpy(&p, body, sizeof(p));
         rtt = (float)(now - p.t);
+        if (xi >= 0) {   /* rollback.251 */
+            s_xp[xi].rtt = s_xp[xi].rtt_n ? s_xp[xi].rtt * 0.8f + rtt * 0.2f : rtt;
+            s_xp[xi].rtt_n++;
+            break;
+        }
         s_rtt_avg = s_rtt_n ? s_rtt_avg * 0.8f + rtt * 0.2f : rtt;
         s_rtt_n++;
         break;
@@ -994,7 +1263,148 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
                        blen >= sizeof(d) + d.n * 4 + 16 ? body + sizeof(d) + d.n * 4 : NULL);
         break;
     }
+    case PK_NETBOOT: {
+        pk_netboot nbt;
+        int i;
+        if (blen < sizeof(nbt) || !from_peer || s_is_host || s_state != NPL_CONNECTED) return;
+        memcpy(&nbt, body, sizeof(nbt));
+        for (i = 0; i < 4; i++) send_peer(PK_NETBOOT_ACK, &nbt, sizeof(nbt));
+        {
+            char peer[64];
+            unsigned short port = s_bound_port;
+            extern void netboot_relaunch(int host, unsigned short local_port, const char *peer, uint32_t token, int delay, int fight_delay, int coop);
+            strncpy(peer, s_peer_str, sizeof peer - 1); peer[sizeof peer - 1] = 0;
+            sock_close();
+            /* rollback.191: each player's own Input delay for the fights (the
+             * host's fight_delay is for the host); the menus' Auto is the host's */
+            {   extern void netboot_set_names(const char *host, const char *join);   /* rollback.246: for the replay */
+                netboot_set_names(s_peer_name, lobby_name()); }
+            {   /* rollback.251: this game's player, and everyone's names from the roster */
+                int slot = nbt.slot >= 1 && nbt.slot <= 3 ? nbt.slot : 1;
+                netboot_set_slot(slot, (nbt.coop & 0x10) ? ((nbt.coop & 0x20) ? 3 : 4) : 2);   /* rollback.334: bit 5 three */
+                if (s_roster_got) {
+                    const char *nm[4];
+                    int k;
+                    for (k = 0; k < 4; k++) { s_roster.name[k][LOBBY_NAME_MAX] = 0; nm[k] = s_roster.name[k]; }
+                    nm[slot] = lobby_name();
+                    netboot_set_names4(nm);
+                }
+            }
+            netboot_relaunch(0, port, peer, nbt.token, nbt.delay,
+                             s_delay_auto ? -1 : s_delay_manual, nbt.coop);   /* rollback.233: -1 = Auto; rollback.234: the whole byte */
+            set_event("Could not restart the game for netplay.");
+        }
+        break;
+    }
+    case PK_NETBOOT_ACK: {
+        pk_netboot nbt;
+        if (blen < sizeof(nbt) || (!from_peer && xi < 0) || !s_is_host || !s_netboot.token) return;
+        memcpy(&nbt, body, sizeof(nbt));
+        if (nbt.token != s_netboot.token) return;
+        s_nb_acked |= 1u << (from_peer ? 1 : 2 + xi);   /* rollback.251: every joiner first */
+        if (s_room_players == 4 && s_nb_acked != 0xEu) return;
+        if (s_room_players == 3 && s_nb_acked != 0x6u) return;   /* rollback.334 */
+        {
+            char peer[200];
+            unsigned short port = s_bound_port;
+            extern void netboot_relaunch(int host, unsigned short local_port, const char *peer, uint32_t token, int delay, int fight_delay, int coop);
+            if (s_room_players == 4) _snprintf(peer, sizeof peer - 1, "%s,%s,%s", s_peer_str, s_xp[0].str, s_xp[1].str);   /* slots 1, 2, 3 */
+            else if (s_room_players == 3) _snprintf(peer, sizeof peer - 1, "%s,%s", s_peer_str, s_xp[0].str);   /* rollback.334: slot 3 empty */
+            else _snprintf(peer, sizeof peer - 1, "%s", s_peer_str);
+            peer[sizeof peer - 1] = 0;
+            {   /* rollback.218: the host's code goes with it, for spectators */
+                extern void netboot_set_spectate_code(const char *code);
+                join_endpoint eps[JOIN_CODE_MAX_EP];
+                char code[JOIN_CODE_LEN];
+                int neps = my_endpoints(eps);
+                code[0] = 0;
+                if (neps) join_code_make_tok(eps, neps, s_sess_token, code);   /* rollback.220: with the secret */
+                netboot_set_spectate_code(code);
+            }
+            {   /* rollback.220: the restarted game keeps the room in the lobby */
+                extern void netboot_set_lobby(int on, int priv, int pin);
+                lobby_info li;
+                lobby_get(&li);
+                netboot_set_lobby(li.host_on, s_host_priv ? (s_replay_priv ? 1 : 3) : 0, s_host_pin);   /* rollback.244 */
+                {   extern void netboot_set_lobby_kind(int type, int players);
+                    netboot_set_lobby_kind(s_room_type, s_room_players); }
+                lobby_detach_ex(0);
+            }
+            sock_close();   /* the UPnP mapping stays: the restarted game uses the same port */
+            {   extern void netboot_set_names(const char *host, const char *join);   /* rollback.246: for the replay */
+                netboot_set_names(lobby_name(), s_peer_name); }
+            if (s_room_players >= 3) {   /* rollback.251 */
+                const char *nm[4];
+                nm[0] = lobby_name(); nm[1] = s_peer_name; nm[2] = s_xp[0].name; nm[3] = s_room_players == 4 ? s_xp[1].name : "";
+                netboot_set_names4(nm);
+            }
+            netboot_relaunch(1, port, peer, s_netboot.token, s_netboot.delay,
+                             s_netboot.fight_delay == 0xFF ? -1 : s_netboot.fight_delay, s_netboot.coop);   /* rollback.233; rollback.234 */
+            set_event("Could not restart the game for netplay.");
+        }
+        break;
+    }
+    case PK_ROSTER: {   /* rollback.251: a joiner hears who is in */
+        int k, i;
+        if (blen < sizeof(s_roster) || !from_peer || s_is_host) return;
+        memcpy(&s_roster, body, sizeof s_roster);
+        for (k = 0; k < 4; k++) {
+            s_roster.name[k][LOBBY_NAME_MAX] = 0;
+            for (i = 0; s_roster.name[k][i]; i++)
+                if ((unsigned char)s_roster.name[k][i] < 0x20 || (unsigned char)s_roster.name[k][i] > 0x7E) s_roster.name[k][i] = '?';
+        }
+        if (s_roster.players != 4 && s_roster.players != 3) s_roster.players = 2;   /* rollback.401: three too (a joiner showed two) */
+        s_roster_got = 1;
+        break;
+    }
+    case PK_PEER: {   /* rollback.244 */
+        pk_peer pp;
+        int was_ready = s_peer_ready_up;
+        if (blen < sizeof(pp) || (!from_peer && xi < 0) || s_state != NPL_CONNECTED) return;
+        memcpy(&pp, body, sizeof(pp));
+        pp.name[LOBBY_NAME_MAX] = 0;
+        {   int i;
+            for (i = 0; pp.name[i]; i++) if ((unsigned char)pp.name[i] < 0x20 || (unsigned char)pp.name[i] > 0x7E) pp.name[i] = '?';
+        }
+        if (xi >= 0) {   /* rollback.251: player 3 or 4 */
+            np_xpeer *x = &s_xp[xi];
+            int was = x->ready;
+            if (pp.name[0]) strcpy(x->name, pp.name);
+            x->info = 1;
+            x->ready = pp.ready ? 1 : 0;
+            x->d2 = pp.d2 & 3;   /* rollback.401; rollback.474: bit 1 3++ */
+            x->link = pp.link <= 2 ? pp.link : 0;   /* rollback.466 */
+            if (x->toast_t) { x->toast_t = 0; toast("%s joined your room", x->name[0] ? x->name : "A player"); }
+            if (x->ready && !was) toast("%s is ready", x->name[0] ? x->name : "A player");
+            break;
+        }
+        if (pp.name[0]) strcpy(s_peer_name, pp.name);
+        s_peer_info = 1;
+        s_peer_ready_up = pp.ready ? 1 : 0;
+        s_peer_d2 = pp.d2 & 3;   /* rollback.401; rollback.474: bit 1 3++ */
+        s_peer_link = pp.link <= 2 ? pp.link : 0;   /* rollback.466 */
+        if (s_is_host && s_join_toast_t) {
+            s_join_toast_t = 0;
+            toast("%s joined your room", s_peer_name[0] ? s_peer_name : "A player");
+        }
+        if (s_is_host && s_peer_ready_up && !was_ready) toast("%s is ready", s_peer_name[0] ? s_peer_name : "The other player");
+        break;
+    }
+    case PK_KICK:   /* rollback.333: the host removed us */
+        if (s_is_host || !from_peer || s_state == NPL_INMATCH) break;
+        fprintf(stderr, "[NETPLAY] the host removed this game from the room\n");
+        go_offline();
+        set_event("The host removed you from the room.");
+        InterlockedExchange(&s_kicked_note, 1);
+        break;
     case PK_BYE:
+        if (xi >= 0) {   /* rollback.251 */
+            set_event("%s left.", s_xp[xi].name[0] ? s_xp[xi].name : "A player");
+            toast("%s left your room", s_xp[xi].name[0] ? s_xp[xi].name : "A player");
+            memset(&s_xp[xi], 0, sizeof s_xp[xi]);
+            memset(&s_netboot, 0, sizeof s_netboot);
+            break;
+        }
         if (from_peer) drop_peer("The other player disconnected.");
         break;
     default:
@@ -1016,11 +1426,12 @@ static void drain(void)
             break;
         }
         if (s_sock == INVALID_SOCKET) break;
+        if (lobby_handle(buf, n, &from)) continue;   /* rollback.220 */
         if (n >= (int)sizeof(pk_hdr) && ((const pk_hdr *)buf)->magic == PK_MAGIC) {
             pk_hdr h;
             memcpy(&h, buf, sizeof(h));
             handle_control(&from, &h, buf + sizeof(h), (unsigned)n - (unsigned)sizeof(h));
-        } else if (stun_handle(buf, n)) {
+        } else if (stun_handle(buf, n, &from)) {
             continue;
         } else if (s_gk && s_have_peer && same_addr(&from, &s_peer) && s_gk_rx_n < GK_RX_MAX) {
             GekkoNetResult *r = (GekkoNetResult *)malloc(sizeof(*r));
@@ -1038,12 +1449,106 @@ static void drain(void)
     }
 }
 
+/* rollback.220: from candidates (s_cand) and the host's token, start calling
+ * the host (the code path and the lobby's introduction) */
+static void start_connecting(const char *label)
+{
+    s_have_peer = 0;
+    s_is_host = 0;
+    s_state = NPL_CONNECTING;
+    s_connect_t0 = GetTickCount();
+    s_hello_sent = 0;
+    stun_start();
+    strncpy(s_last_join, label, sizeof(s_last_join) - 1);
+    set_event("Connecting to %s (%d address%s)...", label, s_ncand, s_ncand == 1 ? "" : "es");
+    set_banner("", 0);
+}
+
+static uint32_t new_token(void)
+{
+    LARGE_INTEGER q;
+    uint32_t t;
+    QueryPerformanceCounter(&q);
+    t = ((uint32_t)q.QuadPart * 2654435761u) ^ ((uint32_t)rand() << 12) ^ GetTickCount() ^ (uint32_t)GetCurrentProcessId();
+    t &= 0xFFFFFFu;
+    return t ? t : 1;
+}
+
+/* rollback.220: the lobby introduced us to another game */
+static void lobby_intros(void)
+{
+    lobby_intro in;
+    uint32_t relay;
+    if (lobby_take_relay(&relay) && s_state == NPL_OFFLINE) {   /* rollback.221: watch from the server */
+        extern int netboot_watch_relay(uint32_t id, unsigned short port);
+        set_event("Watching room...");
+        lobby_detach_ex(0);
+        netboot_watch_relay(relay, s_bound_port);
+        return;
+    }
+    if (!lobby_take_intro(&in)) return;
+    if (in.role == 0) {   /* they come to us: open our router to both their addresses */
+        if (in.mode != LOBBY_JOIN) return;
+        if (kicked_key(in.key)) { lobby_kick(in.key); return; }   /* rollback.333: removed (an older server let them through) */
+        if (s_state != NPL_HOSTING && !(s_state == NPL_CONNECTED && s_is_host && s_room_players >= 3 && xp_count() < s_room_players - 2)) return;   /* rollback.251 (rollback.333: three players) */
+        memcpy(s_cand[0].ip, in.pub_ip, 4); s_cand[0].port = in.pub_port;
+        s_ncand = 1;
+        if (in.lan_port && (in.lan_ip[0] | in.lan_ip[1] | in.lan_ip[2] | in.lan_ip[3])) {
+            memcpy(s_cand[1].ip, in.lan_ip, 4); s_cand[1].port = in.lan_port;
+            s_ncand = 2;
+        }
+        s_punching = 1;
+        s_punch_sent = 0;
+        _snprintf(s_intro_name, sizeof(s_intro_name) - 1, "%s", in.name);   /* rollback.244 */
+        s_intro_key = in.key;   /* rollback.333 */
+        set_event("%s is joining...", in.name[0] ? in.name : "A player");
+        return;
+    }
+    if (s_state != NPL_OFFLINE) return;   /* we go to them: only from the lobby, offline */
+    memcpy(s_cand[0].ip, in.pub_ip, 4); s_cand[0].port = in.pub_port;
+    s_ncand = 1;
+    if (in.lan_port && (in.lan_ip[0] | in.lan_ip[1] | in.lan_ip[2] | in.lan_ip[3])) {
+        memcpy(s_cand[1].ip, in.lan_ip, 4); s_cand[1].port = in.lan_port;
+        s_ncand = 2;
+    }
+    if (in.mode == LOBBY_WATCH) {   /* the spectator restarts, from this port, with the host's code */
+        extern int netboot_spectate_at(const char *code, unsigned short port);
+        char code[JOIN_CODE_LEN];
+        join_code_make_tok(s_cand, s_ncand, in.token, code);
+        set_event("Watching room...");
+        lobby_detach_ex(0);
+        netboot_spectate_at(code, s_bound_port);
+        return;
+    }
+    s_join_token = in.token & 0xFFFFFFu;
+    start_connecting(in.name[0] ? in.name : "the host");
+}
+
 /* Socket traffic and timers. Called from the per-frame poll and from inside
  * the lockstep wait. */
 static void poll_network(void)
 {
     DWORD now = GetTickCount();
 
+    {   LONG k = InterlockedExchange(&s_req_kick, 0);   /* rollback.333 */
+        if (k && s_is_host && s_state == NPL_CONNECTED) {
+            struct sockaddr_in a;
+            uint32_t key = 0;
+            char name[LOBBY_NAME_MAX + 1] = "";
+            int ok = 0, j;
+            if (k == 1 && s_have_peer) { a = s_peer; key = s_peer_key; strcpy(name, s_peer_name); ok = 1; }
+            else if (k >= 2 && k <= 3 && s_xp[k - 2].on) { a = s_xp[k - 2].a; key = s_xp[k - 2].key; strcpy(name, s_xp[k - 2].name); ok = 1; }
+            if (ok) {
+                if (s_nkick < 16) { s_kick_key[s_nkick] = key; s_kick_addr[s_nkick] = a; s_nkick++; }
+                for (j = 0; j < 3; j++) send_raw(&a, PK_KICK, NULL, 0);
+                if (key) lobby_kick(key);
+                fprintf(stderr, "[NETPLAY] removed %s from the room (key %08X)\n", name[0] ? name : "a player", key);
+                if (k == 1) drop_peer(NULL);
+                else { memset(&s_xp[k - 2], 0, sizeof s_xp[k - 2]); memset(&s_netboot, 0, sizeof s_netboot); }
+                set_event("%s was removed from the room.", name[0] ? name : "A player");
+            }
+        }
+    }
     if (s_req_disconnect) {
         InterlockedExchange(&s_req_disconnect, 0);
         if (s_state != NPL_OFFLINE) {
@@ -1056,6 +1561,9 @@ static void poll_network(void)
     drain();
     if (s_sock == INVALID_SOCKET) return;
     stun_pump(now);
+    lobby_pump();   /* rollback.220 */
+    lobby_intros();
+    if (s_sock == INVALID_SOCKET) return;
 
     switch (s_state) {
     case NPL_HOSTING:
@@ -1067,8 +1575,11 @@ static void poll_network(void)
     case NPL_CONNECTING:
         if (!s_hello_sent || now - s_hello_sent >= HELLO_MS) {
             pk_hello hl;
+            memset(&hl, 0, sizeof hl);
             hl.proto = PROTO_VERSION;
             hl.build = netplay_build_stamp();
+            strcpy(hl.ver, DOA3_VER_STR);
+            hl.token = s_join_token;
             netplay_local_layout(hl.layout, &hl.laysel);
             send_candidates(PK_HELLO, &hl, sizeof(hl));
             {   /* also call out on the local network (usual ports) */
@@ -1100,11 +1611,59 @@ static void poll_network(void)
         break;
     case NPL_CONNECTED:
     case NPL_INMATCH:
+        if (s_punching && s_ncand && s_is_host && (!s_punch_sent || now - s_punch_sent >= PUNCH_MS)) {   /* rollback.251: player 3 or 4 coming */
+            send_candidates(PK_PUNCH, NULL, 0);
+            s_punch_sent = now ? now : 1;
+        }
         if (!s_ping_sent || now - s_ping_sent >= PING_MS) {
             pk_ping p;
+            int i;
             p.t = now;
             send_peer(PK_PING, &p, sizeof(p));
+            for (i = 0; i < 2; i++) if (s_xp[i].on) send_raw(&s_xp[i].a, PK_PING, &p, sizeof p);   /* rollback.251 */
             s_ping_sent = now ? now : 1;
+            if (s_state == NPL_CONNECTED) {   /* rollback.244 */
+                pk_peer pp;
+                memset(&pp, 0, sizeof pp);
+                pp.ready = (uint8_t)(s_is_host ? 1 : s_my_ready);
+                _snprintf(pp.name, sizeof(pp.name) - 1, "%s", lobby_name());
+                pp.d2 = (uint8_t)my_d2();   /* rollback.401 */
+                pp.link = (uint8_t)my_link();   /* rollback.466 */
+                send_peer(PK_PEER, &pp, sizeof pp);
+                for (i = 0; i < 2; i++) if (s_xp[i].on) send_raw(&s_xp[i].a, PK_PEER, &pp, sizeof pp);
+                if (s_is_host) {   /* rollback.251: the roster, to every joiner */
+                    pk_roster r;
+                    memset(&r, 0, sizeof r);
+                    r.players = (uint8_t)s_room_players;   /* rollback.334: 2, 3 or 4 */
+                    r.type = (uint8_t)s_room_type;         /* rollback.465 */
+                    _snprintf(r.name[0], LOBBY_NAME_MAX, "%s", lobby_name()); r.ready[0] = 1; r.d2[0] = (uint8_t)my_d2();
+                    r.link[0] = (uint8_t)my_link();   /* rollback.466 */
+                    if (s_have_peer) { _snprintf(r.name[1], LOBBY_NAME_MAX, "%s", s_peer_name[0] ? s_peer_name : "Player 2"); r.ready[1] = (uint8_t)s_peer_ready_up; r.d2[1] = (uint8_t)s_peer_d2; r.link[1] = (uint8_t)s_peer_link; }
+                    for (i = 0; i < 2; i++) if (s_xp[i].on) {
+                        _snprintf(r.name[2 + i], LOBBY_NAME_MAX, "%s", s_xp[i].name[0] ? s_xp[i].name : (i ? "Player 4" : "Player 3"));
+                        r.ready[2 + i] = (uint8_t)s_xp[i].ready;
+                        r.d2[2 + i] = (uint8_t)s_xp[i].d2;   /* rollback.401 */
+                        r.link[2 + i] = (uint8_t)s_xp[i].link;   /* rollback.466 */
+                    }
+                    send_peer(PK_ROSTER, &r, sizeof r);
+                    for (i = 0; i < 2; i++) if (s_xp[i].on) send_raw(&s_xp[i].a, PK_ROSTER, &r, sizeof r);
+                }
+            }
+        }
+        {   int i;   /* rollback.251: players 3 and 4 that went quiet */
+            for (i = 0; i < 2; i++) {
+                if (!s_xp[i].on) continue;
+                if (s_xp[i].toast_t && now - s_xp[i].toast_t > 2000) { s_xp[i].toast_t = 0; toast("%s joined your room", s_xp[i].name[0] ? s_xp[i].name : "A player"); }
+                if ((long)(now - s_xp[i].last_rx) > (long)PEER_TIMEOUT_MS) {
+                    set_event("Connection to %s lost.", s_xp[i].name[0] ? s_xp[i].name : "a player");
+                    memset(&s_xp[i], 0, sizeof s_xp[i]);
+                    memset(&s_netboot, 0, sizeof s_netboot);
+                }
+            }
+        }
+        if (s_is_host && s_join_toast_t && now - s_join_toast_t > 2000) {   /* an older build: no name */
+            s_join_toast_t = 0;
+            toast("%s joined your room", s_peer_name[0] ? s_peer_name : "A player");
         }
         /* signed: drain() above may have stamped a packet newer than `now` */
         if ((long)(now - s_peer_last_rx) > (long)PEER_TIMEOUT_MS) {
@@ -1113,6 +1672,56 @@ static void poll_network(void)
         }
         if (s_leave_repeat > 0) { send_leave(s_match_serial, (uint8_t)s_end_reason); s_leave_repeat--; }
         tx_pump(now);
+        if (s_req_netboot) {
+            InterlockedExchange(&s_req_netboot, 0);
+            if (s_is_host && s_state == NPL_CONNECTED && !s_netboot.token && s_room_players >= 3 && xp_count() < s_room_players - 2) {   /* rollback.251 */
+                set_event("Wait for every player to ready up.");
+            } else if (s_is_host && s_state == NPL_CONNECTED && !s_netboot.token &&
+                       (!s_peer_ready_up || (s_room_players >= 3 && !s_xp[0].ready) || (s_room_players == 4 && !s_xp[1].ready))) {   /* rollback.244 */
+                set_event("Wait for every player to ready up.");
+            } else if (s_is_host && s_state == NPL_CONNECTED && !s_netboot.token) {
+                LARGE_INTEGER q;
+                QueryPerformanceCounter(&q);
+                s_netboot.token = (uint32_t)q.QuadPart ^ ((uint32_t)rand() << 16) ^ now;
+                if (!s_netboot.token) s_netboot.token = 1;
+                /* rollback.190: the menus (lockstep) always on Auto; the
+                 * Input delay setting is the fights' (rollback) */
+                s_netboot.delay = (uint8_t)auto_delay();
+                s_netboot.fight_delay = (uint8_t)(s_delay_auto ? 0xFF : s_delay_manual);   /* rollback.233: 0xFF = Auto (netboot's) */
+                /* rollback.234: bits 1-3 the room's type + 1 (0: none, from
+                 * an older recording), for the Press Start shortcut into
+                 * the room's mode */
+                s_netboot.coop = (uint8_t)((s_coop ? 1 : 0) | (((s_room_type + 1) & 7) << 1) |
+                                           (s_room_players == 4 ? 0x10 : s_room_players == 3 ? 0x30 : 0));   /* rollback.236: bit 4 four players; rollback.334: and bit 5, three */
+                {   /* rollback.401: bit 6, every player has the DOA2U costumes */
+                    int all = my_d2() & s_peer_d2, i;
+                    for (i = 0; i < 2; i++) if (s_xp[i].on) all &= s_xp[i].d2;
+                    if (all & 1) s_netboot.coop |= 0x40;
+                    if (all & 2) s_netboot.coop |= 0x80;   /* rollback.474: bit 7, every player has the 3++ costumes */
+                    fprintf(stderr, "[NETPLAY] start: DOA2U costumes %s; DOA3++ costumes %s\n",
+                            (all & 1) ? "on (every player has them)" : "off (not every player has them)",
+                            (all & 2) ? "on (every player has them)" : "off (not every player has them)");
+                }
+                s_netboot_t0 = now ? now : 1;
+                s_netboot_sent = 0;
+                s_nb_acked = 0;   /* rollback.251 */
+                set_event("Starting netplay...");
+            }
+        }
+        if (s_netboot.token && s_is_host) {
+            if (!s_netboot_sent || now - s_netboot_sent >= 100) {
+                pk_netboot nb = s_netboot;
+                int i;
+                nb.slot = 1;
+                send_peer(PK_NETBOOT, &nb, sizeof(nb));
+                for (i = 0; i < 2; i++) if (s_xp[i].on) { nb.slot = (uint8_t)(2 + i); send_raw(&s_xp[i].a, PK_NETBOOT, &nb, sizeof nb); }   /* rollback.251 */
+                s_netboot_sent = now ? now : 1;
+            }
+            if (now - s_netboot_t0 > 5000) {
+                memset(&s_netboot, 0, sizeof(s_netboot));
+                set_event("The other game did not answer the start. Try Start again.");
+            }
+        }
         break;
     default:
         break;
@@ -1418,10 +2027,12 @@ const np_provider k_provider = { pv_barrier, pv_exchange, pv_digest, pv_end, pv_
 static int parse_code(const char *text)
 {
     join_endpoint eps[JOIN_CODE_MAX_EP];
-    int n = join_code_parse(text, s_port, eps, JOIN_CODE_MAX_EP);
+    uint32_t tok = 0;
+    int n = join_code_parse_tok(text, s_port, eps, JOIN_CODE_MAX_EP, &tok);
     if (n <= 0) return 0;
     memcpy(s_cand, eps, sizeof(eps));
     s_ncand = n;
+    if (s_state != NPL_HOSTING) s_join_token = tok;   /* rollback.220 */
     return n;
 }
 
@@ -1429,12 +2040,18 @@ void netplay_poll(void)
 {
     if (s_in_exchange) return;
 
+    if (s_req_lobby) {   /* rollback.220: the lobby needs the socket, also offline */
+        InterlockedExchange(&s_req_lobby, 0);
+        if (s_wsa && s_sock == INVALID_SOCKET && s_state == NPL_OFFLINE && lobby_server()[0] && sock_open(s_port, 0))
+            stun_start();   /* rollback.222: the socket's STUN state (stun_pump runs on any open socket) */
+    }
+
     if (s_req_host) {
         unsigned short port = s_req_port ? s_req_port : s_port;
         InterlockedExchange(&s_req_host, 0);
         if (s_state != NPL_OFFLINE) go_offline();
-        if (!s_wsa) { set_event("Networking is not available (winsock failed to start)."); }
-        else if (!sock_open(port, 0)) {
+        if (!s_wsa) { set_event("Networking is not available: Winsock failed to start."); }
+        else if ((s_sock == INVALID_SOCKET || s_bound_port != port) && !sock_open(port, 0)) {
             set_event("Could not open a UDP socket.");
         } else {
             s_is_host = 1;
@@ -1443,9 +2060,12 @@ void netplay_poll(void)
             s_host_t0 = GetTickCount();
             s_ncand = 0;
             s_punching = 0;
+            s_sess_token = new_token();   /* rollback.220: a new code each time */
+            s_nkick = 0;                  /* rollback.333: a new room: nobody removed yet */
             stun_start();
             upnp_map_async(s_bound_port);       /* a bonus when the router offers it; silent otherwise */
-            set_event("Hosting on UDP port %u. Send the other player your code.", (unsigned)s_bound_port);
+            lobby_host(1, 0, s_host_priv ? (s_replay_priv ? 1 : 3) : 0, s_host_pin, s_sess_token);   /* rollback.244: bit 1 watching open */
+            set_event("Hosting on UDP port %u.", (unsigned)s_bound_port);
             set_banner("", 0);
         }
     }
@@ -1455,25 +2075,17 @@ void netplay_poll(void)
         strncpy(text, s_req_code_text, sizeof(text) - 1);
         text[sizeof(text) - 1] = 0;
         if (!s_wsa) {
-            set_event("Networking is not available (winsock failed to start).");
+            set_event("Networking is not available: Winsock failed to start.");
         } else if (s_state == NPL_HOSTING) {
             set_event("You are hosting. Click Disconnect first to join someone else.");
         } else if (s_state == NPL_OFFLINE || s_state == NPL_CONNECTING) {
             if (s_state != NPL_OFFLINE) go_offline();
             if (!parse_code(text)) {
-                set_event("That is not a join code (8 characters).");
-            } else if (!sock_open(s_port, 0)) {
+                set_event("That is not a direct code.");
+            } else if ((s_sock == INVALID_SOCKET || s_bound_port != s_port) && !sock_open(s_port, 0)) {
                 set_event("Could not open a UDP socket.");
             } else {
-                s_have_peer = 0;
-                s_is_host = 0;
-                s_state = NPL_CONNECTING;
-                s_connect_t0 = GetTickCount();
-                s_hello_sent = 0;
-                stun_start();
-                strncpy(s_last_join, text, sizeof(s_last_join) - 1);
-                set_event("Connecting to the other player (%d address%s)...", s_ncand, s_ncand == 1 ? "" : "es");
-                set_banner("", 0);
+                start_connecting("the host (a direct code)");   /* rollback.354: the code holds the address */
             }
         } else {
             set_event("Already connected. Disconnect first to connect to someone else.");
@@ -1485,6 +2097,8 @@ void netplay_poll(void)
 
 void netplay_host(unsigned short port)
 {
+    {   extern void netboot_set_session_version(int v); netboot_set_session_version(-1); }   /* rollback.445: our own room, our version */
+    lobby_set_variant(-1);
     s_req_port = port;
     InterlockedExchange(&s_req_host, 1);
 }
@@ -1497,6 +2111,55 @@ void netplay_use_code(const char *text)
     InterlockedExchange(&s_req_code, 1);
 }
 
+void netplay_start_netboot(void) { InterlockedExchange(&s_req_netboot, 1); }
+
+/* rollback.220 */
+void netplay_lobby_open(void) { InterlockedExchange(&s_req_lobby, 1); }
+void netplay_set_host_privacy(int priv, int pin)
+{
+    s_host_priv = priv ? 1 : 0;
+    s_host_pin = pin >= 0 && pin <= 9999 ? pin : 0;
+}
+int netplay_host_private(void) { return s_host_priv; }
+/* rollback.465: Room options while the room is open: the lobby lists its new
+ * privacy and PIN (the type and players go with netplay_set_room_kind) */
+void netplay_host_update_lobby(void)
+{
+    if (s_is_host && (s_state == NPL_HOSTING || s_state == NPL_CONNECTED) && !s_netboot.token)
+        lobby_host(1, 0, s_host_priv ? (s_replay_priv ? 1 : 3) : 0, s_host_pin, s_sess_token);
+}
+/* rollback.244 */
+void netplay_set_replay_private(int on) { s_replay_priv = on ? 1 : 0; }
+int  netplay_replay_private(void) { return s_replay_priv; }
+void netplay_set_ready(int on) { s_my_ready = on ? 1 : 0; s_ping_sent = 0; }   /* sent at the next poll */
+int  netplay_take_toast(char *buf, int cap)
+{
+    static LONG s_seen;
+    LONG n = s_toast_n;
+    if (n == s_seen || !buf || cap <= 0) return 0;
+    s_seen = n;
+    _snprintf(buf, (size_t)cap - 1, "%s", s_toast);
+    buf[cap - 1] = 0;
+    return 1;
+}
+/* rollback.226: the room's type (lobby.h's LOBBY_TYPE_*) and player count.
+ * The co-op types and Sparring turn the Co-Op session on (the other player
+ * takes the partner or the dummy), the VS ones off. Four players are listed
+ * as such; netplay itself still plays two. */
+void netplay_set_room_kind(int type, int players)
+{
+    s_room_type = type >= 0 && type < LOBBY_TYPES ? type : 0;
+    s_room_players = players == 4 ? 4 : players == 3 ? 3 : 2;   /* rollback.334 */
+    s_coop = s_room_type == LOBBY_TYPE_TIMEATTACK || s_room_type == LOBBY_TYPE_SURVIVAL || s_room_type == LOBBY_TYPE_SPARRING ||
+             s_room_type == LOBBY_TYPE_FREEPLAY;   /* rollback.234 */
+    lobby_set_room_kind(s_room_type, s_room_players);
+}
+int netplay_room_type(void) { return s_room_type; }
+int netplay_room_players(void) { return s_room_players; }
+int netplay_host_pin(void) { return s_host_pin; }
+
+void netplay_kick(int slot) { if (slot >= 1 && slot <= 3) InterlockedExchange(&s_req_kick, slot); }   /* rollback.333 */
+int  netplay_take_kicked(void) { return InterlockedExchange(&s_kicked_note, 0) != 0; }
 void netplay_disconnect(void)
 {
     InterlockedExchange(&s_req_disconnect, 1);
@@ -1509,6 +2172,91 @@ int netplay_pacing_extra_us(void)
 
 /* ── status for the Online tab ─────────────────────────────────────── */
 
+/* rollback.108: the connection check on the Online screen. STUN from two
+ * or more servers at different addresses: the same public port from each
+ * means the router keeps one mapping for this socket (a "Their code" punch
+ * can get through); a different port per server is a strict (symmetric)
+ * NAT. Open: the public address is this PC's own, or UPnP opened the port.
+ * Without a server of our own this cannot test how the router filters
+ * packets, so "Moderate" covers the easy and the fussy routers both. */
+static int cgnat_address(const char *ip)
+{
+    unsigned a = 0, b = 0;
+    return ip && sscanf(ip, "%u.%u", &a, &b) == 2 && a == 100 && b >= 64 && b <= 127;   /* 100.64.0.0/10 */
+}
+
+static void nat_check(npl_status *out, DWORD now)
+{
+    upnp_result u;
+    char port_text[96] = "";
+    int i, n = 0, same = 1, first = -1, own = 0;
+    struct sockaddr_in srv[4];
+    if (s_sock == INVALID_SOCKET || !s_stun_cs_init) return;
+    upnp_get(&u);
+    EnterCriticalSection(&s_stun_cs);
+    memcpy(srv, s_stun_srv, sizeof srv);
+    for (i = 0; i < s_stun_nsrv && i < 4; i++) {
+        int j, dup = 0;
+        if (!s_nat_got[i]) continue;
+        for (j = 0; j < i; j++) if (s_nat_got[j] && srv[j].sin_addr.s_addr == srv[i].sin_addr.s_addr) dup = 1;
+        if (dup) continue;
+        if (first < 0) first = i;
+        else if (s_nat_port[i] != s_nat_port[first] || memcmp(s_nat_ip[i], s_nat_ip[first], 4) != 0) same = 0;
+        n++;
+    }
+    LeaveCriticalSection(&s_stun_cs);
+    char pub[32] = "";
+    int upnp_elsewhere = 0;
+    if (first >= 0) {
+        _snprintf(pub, sizeof pub - 1, "%u.%u.%u.%u", s_nat_ip[first][0], s_nat_ip[first][1], s_nat_ip[first][2], s_nat_ip[first][3]);
+        pub[sizeof pub - 1] = 0;
+        own = u.lan_ip[0] && strcmp(pub, u.lan_ip) == 0;
+        /* rollback.109: the router UPnP opened is not the one the internet
+         * sees (a VPN, or a second router in front) */
+        upnp_elsewhere = u.state == UPNP_OK && u.external_ip[0] && strcmp(pub, u.external_ip) != 0;
+    }
+    if (u.state == UPNP_OK) _snprintf(port_text, sizeof port_text - 1, " Port %u: opened by UPnP.", (unsigned)s_bound_port);
+    else if (u.state == UPNP_FAILED) _snprintf(port_text, sizeof port_text - 1, " Port %u: the router did not open it (UPnP off or not offered).", (unsigned)s_bound_port);
+    else if (u.state == UPNP_WORKING) _snprintf(port_text, sizeof port_text - 1, " Port %u: asking the router...", (unsigned)s_bound_port);
+    port_text[sizeof port_text - 1] = 0;
+    if (!n) {
+        out->nat = 0;
+        _snprintf(out->nat_line, sizeof out->nat_line - 1, "%s%s",
+                  now - s_stun_t0 < STUN_GIVEUP_MS ? "NAT: checking..." : "NAT: unknown (no STUN server answered).", port_text);
+    } else if (upnp_elsewhere && cgnat_address(u.external_ip)) {
+        /* rollback.111: the router's own outside address is in the ISP's
+         * shared range: carrier-grade NAT (Gultigargar) */
+        out->nat = 3;
+        _snprintf(out->nat_line, sizeof out->nat_line - 1,
+                  "NAT: Carrier-grade (CGNAT): your provider shares one public address.");
+        strcpy(out->nat_tip, "Other players cannot reach you while you host: let them host, or ask your provider for a public IP address.");
+    } else if (upnp_elsewhere) {
+        out->nat = 3;
+        _snprintf(out->nat_line, sizeof out->nat_line - 1,
+                  "NAT: the router opened port %u, but the internet sees you at another address.",
+                  (unsigned)s_bound_port);
+        strcpy(out->nat_tip, "A VPN or a second router is in the way: turn the VPN off (or forward the port on the outer router), "
+                             "or let the other player host.");
+    } else if (own || u.state == UPNP_OK) {
+        out->nat = 1;
+        _snprintf(out->nat_line, sizeof out->nat_line - 1, "NAT: Open.%s", port_text);
+        strcpy(out->nat_tip, "If the other player still cannot reach you, allow the application through Windows Firewall "
+                             "(Private and Public networks): the router port alone is not enough.");
+    } else if (n == 1) {
+        out->nat = 0;
+        _snprintf(out->nat_line, sizeof out->nat_line - 1, "NAT: Moderate or Strict (one STUN server answered so far).%s", port_text);
+    } else if (same) {
+        out->nat = 2;
+        _snprintf(out->nat_line, sizeof out->nat_line - 1, "NAT: Moderate.%s", port_text);
+        strcpy(out->nat_tip, "If the other player cannot reach you, have them copy their code to you and choose \"Their code\", or forward the UDP port on your router.");
+    } else {
+        out->nat = 3;
+        _snprintf(out->nat_line, sizeof out->nat_line - 1, "NAT: Strict (a new public port for every address).%s", port_text);
+        strcpy(out->nat_tip, "Forward the UDP port on your router to this PC, or let a player with an open NAT host.");
+    }
+    out->nat_line[sizeof out->nat_line - 1] = 0;
+}
+
 void netplay_get(npl_status *out)
 {
     DWORD now = GetTickCount();
@@ -1520,10 +2268,10 @@ void netplay_get(npl_status *out)
     out->is_host = s_is_host;
     out->port = s_state == NPL_OFFLINE ? s_port : s_bound_port;
     strncpy(out->event, s_event, sizeof(out->event) - 1);
-    strncpy(out->peer, s_peer_str, sizeof(out->peer) - 1);
+    strncpy(out->peer, peer_label(), sizeof(out->peer) - 1);   /* rollback.258: a name, never the address */
     neps = my_endpoints(eps);
     if (neps) {
-        join_code_make(eps, neps, out->my_code);
+        join_code_make_tok(eps, neps, s_is_host ? s_sess_token : 0, out->my_code);   /* rollback.220 */
         if (s_stun_valid)
             out->my_code_note[0] = 0;
         else if (now - s_stun_t0 < STUN_GIVEUP_MS)
@@ -1541,11 +2289,55 @@ void netplay_get(npl_status *out)
         gekko_network_stats(s_gk, s_gk_remote, &st);
         if (st.avg_ping > 0) out->ping_ms = st.avg_ping;
     }
+    {   /* rollback.251: the room's players (1 the host), joined and ready */
+        int k;
+        out->players = s_is_host ? s_room_players : (s_roster_got ? s_roster.players : 2);
+        out->room_type = s_is_host ? s_room_type : (s_roster_got && s_roster.type < LOBBY_TYPES ? s_roster.type : -1);   /* rollback.465 */
+        memset(out->pname, 0, sizeof out->pname); memset(out->pready, 0, sizeof out->pready); memset(out->pin, 0, sizeof out->pin);
+        memset(out->pd2, 0, sizeof out->pd2);
+        for (k = 0; k < 4; k++) { out->plink[k] = -1; out->pping[k] = -1.0f; }   /* rollback.466 */
+        if (s_is_host) {
+            out->plink[0] = my_link();
+            if (s_have_peer) { out->plink[1] = s_peer_link; out->pping[1] = out->ping_ms; }
+            for (k = 0; k < 2; k++) if (s_xp[k].on) { out->plink[2 + k] = s_xp[k].link; out->pping[2 + k] = s_xp[k].rtt_n ? s_xp[k].rtt : -1.0f; }
+            _snprintf(out->pname[0], sizeof out->pname[0] - 1, "%s", lobby_name()); out->pin[0] = out->pready[0] = 1;
+            out->pd2[0] = my_d2() & 1; out->ppp[0] = (my_d2() & 2) != 0;
+            if (s_have_peer) { _snprintf(out->pname[1], sizeof out->pname[1] - 1, "%s", s_peer_name); out->pin[1] = 1; out->pready[1] = s_peer_ready_up; out->pd2[1] = s_peer_d2 & 1; out->ppp[1] = (s_peer_d2 & 2) != 0; }
+            for (k = 0; k < 2; k++) if (s_xp[k].on) {
+                _snprintf(out->pname[2 + k], sizeof out->pname[2 + k] - 1, "%s", s_xp[k].name); out->pin[2 + k] = 1; out->pready[2 + k] = s_xp[k].ready; out->pd2[2 + k] = s_xp[k].d2 & 1; out->ppp[2 + k] = (s_xp[k].d2 & 2) != 0; }
+        } else if (s_roster_got) {
+            for (k = 0; k < 4; k++) out->plink[k] = s_roster.link[k] <= 2 && s_roster.name[k][0] ? s_roster.link[k] : -1;   /* rollback.466 */
+            out->pping[0] = out->ping_ms;   /* the host's, from this game */
+            for (k = 0; k < 4; k++) {
+                _snprintf(out->pname[k], sizeof out->pname[k] - 1, "%s", s_roster.name[k]);
+                out->pin[k] = s_roster.name[k][0] != 0; out->pready[k] = s_roster.ready[k]; out->pd2[k] = (s_roster.d2[k] & 1) != 0; out->ppp[k] = (s_roster.d2[k] & 2) != 0;
+            }
+        } else {   /* rollback.401: a two-player room's joiner: the host (from its PK_PEER) and this game */
+            out->pd2[0] = s_peer_d2 & 1; out->pd2[1] = my_d2() & 1;
+            out->ppp[0] = (s_peer_d2 & 2) != 0; out->ppp[1] = (my_d2() & 2) != 0;   /* rollback.480 */
+            out->plink[0] = s_peer_link; out->plink[1] = my_link(); out->pping[0] = out->ping_ms;   /* rollback.466 */
+        }
+        {   /* rollback.401: the session uses the DOA2U costumes when every player has them */
+            int np = out->players >= 3 && out->players <= 4 ? out->players : 2, all = 1;
+            for (k = 0; k < np; k++) if (!out->pd2[k]) all = 0;
+            out->d2_all = all;
+            for (all = 1, k = 0; k < np; k++) if (!out->ppp[k]) all = 0;   /* rollback.480 */
+            out->ppp_all = all;
+        }
+        out->all_ready = s_have_peer && s_peer_ready_up &&
+                         (out->players < 3 || (s_xp[0].on && s_xp[0].ready)) &&
+                         (out->players != 4 || (s_xp[1].on && s_xp[1].ready));   /* rollback.334: three */
+    }
+    out->my_ready = s_my_ready;   /* rollback.244 */
+    out->peer_ready = s_peer_ready_up;
+    out->peer_info = s_peer_info;
+    strncpy(out->peer_name, s_peer_name, sizeof(out->peer_name) - 1);
     out->match_tag = s_match_tag;
     out->match_frame = s_match_frame;
     out->frames_ahead = s_frames_ahead;
     out->stalling = s_stalling;
     out->desynced = s_desynced;
+    nat_check(out, now);
     switch (s_state) {
     case NPL_OFFLINE:
         strcpy(out->status, "Offline");
@@ -1559,7 +2351,7 @@ void netplay_get(npl_status *out)
         break;
     case NPL_CONNECTED:
         _snprintf(out->status, sizeof(out->status) - 1,
-                  "Connected to %s (ping %.0f ms, input delay %d)", s_peer_str, out->ping_ms, out->delay);
+                  "Connected to %s (ping %.0f ms, input delay %d)", peer_label(), out->ping_ms, out->delay);
         /* what used to flash over the game (waiting / mismatch) is read here */
         if (s_banner[0] && !s_banner_until) strncpy(out->hint, s_banner, sizeof(out->hint) - 1);
         else out->hint[0] = 0;
@@ -1586,6 +2378,8 @@ int netplay_banner(char *buf, int cap)
     const char *want = NULL;
     if (!buf || cap < 2) return 0;
     buf[0] = 0;
+    {   extern int netboot_banner(char *buf, int cap);
+        if (netboot_banner(buf, cap)) return 1; }   /* rollback.89: netplay from boot */
     if (s_stalling && s_state == NPL_INMATCH) want = "Waiting for the other player...";
     else if (s_banner[0] && (!s_banner_until || (long)(s_banner_until - now) > 0)) want = s_banner;
     if (s_shown[0] && now - s_shown_since < MIN_SHOW_MS) {
@@ -1621,12 +2415,14 @@ int  netplay_delay_manual(void) { return s_delay_manual; }
 void netplay_set_delay(int automatic, int manual)
 {
     s_delay_auto = automatic ? 1 : 0;
-    if (manual < 1) manual = 1;
+    if (manual < 0) manual = 0;   /* rollback.168: 0 frames allowed */
     if (manual > 8) manual = 8;
     s_delay_manual = manual;
 }
 const char *netplay_last_join(void) { return s_last_join; }
 int  netplay_diag(void) { return s_diag; }
+int  netplay_coop(void) { return s_coop; }
+void netplay_set_coop(int on) { s_coop = on ? 1 : 0; }
 void netplay_set_diag(int on) { s_diag = on ? 1 : 0; }
 
 int netplay_settings_load(void)
@@ -1637,6 +2433,8 @@ int netplay_settings_load(void)
     int d = (int)GetPrivateProfileIntA("Online", "Delay", 3, p);
     GetPrivateProfileStringA("Online", "LastJoin", "", s_last_join, sizeof(s_last_join), p);
     s_diag = GetPrivateProfileIntA("Online", "DiagLogs", 0, p) ? 1 : 0;
+    s_coop = GetPrivateProfileIntA("Online", "CoOp", 0, p) ? 1 : 0;
+    s_replay_priv = GetPrivateProfileIntA("Online", "PrivateReplay", 1, p) ? 1 : 0;   /* rollback.244 */
     s_port = (port > 0 && port < 65536) ? (unsigned short)port : DEFAULT_PORT;
     netplay_set_delay(da, d);
     return GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES;
@@ -1654,6 +2452,8 @@ int netplay_settings_save(void)
     ok = WritePrivateProfileStringA("Online", "Delay", v, p) && ok;
     ok = WritePrivateProfileStringA("Online", "LastJoin", s_last_join, p) && ok;
     ok = WritePrivateProfileStringA("Online", "DiagLogs", s_diag ? "1" : "0", p) && ok;
+    ok = WritePrivateProfileStringA("Online", "CoOp", s_coop ? "1" : "0", p) && ok;
+    ok = WritePrivateProfileStringA("Online", "PrivateReplay", s_replay_priv ? "1" : "0", p) && ok;   /* rollback.244 */
     return ok;
 }
 
@@ -1664,6 +2464,7 @@ void netplay_init(void)
     WSADATA wd;
     s_wsa = WSAStartup(MAKEWORD(2, 2), &wd) == 0;
     netplay_settings_load();
+    lobby_init();   /* rollback.220 */
 }
 
 void netplay_shutdown(void)
@@ -1671,6 +2472,7 @@ void netplay_shutdown(void)
     static int done;
     if (done) return;
     done = 1;
+    { extern void netboot_shutdown(void); netboot_shutdown(); }   /* rollback.200 */
     if (s_have_peer) { send_peer(PK_BYE, NULL, 0); send_peer(PK_BYE, NULL, 0); }
     s_have_peer = 0;
     gk_destroy();

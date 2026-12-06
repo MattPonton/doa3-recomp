@@ -1,5 +1,78 @@
 # DOA3 3.1 changelog
 
+## 2.0.0 — 2026-12-05
+
+- Implemented new menu system.
+- Reverse engineered audio to be 1:1 accurate to the original Xbox.
+- Implemented netplay with up to 4 players with spectator and replay support.
+- DEAD OR ALIVE 2 ULTIMATE costumes can be imported from a DOA2U backed-up disc image file.
+- DEAD OR ALIVE 3++ can be installed from its disc image and chosen under
+  Game > Game version; each version keeps its own save.
+- DEAD OR ALIVE 3++ costumes can be imported (from its disc image or its
+  costumes.afs) and are available on both game versions, after any
+  DEAD OR ALIVE 2 ULTIMATE costumes.
+- **Pause while this menu is open**, on the Game screen (off by default).
+- **Reflection resolution** on the Display screen: 1x (the Xbox's own
+  size, default), 2x, 4x or 8x sharper stage reflections such as Ice
+  Cave's. Reflections drawn at the screen's size, such as Azuchi's, follow
+  Internal resolution.
+- **Movie range** on the Display screen: Limited (default) shows the
+  movies as the Xbox does; Full gives deeper blacks and brighter whites.
+- The aspect ratio no longer changes how the game plays. A raw tag sent the
+  tagged-out fighter farther on wider screens (it runs to the edge of the
+  screen); it now travels the 16:9 distance at every aspect ratio.
+- New dip switch "Skip to Press Start screen at boot": NOW LOADING shows
+  briefly in place of the legal text, and the TECMO logo, the Team NINJA
+  movie and the first opening movie (silently) are skipped, so the game
+  reaches PRESS START in moments.
+- Internal resolution support has been increased to add 5x (2400p).
+- Sparring: Stagger Escape is one row per fighter, from 0% to 100%, and Show Move Info turns off when you leave Sparring.
+- The Esc menu always takes the controllers while it is open (the "Capture
+  gameplay input" option is gone), and every player's controller can move
+  through it, not only Player 1's.
+- PlayStation and other DirectInput controllers keep their player
+  assignments after a restart.
+- Random costumes: Randomly selected costumes that are currently marked as hairstyle only differences won't be selected if another fighter has the same costume.
+- At 21:9 and 32:9 the legal notice at boot stays in the centered 16:9
+  area like the TECMO logo, instead of being stretched across the screen.
+- Game menus: the full line width and corners have been improved for all internal resolutions.
+- Screenshots work at every internal resolution and aspect ratio (5x at
+  32:9 failed before).
+- Controls: binding a key that also moves through the menu (such as the
+  arrow keys) no longer makes the list scroll on its own afterwards.
+- Movies decode on a thread of their own instead of in the game's frame, so
+  they no longer slow down or stutter on slower PCs. They show the same
+  pictures at the same times as before.
+- Free camera: Azuchi's reflections follow the free camera.
+- Free camera roll: LB / RB tilt the camera, both together level it, and
+  the sticks follow the rolled view.
+- A player who plays on the keyboard can move through the Escape menu with
+  their own keys: the keys they set for the D-pad (or left stick), A, B and
+  the other buttons work like those buttons on a controller. Their keys
+  take the place of the menu's own meaning of those keys (if the Enter key 
+  is set as B button then it goes back); keys they did not set work as before, 
+  and Escape always opens and closes the menu. Keys set to buttons the menu 
+  has no use for (the right stick, Start) keep their usual menu meaning, so 
+  the arrow keys and Enter still work with the default keyboard layout.
+- The mouse cursor hides after a second without movement.
+- The controller shortcuts (L3 + R3, L3 + R1, L3 + Y) no longer reach the
+  game: they no longer skip the attract demo or throw an attack. While L3 is
+  held, the game does not see L3, R3, R1 or Y on that controller.
+- The menu's Sound screen shows its levels as bars that change by 1% (the
+  game's music, effects and voice, as in its own Options, and the master
+  volume), and shows a change at once (it kept the old value until the menu
+  closed).
+- A rare black screen after a long session (the game kept running, with
+  sound, behind a black picture) should no longer stay: the graphics
+  translator now ignores the impossible settings that caused it.
+- With the random costume dip switches on, a Time Attack opponent keeps its
+  costume and colors when you continue after losing (CONTINUE?), as it
+  would without them; Previously, it picked a new costume.
+- Zack's costume 3 (the metallic suit) now reflects the stage when he joins
+  Survival as a later opponent (with the random costume dip switches on).
+- Fight life bars: smoother edges at 2x internal resolution and up, with
+  no light gaps along the top of an empty bar.
+
 ## 1.0.3 — 2026-10-30
 
 - Fixed movies on slower PCs (1.0.2): they started too fast and then

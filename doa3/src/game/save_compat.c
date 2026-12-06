@@ -39,7 +39,7 @@ int doa3_save_keys_init(const void *header, size_t size)
     if (offset > size || size - offset < 0xd0) return 0;
     certificate_size = read32(xbe + offset);
     if (certificate_size < 0xd0 || certificate_size > size - offset ||
-        read32(xbe + offset + 8) != 0x54430001) return 0;
+        (read32(xbe + offset + 8) != 0x54430001 && read32(xbe + offset + 8) != 0x54430000)) return 0;   /* rollback.441: DOA3++ */
     xbox_XcHMAC(retail_root, 16, xbe + offset + 0xc0, 16, NULL, 0, digest);
     memcpy(s_retail, digest, 16);
     xbox_XcHMAC(zero, 16, xbe + offset + 0xc0, 16, NULL, 0, digest);

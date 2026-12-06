@@ -16,16 +16,6 @@ static unsigned s_capture_context;
 static CombatExchange s_exchange[2];
 static unsigned s_exchange_identity;
 static ULONGLONG s_logic_time;
-static int s_trace = -1;
-
-static void trace_exchange(unsigned side, const CombatExchange *e)
-{
-    if (s_trace < 0) s_trace = GetEnvironmentVariableA("DOA3_FRAME_DATA_TRACE", NULL, 0) != 0;
-    if (s_trace) fprintf(stderr,
-        "[FRAME-DATA] P%u move=%04X reaction=%04X kind=%s status=%u recovery=%d/%d gap=%+d\n",
-        side+1, e->move, e->reaction, e->kind==COMBAT_CONTACT_BLOCK ? "block" : "hit",
-        e->status, e->attacker_ready, e->defender_ready, e->advantage);
-}
 static struct {
     CombatHazardObject shape;
     ULONGLONG updated;
@@ -55,7 +45,8 @@ void combat_debug_set_flags(unsigned flags)
         memset(s_objects, 0, sizeof(s_objects));
     if ((s_flags ^ flags) & COMBAT_SLIPPERY_GROUND)
         s_floors.updated = 0;
-    s_flags = flags & (COMBAT_HITBOXES | COMBAT_HURTBOXES | COMBAT_FRAMES | COMBAT_HAZARDS);
+    s_flags = flags & (COMBAT_HITBOXES | COMBAT_HURTBOXES | COMBAT_FRAMES | COMBAT_HAZARDS |
+                       COMBAT_CLOTH);
     ReleaseSRWLockExclusive(&s_lock);
 }
 
@@ -125,7 +116,6 @@ void combat_debug_contact_end(CombatContact c)
         if (c.mask == 3 || !MEM8(p+0x3C) ||
             (category != 7 && category != 8 && category != 9))
             e->status = COMBAT_EXCHANGE_UNSUPPORTED;
-        trace_exchange(i, e);
         /* A fresh contact interrupts the other side's unfinished exchange. */
         if (s_exchange[i^1].status == COMBAT_EXCHANGE_PENDING)
             s_exchange[i^1].status = COMBAT_EXCHANGE_UNSUPPORTED;
@@ -157,7 +147,6 @@ void combat_debug_logic_tick(void)
             unsigned attack_frame=MEM16(0x9B28A0+i*2), defend_frame=MEM16(0x9B28A0+(i^1)*2);
             if (!MEM16(a+0x20) || !MEM16(d+0x20)) {
                 e->status = COMBAT_EXCHANGE_UNSUPPORTED;
-                trace_exchange(i, e);
                 continue;
             }
             /* Same-ID string restarts also interrupt natural recovery. */
@@ -168,7 +157,6 @@ void combat_debug_logic_tick(void)
             combat_debug_exchange_update(e, MEM16(a+0x2E), MEM8(a+0x33),
                 MEM16(d+0x2E), MEM8(d+0x33), MEM8(d+0x33)==7 && MEM8(d+0x48)==1);
             e->attack_frame=attack_frame; e->defend_frame=defend_frame;
-            if (e->status != COMBAT_EXCHANGE_PENDING) trace_exchange(i, e);
         }
     }
     ReleaseSRWLockExclusive(&s_lock);
@@ -439,7 +427,7 @@ static void base_timing(CombatTiming *t, unsigned player)
 }
 
 static void volume(unsigned side, unsigned attack, unsigned cylinder,
-    unsigned position, unsigned radius, unsigned spent)
+    unsigned position, unsigned radius, unsigned spent, unsigned slot)
 {
     CombatVolume v = {0};
     v.radius = MEMF(radius);
@@ -452,6 +440,7 @@ static void volume(unsigned side, unsigned attack, unsigned cylinder,
     }
     v.side = (unsigned char)side; v.attack = (unsigned char)attack;
     v.cylinder = (unsigned char)cylinder; v.spent = (unsigned char)spent;
+    v.slot = (unsigned char)slot;
     if (s_snapshot.count < 62) s_snapshot.volumes[s_snapshot.count++] = v;
 }
 
@@ -506,13 +495,13 @@ static void combat_debug_capture_state(int frozen)
             unsigned index = side * 16 + i;
             unsigned type = MEM8(0x5A2818 + (side * 16 + mapped) * 2);
             if (type == 1)
-                volume(side, 0, 0, 0x598C80 + index * 16, 0x5969A0 + index * 4, 0);
+                volume(side, 0, 0, 0x598C80 + index * 16, 0x5969A0 + index * 4, 0, i);
             else if (type == 3)
-                volume(side, 0, 1, 0x596590 + index * 32, 0x59CE78 + index * 4, 0);
+                volume(side, 0, 1, 0x596590 + index * 32, 0x59CE78 + index * 4, 0, i);
             if (active && i < 15 && mapped < 15 &&
                 MEM8(0x5A2638 + (side * 15 + mapped) * 2) == 1) {
                 index = side * 15 + i;
-                volume(side, 1, 0, 0x593040 + index * 16, 0x5A2728 + index * 4, spent);
+                volume(side, 1, 0, 0x593040 + index * 16, 0x5A2728 + index * 4, spent, i);
             }
         }
     }

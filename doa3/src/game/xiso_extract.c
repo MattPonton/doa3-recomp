@@ -23,6 +23,7 @@
  */
 
 #include "xiso_extract.h"
+#include "doa3_title.h"   /* rollback.482: DOA3_GAME_TITLE */
 
 #include <stdarg.h>
 #include <stdint.h>
@@ -305,20 +306,20 @@ static int check_xbe(Xiso *x)
     for (size_t i = 0; i < sizeof k_releases / sizeof k_releases[0]; i++)
         if (xbe->size == k_releases[i].size && h == k_releases[i].fnv) found = k_releases[i].name;
     if (found)
-        return fail(x, "This is the %s release of Dead or Alive 3. This port runs only the "
+        return fail(x, "This is the %s release of " DOA3_GAME_TITLE ". This port runs only the "
                        DOA3_XBE_REGION " release.", found);
     if (title_id != DOA3_TITLE_ID_TECMO && title_id != DOA3_TITLE_ID_MICROSOFT &&
         strcmp(title, "Dead or Alive 3") != 0)
-        return fail(x, "This disc image is \"%s\", not Dead or Alive 3.", title);
+        return fail(x, "This disc image is \"%s\", not " DOA3_GAME_TITLE ".", title);
     found = release_from_certificate(title_id, region, version);
     if (found && strcmp(found, DOA3_XBE_REGION) == 0)
         return fail(x, "This disc image's default.xbe says it is the " DOA3_XBE_REGION
-                       " release of Dead or Alive 3, but it has been modified. This port needs "
+                       " release of " DOA3_GAME_TITLE ", but it has been modified. This port needs "
                        "the unmodified " DOA3_XBE_REGION " default.xbe.");
     if (found)
-        return fail(x, "This looks like a modified copy of the %s release of Dead or Alive 3. "
+        return fail(x, "This looks like a modified copy of the %s release of " DOA3_GAME_TITLE ". "
                        "This port runs only the unmodified " DOA3_XBE_REGION " release.", found);
-    return fail(x, "This is a release of Dead or Alive 3 this port does not know. It runs "
+    return fail(x, "This is a release of " DOA3_GAME_TITLE " this port does not know. It runs "
                    "only the " DOA3_XBE_REGION " release.");
 }
 
@@ -452,7 +453,7 @@ int xiso_install(const WCHAR *image, const WCHAR *assets_dir,
     x.image_size = (uint64_t)sz.QuadPart;
 
     if (!find_partition(&x)) {
-        fail(&x, "This file is not an Xbox disc image. Select the Dead or Alive 3 "
+        fail(&x, "This file is not an Xbox disc image. Select the " DOA3_GAME_TITLE " "
                  ".xiso / .xiso.iso (or the original .iso dump).");
         goto done;
     }
@@ -539,6 +540,263 @@ int xiso_install(const WCHAR *image, const WCHAR *assets_dir,
 
 done:
     if (!ok && stage[0]) delete_tree(stage);
+    free(buf);
+    free(x.e);
+    CloseHandle(x.h);
+    prog->current_name[0] = 0;
+    return ok;
+}
+
+/* ── 1.0.4: files from another game's disc ─────────────────────────────── */
+
+static const XisoEntry *find_path(const Xiso *x, const char *path)
+{
+    WCHAR wp[MAX_PATH];
+    MultiByteToWideChar(CP_ACP, 0, path, -1, wp, MAX_PATH);
+    for (int i = 0; i < x->n; i++)
+        if (!x->e[i].is_dir && !_wcsicmp(x->e[i].rel, wp)) return &x->e[i];
+    return NULL;
+}
+
+/* Why a write in the game's folder failed, for the import's messages. */
+static int write_fail(Xiso *x, DWORD le, const char *name)
+{
+    switch (le) {
+    case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL:
+        return fail(x, "Storage ran out of free space while importing. Free some space and try again.");
+    case ERROR_ACCESS_DENIED: case ERROR_PRIVILEGE_NOT_HELD:
+        return fail(x, "The files could not be saved: permission to write in the game's folder "
+                       "was denied. Move the game out of Program Files or any other protected "
+                       "folder, or check the folder is not read-only, and try again.");
+    case ERROR_WRITE_PROTECT:
+        return fail(x, "The files could not be saved: the drive the game is on is write-protected.");
+    case ERROR_SHARING_VIOLATION: case ERROR_LOCK_VIOLATION:
+        return fail(x, "%s in the game's folder is in use by another program. Close it and try again.", name);
+    case ERROR_PATH_NOT_FOUND:
+        return fail(x, "The game's folder for the files could not be found.");
+    default:
+        return fail(x, "The files could not be saved (%s, error %lu).", name, le);
+    }
+}
+/* Why a read of the disc image failed. */
+static int read_fail(Xiso *x, DWORD le)
+{
+    if (le == ERROR_CRC || le == ERROR_NOT_READY || le == ERROR_DEVICE_NOT_CONNECTED ||
+        le == ERROR_DEV_NOT_EXIST || le == ERROR_SECTOR_NOT_FOUND)
+        return fail(x, "The disc image could not be read: the drive it is on reported an error or "
+                       "was disconnected (error %lu).", le);
+    return fail(x, "The disc image could not be read (error %lu).", le);
+}
+
+int xiso_probe(const WCHAR *image, XisoProbe *p, int n, const char *what, char *err, size_t errlen)
+{
+    Xiso x;
+    LARGE_INTEGER sz;
+    uint8_t *buf = NULL;
+    const DWORD bufsize = 1u * 1024 * 1024;
+    int ok = 0;
+
+    memset(&x, 0, sizeof x);
+    x.err = err; x.errlen = errlen;
+    err[0] = 0;
+    x.h = CreateFileW(image, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (x.h == INVALID_HANDLE_VALUE) {
+        DWORD le = GetLastError();
+        if (le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND)
+            return fail(&x, "The selected file could not be found.");
+        if (le == ERROR_ACCESS_DENIED)
+            return fail(&x, "The selected file could not be opened: permission to read it was denied.");
+        if (le == ERROR_SHARING_VIOLATION || le == ERROR_LOCK_VIOLATION)
+            return fail(&x, "The selected file is in use by another program. Close it and try again.");
+        return fail(&x, "The selected file could not be opened (error %lu).", le);
+    }
+    if (!GetFileSizeEx(x.h, &sz)) { read_fail(&x, GetLastError()); goto done; }
+    x.image_size = (uint64_t)sz.QuadPart;
+    if (!find_partition(&x)) {
+        fail(&x, "The selected file is not an Xbox disc image. Select your %s disc image "
+                 "(.xiso or .iso).", what);
+        goto done;
+    }
+    {
+        static char sect[XDVDFS_SECTOR];
+        uint32_t root_sect, root_size;
+        if (!read_at(x.h, x.part + (uint64_t)XDVDFS_HEADER_SECT * XDVDFS_SECTOR, sect, XDVDFS_SECTOR)) {
+            read_fail(&x, GetLastError());
+            goto done;
+        }
+        memcpy(&root_sect, sect + 20, 4);
+        memcpy(&root_size, sect + 24, 4);
+        if (!walk_dir(&x, root_sect, root_size, L"", 0)) goto done;
+    }
+    for (int i = 0; i < n; i++) {
+        const XisoEntry *e = find_path(&x, p[i].path);
+        p[i].found = e != NULL;
+        p[i].size = e ? e->size : 0;
+        p[i].fnv = 0;
+        p[i].data = NULL;
+        if (!e || !p[i].hash) continue;
+        if (p[i].hash == 2 && e->size <= 64u * 1024 * 1024) p[i].data = (unsigned char *)malloc(e->size ? e->size : 1);
+        if (!buf && !(buf = (uint8_t *)malloc(bufsize))) { fail(&x, "Not enough memory to read the disc image."); goto done; }
+        {
+            uint64_t src = x.part + (uint64_t)e->sector * XDVDFS_SECTOR, h = 0xCBF29CE484222325ull;
+            uint32_t left = e->size;
+            while (left) {
+                DWORD chunk = left < bufsize ? left : bufsize;
+                if (!read_at(x.h, src, buf, chunk)) { read_fail(&x, GetLastError()); goto done; }
+                for (DWORD k = 0; k < chunk; k++) h = (h ^ buf[k]) * 0x100000001B3ull;
+                if (p[i].data) memcpy(p[i].data + (e->size - left), buf, chunk);
+                src += chunk;
+                left -= chunk;
+            }
+            p[i].fnv = h;
+        }
+    }
+    ok = 1;
+done:
+    free(buf);
+    free(x.e);
+    CloseHandle(x.h);
+    return ok;
+}
+
+int xiso_import(const WCHAR *image, const XisoWanted *want, int n, const WCHAR *dst_dir,
+                const char *what, XisoProgress *prog, char *err, size_t errlen)
+{
+    Xiso x;
+    LARGE_INTEGER sz;
+    ULARGE_INTEGER avail;
+    uint8_t *buf = NULL;
+    const DWORD bufsize = 4u * 1024 * 1024;
+    const XisoEntry *ent[8];
+    WCHAR tmp[8][MAX_PATH], dst[8][MAX_PATH];
+    HANDLE out[8];
+    uint64_t total = 0;
+    int ok = 0, made = 0;
+    DWORD attrs;
+
+    memset(&x, 0, sizeof x);
+    for (int i = 0; i < 8; i++) out[i] = INVALID_HANDLE_VALUE;
+    x.err = err; x.errlen = errlen;
+    err[0] = 0;
+    if (n < 1 || n > 8) return fail(&x, "Nothing to import.");
+
+    x.h = CreateFileW(image, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (x.h == INVALID_HANDLE_VALUE) {
+        DWORD le = GetLastError();
+        if (le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND)
+            return fail(&x, "The selected file could not be found.");
+        if (le == ERROR_ACCESS_DENIED)
+            return fail(&x, "The selected file could not be opened: permission to read it was denied.");
+        if (le == ERROR_SHARING_VIOLATION || le == ERROR_LOCK_VIOLATION)
+            return fail(&x, "The selected file is in use by another program. Close it and try again.");
+        return fail(&x, "The selected file could not be opened (error %lu).", le);
+    }
+    if (!GetFileSizeEx(x.h, &sz)) { read_fail(&x, GetLastError()); goto done; }
+    x.image_size = (uint64_t)sz.QuadPart;
+    if (!find_partition(&x)) {
+        fail(&x, "The selected file is not an Xbox disc image. Select your %s disc image "
+                 "(.xiso or .iso).", what);
+        goto done;
+    }
+    {
+        static char sect[XDVDFS_SECTOR];
+        uint32_t root_sect, root_size;
+        if (!read_at(x.h, x.part + (uint64_t)XDVDFS_HEADER_SECT * XDVDFS_SECTOR, sect, XDVDFS_SECTOR)) {
+            read_fail(&x, GetLastError());
+            goto done;
+        }
+        memcpy(&root_sect, sect + 20, 4);
+        memcpy(&root_size, sect + 24, 4);
+        if (!walk_dir(&x, root_sect, root_size, L"", 0)) goto done;
+    }
+    for (int i = 0; i < n; i++) {
+        const char *leaf = strrchr(want[i].path, '\\');
+        WCHAR wl[64];
+        leaf = leaf ? leaf + 1 : want[i].path;
+        ent[i] = find_path(&x, want[i].path);
+        if (!ent[i]) {
+            fail(&x, "The selected disc is not a valid %s disc.", what);
+            goto done;
+        }
+        if (ent[i]->size != want[i].size) {
+            fail(&x, "The selected disc is not a valid %s disc: %s is modified or damaged.", what, leaf);
+            goto done;
+        }
+        MultiByteToWideChar(CP_ACP, 0, leaf, -1, wl, 64);
+        swprintf_s(dst[i], MAX_PATH, L"%s\\%s", dst_dir, wl);
+        swprintf_s(tmp[i], MAX_PATH, L"%s\\%s.importing", dst_dir, wl);
+        total += ent[i]->size;
+    }
+    prog->bytes_total = (LONG64)total;
+    prog->files_total = n;
+
+    attrs = GetFileAttributesW(dst_dir);
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        fail(&x, "The game's folder for the files could not be found.");   /* rollback.436: D or D_2U */
+        goto done;
+    }
+    if (GetDiskFreeSpaceExW(dst_dir, &avail, NULL, NULL) &&
+        avail.QuadPart < total + 64ull * 1024 * 1024) {
+        fail(&x, "Not enough free space in storage: the files need %.0f MB and the drive has "
+                 "%.0f MB free.", (total + 64ull * 1024 * 1024) / 1048576.0, avail.QuadPart / 1048576.0);
+        goto done;
+    }
+    /* Make every file first, so a folder that cannot be written fails now,
+     * not after the first 400 MB. */
+    for (int i = 0; i < n; i++) {
+        out[i] = CreateFileW(tmp[i], GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+        if (out[i] == INVALID_HANDLE_VALUE) {
+            write_fail(&x, GetLastError(), ent[i]->name);
+            goto done;
+        }
+        made = i + 1;
+    }
+    buf = (uint8_t *)malloc(bufsize);
+    if (!buf) { fail(&x, "Not enough memory to import."); goto done; }
+
+    for (int i = 0; i < n; i++) {
+        const XisoEntry *e = ent[i];
+        uint64_t src = x.part + (uint64_t)e->sector * XDVDFS_SECTOR, h = 0xCBF29CE484222325ull;
+        uint32_t left = e->size;
+        strcpy_s(prog->current_name, sizeof prog->current_name, e->name);
+        while (left) {
+            DWORD chunk = left < bufsize ? left : bufsize, wrote = 0;
+            if (prog->cancel) { fail(&x, "The import was cancelled."); goto done; }
+            if (!read_at(x.h, src, buf, chunk)) { read_fail(&x, GetLastError()); goto done; }
+            for (DWORD k = 0; k < chunk; k++) h = (h ^ buf[k]) * 0x100000001B3ull;
+            if (!WriteFile(out[i], buf, chunk, &wrote, NULL) || wrote != chunk) {
+                write_fail(&x, GetLastError(), e->name);
+                goto done;
+            }
+            src += chunk;
+            left -= chunk;
+            InterlockedExchangeAdd64(&prog->bytes_done, chunk);
+        }
+        if (!FlushFileBuffers(out[i])) { write_fail(&x, GetLastError(), e->name); goto done; }
+        CloseHandle(out[i]);
+        out[i] = INVALID_HANDLE_VALUE;
+        if (h != want[i].fnv) {
+            fail(&x, "The selected disc is not a valid %s disc: %s is modified or damaged.", what, e->name);
+            goto done;
+        }
+        InterlockedIncrement(&prog->files_done);
+    }
+    for (int i = 0; i < n; i++) {
+        SetFileAttributesW(dst[i], FILE_ATTRIBUTE_NORMAL);
+        if (!MoveFileExW(tmp[i], dst[i], MOVEFILE_REPLACE_EXISTING)) {
+            write_fail(&x, GetLastError(), ent[i]->name);
+            goto done;
+        }
+    }
+    made = 0;
+    ok = 1;
+
+done:
+    for (int i = 0; i < 8; i++) if (out[i] != INVALID_HANDLE_VALUE) CloseHandle(out[i]);
+    for (int i = 0; i < made; i++) DeleteFileW(tmp[i]);   /* only our own .importing files */
     free(buf);
     free(x.e);
     CloseHandle(x.h);

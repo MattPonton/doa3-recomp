@@ -5,6 +5,7 @@
 #include "../game/video_settings.h"
 #include "../online/netplay_session.h"
 #include <cmath>
+#include <cstdio>
 
 void DrawCombatDebugMenu()
 {
@@ -17,9 +18,20 @@ void DrawCombatDebugMenu()
     bool special = (flags & COMBAT_SPECIAL_BOUNDARIES) != 0;
     bool walls = (flags & COMBAT_WALLS) != 0;
     bool objects = (flags & COMBAT_STAGE_OBJECTS) != 0;
+    bool cloth = (flags & COMBAT_CLOTH) != 0;
     ImGui::BeginDisabled(netplay_active() != 0);
     bool changed = ImGui::Checkbox("Show hitboxes", &hit);
     changed |= ImGui::Checkbox("Show hurtboxes", &hurt);
+    changed |= ImGui::Checkbox("Show cloth colliders", &cloth);
+    if (cloth) {
+        static const char *names[CLOTH_DEBUG_MAX + 2];
+        int count = ClothColliderNames(names, CLOTH_DEBUG_MAX + 2);
+        int index = ClothColliderPick() + 2;
+        if (index >= count) index = 1;
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
+        if (count > 2 && ImGui::SliderInt("Collider", &index, 1, count - 1, names[index]))
+            ClothColliderSetPick(index - 2);
+    }
     if (ImGui::TreeNode("Stage hazards")) {
         changed |= ImGui::Checkbox("Slippery ground (blue)", &slippery);
         changed |= ImGui::Checkbox("Special boundaries (purple)", &special);
@@ -32,7 +44,8 @@ void DrawCombatDebugMenu()
         (hurt ? COMBAT_HURTBOXES : 0) | (frames ? COMBAT_FRAMES : 0) |
         (slippery ? COMBAT_SLIPPERY_GROUND : 0) |
         (special ? COMBAT_SPECIAL_BOUNDARIES : 0) |
-        (walls ? COMBAT_WALLS : 0) | (objects ? COMBAT_STAGE_OBJECTS : 0));
+        (walls ? COMBAT_WALLS : 0) | (objects ? COMBAT_STAGE_OBJECTS : 0) |
+        (cloth ? COMBAT_CLOTH : 0));
     ImGui::EndDisabled();
     ImGui::TextDisabled("Color legend (?)");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
@@ -75,6 +88,71 @@ void DrawMoveInfoToggle()
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
+}
+
+/* rollback.414: one hitbox / hurtbox at a time (Debug menu) */
+static int s_vol_pick[2] = { -1, -1 };   /* [attack] */
+static int vol_slots(int attack) { return attack ? 15 : 16; }
+int CombatVolumePick(int attack) { return s_vol_pick[attack ? 1 : 0]; }
+void CombatVolumeSetPick(int attack, int pick)
+{
+    int n = 2 * vol_slots(attack);
+    s_vol_pick[attack ? 1 : 0] = pick < -1 || pick >= n ? -1 : pick;
+}
+int CombatVolumeNames(int attack, const char **names, int max)
+{
+    static char labels[2][32][40];
+    CombatSnapshot snap;
+    int have = combat_debug_snapshot(&snap), per = vol_slots(attack), out = 0;
+    attack = attack ? 1 : 0;
+    if (max < 2) return 0;
+    names[out++] = "Off";
+    names[out++] = "All";
+    for (int k = 0; k < 2 * per && out < max; ++k) {
+        int side = k / per, slot = k % per;
+        const char *what = attack ? "not active" : "none";
+        if (have)
+            for (unsigned i = 0; i < snap.count; ++i) {
+                const CombatVolume &v = snap.volumes[i];
+                if (v.attack == attack && v.side == side && v.slot == slot) {
+                    what = v.cylinder ? "capsule" : "sphere";
+                    break;
+                }
+            }
+        snprintf(labels[attack][k], sizeof labels[attack][k], "P%d #%d %s", side + 1, slot, what);
+        names[out++] = labels[attack][k];
+    }
+    return out;
+}
+static int s_cloth_pick = -1;
+int ClothColliderPick() { return s_cloth_pick; }
+void ClothColliderSetPick(int pick) { s_cloth_pick = pick < -1 ? -1 : pick; }
+static const char *const kClothShape[8] = {
+    "box", "box", "capsule", "sphere", "ellipsoid", "box (inside)", "capsule (inside)", "tapered capsule"
+};
+int ClothColliderNames(const char **names, int max)
+{
+    static ClothCollider list[CLOTH_DEBUG_MAX];
+    static char labels[CLOTH_DEBUG_MAX][72];
+    float matrix[16];
+    int n = 0, out = 0;
+    if (max < 2) return 0;
+    names[out++] = "Off";
+    names[out++] = "All";
+    if (combat_debug_flags() & COMBAT_CLOTH) n = cloth_debug_snapshot(list, CLOTH_DEBUG_MAX, matrix);
+    for (int i = 0; i < n && out < max; ++i) {
+        const ClothCollider &c = list[i];
+        char bone[12];
+        if (c.bone == 0xFF) snprintf(bone, sizeof bone, "world");
+        else snprintf(bone, sizeof bone, "bone %u", c.bone);
+        char owner[24];
+        if (c.shared) snprintf(owner, sizeof owner, "%s %u +%u", c.kind ? "grid" : "chain", c.index, c.shared);
+        else snprintf(owner, sizeof owner, "%s %u", c.kind ? "grid" : "chain", c.index);
+        snprintf(labels[i], sizeof labels[i], "P%u #%d %s, %s, %s", c.player + 1u, i,
+                 c.shape < 8 ? kClothShape[c.shape] : "?", bone, owner);
+        names[out++] = labels[i];
+    }
+    return out;
 }
 
 namespace {
@@ -177,11 +255,12 @@ void circle(const View &view, const float center[3], const float u[3],
         for (int j=0; j<3; ++j) previous[j] = next[j];
     }
 }
-void shape(const View &view, const CombatVolume &v)
+void shape(const View &view, const CombatVolume &v, ImU32 force = 0)
 {
     ImU32 color = v.attack ? (v.side ? IM_COL32(255,85,170,240) : IM_COL32(255,70,55,240))
                           : (v.side ? IM_COL32(60,210,255,185) : IM_COL32(60,255,125,185));
     if (v.spent) color = IM_COL32(255,190,55,200);
+    if (force) color = force;
     if (v.attack && !v.cylinder) {
         solid_sphere(view,v,color);
         return;
@@ -213,6 +292,174 @@ void shape(const View &view, const CombatVolume &v)
         }
         view.line(a,b,color);
     }
+}
+/* 1.0.4: cloth colliders. Parameters are in the bone's space (row
+ * vectors, p' = p * m); see sub_0003C4E0's shape table. */
+void cloth_point(const ClothCollider &c, const float l[3], float o[3])
+{
+    for (int j=0; j<3; ++j) o[j] = l[0]*c.m[j] + l[1]*c.m[4+j] + l[2]*c.m[8+j] + c.m[12+j];
+}
+void cloth_line(const View &view, const ClothCollider &c, const float a[3],
+                const float b[3], ImU32 color)
+{
+    float wa[3], wb[3];
+    cloth_point(c,a,wa); cloth_point(c,b,wb);
+    view.line(wa,wb,color);
+}
+/* A ring of radius r around axis `axis` at height h, centered at (c0, c1)
+ * in the other two axes, with radii r0/r1 so ellipses work too. */
+void cloth_ring(const View &view, const ClothCollider &c, int axis, float h,
+                const float center[3], float r0, float r1, ImU32 color)
+{
+    int a0 = (axis+1)%3, a1 = (axis+2)%3;
+    float prev[3], cur[3];
+    for (int i=0; i<=24; ++i) {
+        float t = i*(6.28318530718f/24);
+        cur[axis] = h;
+        cur[a0] = center[a0] + r0*std::cos(t);
+        cur[a1] = center[a1] + r1*std::sin(t);
+        if (i) cloth_line(view,c,prev,cur,color);
+        for (int j=0; j<3; ++j) prev[j]=cur[j];
+    }
+}
+/* Half-circle arcs closing a capsule's end: the handlers measure past an
+ * end from the end's center, so the ends are hemispheres. */
+void cloth_cap(const View &view, const ClothCollider &c, int axis,
+               const float center[3], float h, float r, float dir, ImU32 color)
+{
+    for (int k=0; k<2; ++k) {
+        int across = (axis+1+k)%3, other = (axis+2-k)%3;
+        float prev[3], cur[3];
+        for (int i=0; i<=12; ++i) {
+            float t = i*(3.14159265359f/12);
+            cur[axis] = h + dir*r*std::sin(t);
+            cur[across] = center[across] + r*std::cos(t);
+            cur[other] = center[other];
+            if (i) cloth_line(view,c,prev,cur,color);
+            for (int j=0; j<3; ++j) prev[j]=cur[j];
+        }
+    }
+}
+void cloth_tube(const View &view, const ClothCollider &c, int axis,
+                const float center[3], float h0, float h1, float r0, float r1, ImU32 color)
+{
+    int a0 = (axis+1)%3, a1 = (axis+2)%3;
+    cloth_ring(view,c,axis,h0,center,r0,r0,color);
+    cloth_ring(view,c,axis,h1,center,r1,r1,color);
+    cloth_cap(view,c,axis,center,h0,r0,h0 <= h1 ? -1.f : 1.f,color);
+    cloth_cap(view,c,axis,center,h1,r1,h0 <= h1 ? 1.f : -1.f,color);
+    for (int i=0; i<8; ++i) {
+        float t=i*6.28318530718f/8, a[3], b[3];
+        a[axis]=h0; b[axis]=h1;
+        a[a0]=center[a0]+r0*std::cos(t); a[a1]=center[a1]+r0*std::sin(t);
+        b[a0]=center[a0]+r1*std::cos(t); b[a1]=center[a1]+r1*std::sin(t);
+        cloth_line(view,c,a,b,color);
+    }
+}
+void cloth_box(const View &view, const ClothCollider &c, const float lo[3],
+               const float hi[3], ImU32 color)
+{
+    float v[8][3];
+    for (int i=0; i<8; ++i)
+        for (int j=0; j<3; ++j) v[i][j] = (i>>j)&1 ? hi[j] : lo[j];
+    for (int i=0; i<8; ++i)
+        for (int j=0; j<3; ++j)
+            if (!((i>>j)&1)) cloth_line(view,c,v[i],v[i|(1<<j)],color);
+}
+void cloth_shape(const View &view, const ClothCollider &c, bool picked = false)
+{
+    ImU32 color = picked ? IM_COL32(255,255,255,255)
+                : c.player & 1 ? IM_COL32(255,150,40,210) : IM_COL32(255,235,60,210);
+    const float *p = c.p;
+    for (int i=0; i<6; ++i) if (!std::isfinite(p[i])) return;
+    switch (c.shape) {
+    case 0: {   /* box, two corners */
+        float lo[3], hi[3];
+        for (int j=0; j<3; ++j) { lo[j]=std::fmin(p[j],p[3+j]); hi[j]=std::fmax(p[j],p[3+j]); }
+        cloth_box(view,c,lo,hi,color);
+        break; }
+    case 1: case 5: {   /* box, x/y/z ranges (1 pushes out, 5 keeps in) */
+        float lo[3] = {p[0],p[2],p[4]}, hi[3] = {p[1],p[3],p[5]};
+        cloth_box(view,c,lo,hi,c.shape==5 && !picked ? IM_COL32(120,200,255,200) : color);
+        break; }
+    case 2: case 6: {   /* cylinder along axis p0 (6 keeps in) */
+        int axis = (int)p[0];
+        if (axis < 0 || axis > 2) break;
+        float center[3] = {0,0,0};
+        /* the other two axes, in the handler's order */
+        if (axis==0) { center[2]=p[1]; center[1]=p[2]; }
+        else if (axis==1) { center[0]=p[1]; center[2]=p[2]; }
+        else { center[0]=p[1]; center[1]=p[2]; }
+        cloth_tube(view,c,axis,center,p[4],p[5],p[3],p[3],
+                   c.shape==6 && !picked ? IM_COL32(120,200,255,200) : color);
+        break; }
+    case 3: {   /* sphere */
+        float center[3] = {p[0],p[1],p[2]};
+        for (int axis=0; axis<3; ++axis)
+            cloth_ring(view,c,axis,center[axis],center,p[3],p[3],color);
+        break; }
+    case 4: {   /* ellipsoid */
+        float center[3] = {p[0],p[1],p[2]}, r[3] = {p[3],p[4],p[5]};
+        for (int axis=0; axis<3; ++axis)
+            cloth_ring(view,c,axis,center[axis],center,r[(axis+1)%3],r[(axis+2)%3],color);
+        break; }
+    case 7: {   /* tapered cylinder along z */
+        float center[3] = {p[0],p[1],0};
+        cloth_tube(view,c,2,center,p[4],p[5],p[2],p[3],color);
+        break; }
+    }
+}
+void cloth_center(const ClothCollider &c, float out[3])
+{
+    const float *p = c.p;
+    float l[3] = {0,0,0};
+    switch (c.shape) {
+    case 0: for (int j=0;j<3;++j) l[j]=(p[j]+p[3+j])*.5f; break;
+    case 1: case 5: l[0]=(p[0]+p[1])*.5f; l[1]=(p[2]+p[3])*.5f; l[2]=(p[4]+p[5])*.5f; break;
+    case 2: case 6: {
+        int axis=(int)p[0];
+        if (axis==0) { l[0]=(p[4]+p[5])*.5f; l[2]=p[1]; l[1]=p[2]; }
+        else if (axis==1) { l[1]=(p[4]+p[5])*.5f; l[0]=p[1]; l[2]=p[2]; }
+        else { l[2]=(p[4]+p[5])*.5f; l[0]=p[1]; l[1]=p[2]; }
+        break; }
+    case 7: l[0]=p[0]; l[1]=p[1]; l[2]=(p[4]+p[5])*.5f; break;
+    default: l[0]=p[0]; l[1]=p[1]; l[2]=p[2]; break;
+    }
+    cloth_point(c,l,out);
+}
+void draw_cloth_colliders()
+{
+    static ClothCollider colliders[CLOTH_DEBUG_MAX];
+    float matrix[16];
+    int n = cloth_debug_snapshot(colliders, CLOTH_DEBUG_MAX, matrix);
+    if (n <= 0) return;
+    ImVec2 display = ImGui::GetIO().DisplaySize;
+    if (display.x <= 0 || display.y <= 0) return;
+    float aspect = video_display_aspect(video_get_aspect());
+    float w = display.x, h = display.y;
+    if (w/h > aspect) w=h*aspect; else h=w/aspect;
+    View view = {matrix, ImGui::GetBackgroundDrawList(),
+        std::floor((display.x-w)*.5f), std::floor((display.y-h)*.5f), w, h};
+    view.draw->PushClipRect(ImVec2(view.x,view.y), ImVec2(view.x+w,view.y+h), true);
+    int pick = s_cloth_pick < n ? s_cloth_pick : -1;
+    if (pick < 0) {
+        for (int i=0; i<n; ++i) cloth_shape(view, colliders[i]);
+    } else {
+        const ClothCollider &c = colliders[pick];
+        cloth_shape(view, c, true);
+        float center[3], p[4];
+        cloth_center(c, center);
+        if (combat_debug_project_line(matrix, center, center, p)) {
+            char label[72];
+            snprintf(label, sizeof label, "P%u #%d %s (%s %u%s)", c.player + 1u, pick,
+                     c.shape < 8 ? kClothShape[c.shape] : "?", c.kind ? "grid" : "chain", c.index,
+                     c.shared ? " and more" : "");
+            ImVec2 at(view.x+(p[0]+1)*w*.5f + 6, view.y+(1-p[1])*h*.5f - 6);
+            view.draw->AddText(ImVec2(at.x+1, at.y+1), IM_COL32(0,0,0,220), label);
+            view.draw->AddText(at, IM_COL32(255,255,255,255), label);
+        }
+    }
+    view.draw->PopClipRect();
 }
 void timing(const char *label, const CombatTiming &t)
 {
@@ -254,6 +501,7 @@ void DrawCombatDebugOverlay()
 {
     unsigned flags = combat_debug_flags();
     if (!flags) return;
+    if (flags & COMBAT_CLOTH) draw_cloth_colliders();
     CombatSnapshot snapshot;
     if (!combat_debug_snapshot(&snapshot)) return;
     ImVec2 display = ImGui::GetIO().DisplaySize;
@@ -268,12 +516,27 @@ void DrawCombatDebugOverlay()
         view.draw->AddText(ImVec2(view.x+12,view.y+12), IM_COL32(255,190,80,255),
             "Stage hazard display limit reached");
     // Fill attacks first so body wireframes remain legible where they overlap.
-    for (int attack=1; attack>=0; --attack)
+    for (int attack=1; attack>=0; --attack) {
+        int pick = s_vol_pick[attack], per = vol_slots(attack);
         for (unsigned i=0; i<snapshot.count; ++i) {
             const CombatVolume &v = snapshot.volumes[i];
-            if (v.attack == attack && (flags & (attack ? COMBAT_HITBOXES : COMBAT_HURTBOXES)))
-                shape(view,v);
+            if (v.attack != attack || !(flags & (attack ? COMBAT_HITBOXES : COMBAT_HURTBOXES))) continue;
+            if (pick < 0) { shape(view,v); continue; }
+            if (v.side != pick / per || v.slot != pick % per) continue;
+            /* rollback.414: the picked one in white, with its label */
+            shape(view, v, IM_COL32(255,255,255,240));
+            float c[3], p[4];
+            for (int j=0; j<3; ++j) c[j] = (v.a[j]+v.b[j])*.5f;
+            if (combat_debug_project_line(snapshot.matrix, c, c, p)) {
+                char label[40];
+                snprintf(label, sizeof label, "P%u #%u %s%s", v.side + 1u, (unsigned)v.slot,
+                         attack ? "hit" : "hurt", v.cylinder ? " capsule" : " sphere");
+                ImVec2 at(view.x+(p[0]+1)*w*.5f + 6, view.y+(1-p[1])*h*.5f - 6);
+                view.draw->AddText(ImVec2(at.x+1, at.y+1), IM_COL32(0,0,0,220), label);
+                view.draw->AddText(at, IM_COL32(255,255,255,255), label);
+            }
         }
+    }
     view.draw->PopClipRect();
     if (!(flags & COMBAT_FRAMES)) return;
     ImGui::SetNextWindowPos(ImVec2(view.x+w-12,view.y+h-204), ImGuiCond_Always, ImVec2(1,1));

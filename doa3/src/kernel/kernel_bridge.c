@@ -28,7 +28,12 @@
 #include "kernel.h"
 #include "xbox_memory_layout.h"
 #include "xbox_fiber.h"
+#include "xbox_ram_delta.h"
 #include "xbox_det.h"
+#include "kernel_apc.h"
+#include "kernel_interrupt.h"
+#include "kernel_stream.h"
+#include "kernel_replay.h"
 #include "../game/save_compat.h"
 #include <stdio.h>
 #include <string.h>
@@ -400,54 +405,59 @@ static void bridge_NtWaitForSingleObject(void)
 }
 
 /* ── KeInitializeInterrupt (ordinal 109) / KeInsertQueueDpc (119) ──
- * The DirectSound driver's interrupt path. KeInitializeInterrupt records
- * the KINTERRUPT's service routine + context; KeInsertQueueDpc queues the
- * DPC (routine/context live in the KDPC written by KeInitializeDpc). The
- * game thread drains both from doa3_apu_deliver_irq once per frame. */
-typedef struct { uint32_t obj, routine, ctx; } XboxIsr;
-static XboxIsr  s_isr[4];
-static int      s_isr_n;
-typedef struct { uint32_t dpc, a1, a2; } XboxDpc;
-static XboxDpc  s_dpcq[16];
-static int      s_dpcq_n;
+ * KeInitializeInterrupt records the KINTERRUPT's service routine + context;
+ * KeInsertQueueDpc queues the DPC (routine/context live in the KDPC written
+ * by KeInitializeDpc). The game thread runs queued DPCs from
+ * doa3_deliver_dpcs once per frame. (Their user was the recompiled
+ * DirectSound driver, now replaced by recomp_dsound.c.) */
+static XboxInterruptState s_interrupts;
 
 static void bridge_KeInitializeInterrupt(void)
 {
-    uint32_t obj = STACK_ARG(0), routine = STACK_ARG(1), ctx = STACK_ARG(2);
-    if (s_isr_n < 4) { s_isr[s_isr_n].obj = obj; s_isr[s_isr_n].routine = routine; s_isr[s_isr_n].ctx = ctx; s_isr_n++; }
-    g_eax = 0;
+    xbox_interrupt_register(&s_interrupts,(XboxIsrEntry){STACK_ARG(0),STACK_ARG(1),STACK_ARG(2)});
+    g_eax=0;
 }
-
 static void bridge_KeInsertQueueDpc(void)
 {
-    uint32_t dpc = STACK_ARG(0), a1 = STACK_ARG(1), a2 = STACK_ARG(2);
-    int i;
-    for (i = 0; i < s_dpcq_n; i++)
-        if (s_dpcq[i].dpc == dpc) { g_eax = 0; return; }   /* already queued */
-    if (s_dpcq_n < 16) { s_dpcq[s_dpcq_n].dpc = dpc; s_dpcq[s_dpcq_n].a1 = a1; s_dpcq[s_dpcq_n].a2 = a2; s_dpcq_n++; }
-    g_eax = 1;
+    g_eax=(uint32_t)xbox_interrupt_push(&s_interrupts,(XboxDpcEntry){STACK_ARG(0),STACK_ARG(1),STACK_ARG(2)});
 }
-
-int xbox_kernel_get_isr(int i, uint32_t *obj, uint32_t *routine, uint32_t *ctx)
+int xbox_kernel_get_isr(int i,uint32_t *obj,uint32_t *routine,uint32_t *ctx)
 {
-    if (i < 0 || i >= s_isr_n) return 0;
-    *obj = s_isr[i].obj; *routine = s_isr[i].routine; *ctx = s_isr[i].ctx;
-    return 1;
+    XboxIsrEntry e;
+    if(i<0 || !xbox_interrupt_get_isr(&s_interrupts,(unsigned)i,&e)) return 0;
+    *obj=e.obj;*routine=e.routine;*ctx=e.ctx;return 1;
 }
-
-int xbox_kernel_pop_dpc(uint32_t *dpc, uint32_t *a1, uint32_t *a2)
+int xbox_kernel_pop_dpc(uint32_t *dpc,uint32_t *a1,uint32_t *a2)
 {
-    if (s_dpcq_n == 0) return 0;
-    *dpc = s_dpcq[0].dpc; *a1 = s_dpcq[0].a1; *a2 = s_dpcq[0].a2;
-    memmove(&s_dpcq[0], &s_dpcq[1], (size_t)(s_dpcq_n - 1) * sizeof(s_dpcq[0]));
-    s_dpcq_n--;
-    return 1;
+    XboxDpcEntry e;
+    if(!xbox_interrupt_pop(&s_interrupts,&e)) return 0;
+    *dpc=e.dpc;*a1=e.a1;*a2=e.a2;return 1;
+}
+int xbox_kernel_interrupt_begin(void) { return xbox_interrupt_begin(&s_interrupts); }
+void xbox_kernel_interrupt_end(void) { xbox_interrupt_end(&s_interrupts); }
+static int interrupt_checkpoint_boundary(void)
+{
+    extern unsigned char xbox_current_irql(void);
+    return g_xbox_det_active && xbox_fiber_is_primary() && xbox_current_irql()==0;
+}
+int xbox_kernel_interrupt_capture(void *out,size_t bytes)
+{
+    return interrupt_checkpoint_boundary() && xbox_interrupt_capture(&s_interrupts,xbox_det_epoch(),out,bytes);
+}
+int xbox_kernel_interrupt_validate(const void *saved,size_t bytes)
+{
+    return interrupt_checkpoint_boundary() && xbox_interrupt_validate(&s_interrupts,xbox_det_epoch(),saved,bytes);
+}
+int xbox_kernel_interrupt_restore(const void *saved,size_t bytes)
+{
+    return interrupt_checkpoint_boundary() && xbox_interrupt_restore(&s_interrupts,xbox_det_epoch(),saved,bytes);
 }
 
 /* ── NtClose (ordinal 187) ───────────────────────────────
  * NTSTATUS NtClose(HANDLE Handle)
  * Handle is a value (not a pointer), so safe for generic call.
  */
+static int xvf_close(uint32_t gh);
 static void bridge_NtClose(void)
 {
     uint32_t raw_handle = STACK_ARG(0);
@@ -456,6 +466,10 @@ static void bridge_NtClose(void)
     if (g_kernel_call_count <= 200) {
     }
 
+    if (xvf_close(raw_handle)) {   /* 1.0.4: a memory file */
+        g_eax = 0;
+        return;
+    }
     /* A published file handle retires its table slot; the id is never
      * reissued, so a later read with it fails instead of aliasing. */
     if (xbox_fh_release(raw_handle)) {
@@ -734,35 +748,16 @@ static void bridge_KeQueryPerformanceCounter(void)
          * counted together with the game thread's polls (and adding to one
          * shared boost) that moved the game thread's time and yields. Each
          * fiber now sees frame time plus only its own boost. */
-        static uint32_t d_consec[64], d_run[64];
-        static long long d_last[64];
-        static uint32_t d_epoch = 0;
         extern int xbox_fiber_is_primary(void);
-        int fb = xbox_fiber_current();
-        long long kc = (long long)xbox_det_fiber_kcalls();
         uint64_t dv;
-        if (fb < 0 || fb >= 64) fb = 63;
-        if (d_epoch != xbox_det_epoch()) {
-            int i;
-            d_epoch = xbox_det_epoch();
-            memset(d_consec, 0, sizeof(d_consec));
-            memset(d_run, 0, sizeof(d_run));
-            for (i = 0; i < 64; i++) d_last[i] = -2;
-        }
-        if (kc <= d_last[fb] + 2) {
-            if (++d_consec[fb] > 150) hot = 1;
-        } else {
-            d_consec[fb] = 0;
-        }
-        d_last[fb] = kc;
-        if (hot || ++d_run[fb] >= 2048) {
-            xbox_det_add_qpc_boost(733333);
+        /* The poll history must rewind with time, not survive in bridge
+         * statics and change the first post-restore boost/yield decision. */
+        if (xbox_det_qpc_poll()) {
             /* The game thread's poll loops wait on worker results (loads):
              * let the workers finish everything, so the number of polls --
              * and with it the boost, which reaches the game's frame delta
              * time (sub_000A06D0 -> 0x85B9C0) -- is the same everywhere. */
             if (xbox_fiber_active() && xbox_fiber_is_primary()) xbox_fiber_run_workers_idle(1024);
-            d_run[fb] = 0;
         }
         dv = xbox_det_qpc();
         g_eax = (uint32_t)(dv & 0xFFFFFFFFu);
@@ -857,9 +852,8 @@ static void bridge_NtCreateEvent(void)
 /* ── KeSynchronizeExecution (ordinal 153) ─────────────────
  * BOOLEAN KeSynchronizeExecution(PKINTERRUPT, PKSYNCHRONIZE_ROUTINE, PVOID ctx):
  * runs the routine with the interrupt masked and returns its result. The
- * interrupt service routine here only ever runs from the game thread
- * (doa3_apu_deliver_irq), so nothing can preempt the routine and a plain guest
- * call is the whole job. DirectSound's completion DPC (0x1C8D05) uses this to
+ * guest code here only ever runs on the game thread, so nothing can preempt
+ * the routine and a plain guest call is the whole job. DirectSound's completion DPC (0x1C8D05) uses this to
  * collect the ISR's status bits (0x1C8478); with no bridge it got 0 and never
  * drained a finished buffer, so every one-shot sound effect kept its slot. */
 static void bridge_KeSynchronizeExecution(void)
@@ -939,9 +933,16 @@ static void bridge_KeWaitForSingleObject(void)
          * Sofdec aborted the movie with SFD ERROR(FF000C09) (thirtieth run). */
         if (!g_xbox_det_active && !xbox_fiber_is_primary() && !xbox_fiber_is_coroutine())
             xbox_fiber_vblank_wait();
+        /* doa3.1-rollback.8: under the controlled clock the same workers
+         * take one vblank per xbox_det_frame, like the USA build's vsync
+         * server. A plain yield here ran them on every idle lap and the
+         * music stopped on ADX's stall check. */
+        else if (g_xbox_det_active && !xbox_fiber_is_primary() && !xbox_fiber_is_coroutine())
+            xbox_fiber_block(XBOX_DET_VBLANK_KEY);
         else
 #endif
-        if (g_xbox_det_active && (xbox_fiber_is_primary() || xbox_fiber_is_coroutine())) xbox_fiber_run_workers_idle(1024);
+        if (g_xbox_det_active && (xbox_fiber_is_primary() || xbox_fiber_is_coroutine()))
+            xbox_fiber_run_workers_idle(1024);
         else xbox_fiber_yield();
         BRIDGE_MEM32(obj + 4) = 0;
         /* Run the CRI server pump on each vblank wait: on hardware the ADXM
@@ -1151,9 +1152,16 @@ static void bridge_NtResumeThread(void)
          *    (other fibers re-entered CRI code mid-pump) — do not widen.
          *  - CRI worker fibers: no scheduling point — a yield here deadlocks
          *    the boot-time master<->worker handshake (bisected). */
-        if (xbox_fiber_is_coroutine())
-            xbox_fiber_yield();
-        else if (xbox_fiber_is_primary())
+        /* rollback.56: not from a converted task's step (first 64 calls of
+         * the step): CRI's ADXM lock resumes its server thread on every
+         * sound a task starts or stops, and that handoff from inside the
+         * step kept F5/F9 refused through GET READY. The server runs at the
+         * task's next yield instead; a real resume-poll loop still yields
+         * once past the budget. */
+        extern int xbox_fiber_task_step_lookup(void);
+        if (xbox_fiber_is_coroutine()) {
+            if (!xbox_fiber_task_step_lookup()) xbox_fiber_yield();
+        } else if (xbox_fiber_is_primary())
             xbox_fiber_run_thread(handle);
     }
     g_eax = 0;
@@ -1358,6 +1366,24 @@ static HANDLE s_fh[XFH_MAX];
 static WCHAR  s_fh_path[XFH_MAX][MAX_PATH];
 static unsigned char s_fh_write[XFH_MAX];   /* opened with write access */
 static unsigned s_fh_next;
+static unsigned char s_fh_mutable[XFH_MAX];
+static uint64_t s_fh_epoch;
+static int s_fh_untracked;
+static uint32_t s_fh_first_untracked;
+static const char *s_fh_untracked_reason;
+static XboxStreamFiles *s_stream_files;
+static uint32_t s_stream_clock_epoch;
+static void stream_directory_handle_closed(HANDLE handle);
+static void stream_directory_guard_end(void);
+
+static void stream_files_changed(void)
+{
+    ++s_fh_epoch;
+    stream_directory_guard_end();
+    /* Drop pins before the normal operation, so an experimental checkpoint
+     * never makes a legitimate open/write fail because of its sharing lease. */
+    xbox_stream_files_end(s_stream_files);
+}
 
 /* Is any live guest handle writing this host path? (the wxCi cache
  * installer holds its z:\ target open for write while it copies) */
@@ -1372,7 +1398,13 @@ static int xbox_fh_has_writer(const WCHAR *win_path)
 
 static uint32_t xbox_fh_publish(HANDLE h, const WCHAR *win_path)
 {
+    stream_files_changed();
     if (s_fh_next >= XFH_MAX) {
+        if (!s_fh_untracked) {
+            s_fh_first_untracked=(uint32_t)(uintptr_t)h;
+            s_fh_untracked_reason="table-capacity";
+        }
+        s_fh_untracked=1;
         static int told = 0;
         if (!told) { told = 1;
              }
@@ -1400,6 +1432,7 @@ static HANDLE xbox_fh_resolve(uint32_t gh)
          * bytes instead. Re-open the file this id actually named, so the
          * read gets the right data and boot proceeds. */
         if (i < XFH_MAX && s_fh_path[i][0]) {
+            stream_files_changed();
             HANDLE r = CreateFileW(s_fh_path[i], GENERIC_READ,
                                    FILE_SHARE_READ | FILE_SHARE_WRITE,
                                    NULL, OPEN_EXISTING,
@@ -1414,6 +1447,12 @@ static HANDLE xbox_fh_resolve(uint32_t gh)
         }
         return INVALID_HANDLE_VALUE;
     }
+    if (!s_fh_untracked) {
+        s_fh_first_untracked=gh;
+        s_fh_untracked_reason="raw-handle-resolve";
+    }
+    s_fh_untracked=1;
+    stream_files_changed();
     return (HANDLE)(uintptr_t)gh;               /* not ours: unchanged */
 }
 
@@ -1431,9 +1470,11 @@ static int xbox_fh_release(uint32_t gh)
     if ((gh & 0xFF000000u) == XFH_TAG) {
         unsigned i = (gh & 0x00FFFFFFu) / 4u;
         if (i < XFH_MAX && s_fh[i]) {
+            stream_files_changed();
             { static int nrel = 0;
               if (nrel < 64) { nrel++;
                    } }
+            stream_directory_handle_closed(s_fh[i]);
             CloseHandle(s_fh[i]);
             s_fh[i] = NULL;   /* id never reissued; path kept for reopen */
         }
@@ -1453,6 +1494,136 @@ static void bridge_write_handle(uint32_t handle_va, HANDLE h)
 static HANDLE bridge_read_handle(uint32_t va)
 {
     return (HANDLE)(uintptr_t)BRIDGE_MEM32(va);
+}
+
+/* 1.0.4: memory-backed read-only files (kernel.h, xbox_vfile_provider).
+ * Their guest handles carry their own tag, so none of the host-handle code
+ * (resolve, stream pins, reopen of retired ids) ever sees them. Ids are never
+ * reissued, as for host files. */
+#define XVF_TAG 0x67000000u
+#define XVF_MAX 1024
+static xbox_vfile_provider s_vf_provider[4];   /* rollback.474: DOA2U's and DOA3++'s */
+static struct { const unsigned char *data; uint32_t size, pos; unsigned char live; } s_vf[XVF_MAX];
+static unsigned s_vf_next;
+static void bridge_apc_queue(uint32_t ctx, uint32_t iosb, uint32_t bytes);
+
+void xbox_vfile_set_provider(xbox_vfile_provider fn)
+{
+    int i;
+    for (i = 0; i < 4; i++) if (s_vf_provider[i] == fn) return;
+    for (i = 0; i < 4; i++) if (!s_vf_provider[i]) { s_vf_provider[i] = fn; return; }
+}
+/* Whether an open memory file still reads from these bytes (the provider
+ * frees an old buffer only when none does). */
+int xbox_vfile_in_use(const unsigned char *data)
+{
+    unsigned i;
+    if (!data) return 0;
+    for (i = 0; i < XVF_MAX; i++) if (s_vf[i].live && s_vf[i].data == data) return 1;
+    return 0;
+}
+/* The provider's bytes for an Xbox path whose last part starts with '@'. */
+static const unsigned char *xvf_lookup(const char *xbox_path, uint32_t *size)
+{
+    const char *base, *p;
+    int i;
+    if (!xbox_path) return NULL;
+    base = xbox_path;
+    for (p = xbox_path; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') base = p + 1;
+    if (*base != '@') return NULL;
+    for (i = 0; i < 4 && s_vf_provider[i]; i++) {   /* rollback.474: each provider answers its own names */
+        const unsigned char *d = s_vf_provider[i](xbox_path, size);
+        if (d) return d;
+    }
+    return NULL;
+}
+static int xvf_index(uint32_t gh)
+{
+    unsigned i;
+    if ((gh & 0xFF000000u) != XVF_TAG) return -1;
+    i = (gh & 0x00FFFFFFu) / 4u;
+    return (i < XVF_MAX && s_vf[i].live) ? (int)i : -2;   /* -2: ours, closed */
+}
+static int xvf_close(uint32_t gh)
+{
+    int vi = xvf_index(gh);
+    if (vi == -1) return 0;
+    if (vi >= 0) s_vf[vi].live = 0;
+    return 1;
+}
+static uint32_t xvf_open(const unsigned char *data, uint32_t size)
+{
+    unsigned i = s_vf_next;
+    if (i >= XVF_MAX) {   /* ids are never reused: wrap only over closed ones */
+        for (i = 0; i < XVF_MAX && s_vf[i].live; i++) {}
+        if (i >= XVF_MAX) return 0;
+    } else s_vf_next++;
+    s_vf[i].data = data; s_vf[i].size = size; s_vf[i].pos = 0; s_vf[i].live = 1;
+    return XVF_TAG | (uint32_t)(i * 4u);
+}
+static void xvf_read(int i)
+{
+    uint32_t apc_va = STACK_ARG(2), apc_ctx = STACK_ARG(3), iostatus = STACK_ARG(4);
+    uint32_t buffer_va = STACK_ARG(5), length = STACK_ARG(6), offset_va = STACK_ARG(7);
+    uint32_t pos = s_vf[i].pos, n;
+    if (!iostatus || !buffer_va) { g_eax = 0xC000000Du; return; }
+    if (offset_va && (int32_t)BRIDGE_MEM32(offset_va + 4) >= 0) {
+        if (BRIDGE_MEM32(offset_va + 4)) pos = 0xFFFFFFFFu;
+        else pos = BRIDGE_MEM32(offset_va);
+    }
+    n = pos < s_vf[i].size ? s_vf[i].size - pos : 0;
+    if (n > length) n = length;
+    xbox_ram_delta_prepare_write(buffer_va, length);
+    xbox_ram_delta_prepare_write(iostatus, 8);
+    if (n) memcpy(XBOX_TO_NATIVE(buffer_va), s_vf[i].data + pos, n);
+    s_vf[i].pos = pos + n;
+    if (n == 0 && length > 0) {
+        bridge_write_iostatus(iostatus, 0xC0000011u, 0);   /* STATUS_END_OF_FILE */
+        g_eax = 0xC0000011u;
+        return;
+    }
+    bridge_write_iostatus(iostatus, STATUS_SUCCESS, n);
+    if (apc_va && apc_ctx) {
+        bridge_apc_queue(apc_ctx, iostatus, n);
+        g_eax = 0x00000103u;   /* STATUS_PENDING, as the host-file read */
+        return;
+    }
+    g_eax = STATUS_SUCCESS;
+}
+/* NtQueryInformationFile / NtQueryFullAttributesFile records for a
+ * memory file: fixed times, read-only + normal attributes. */
+#define XVF_TIME_LO 0x00000000u
+#define XVF_TIME_HI 0x01C00000u
+#define XVF_ATTRS   0x00000081u   /* FILE_ATTRIBUTE_READONLY | NORMAL */
+static void xvf_times(uint32_t va, int n)
+{
+    int k;
+    for (k = 0; k < n; k++) { BRIDGE_MEM32(va + k * 8) = XVF_TIME_LO; BRIDGE_MEM32(va + k * 8 + 4) = XVF_TIME_HI; }
+}
+static void xvf_query(int i)
+{
+    uint32_t ios_va = STACK_ARG(1), info_va = STACK_ARG(2), infoclass = STACK_ARG(4);
+    uint32_t size = s_vf[i].size, alloc = (size + 4095u) & ~4095u;
+    if (!ios_va || !info_va) { g_eax = 0xC000000Du; return; }
+    switch (infoclass) {
+    case 4:  xvf_times(info_va, 4); BRIDGE_MEM32(info_va + 32) = XVF_ATTRS;
+             bridge_write_iostatus(ios_va, STATUS_SUCCESS, 36); break;
+    case 5:  BRIDGE_MEM32(info_va + 0) = alloc; BRIDGE_MEM32(info_va + 4) = 0;
+             BRIDGE_MEM32(info_va + 8) = size;  BRIDGE_MEM32(info_va + 12) = 0;
+             BRIDGE_MEM32(info_va + 16) = 1;    BRIDGE_MEM32(info_va + 20) = 0;
+             bridge_write_iostatus(ios_va, STATUS_SUCCESS, 24); break;
+    case 6:  BRIDGE_MEM32(info_va + 0) = 0x7F000000u + (uint32_t)i; BRIDGE_MEM32(info_va + 4) = 0;
+             bridge_write_iostatus(ios_va, STATUS_SUCCESS, 8); break;
+    case 14: BRIDGE_MEM32(info_va + 0) = s_vf[i].pos; BRIDGE_MEM32(info_va + 4) = 0;
+             bridge_write_iostatus(ios_va, STATUS_SUCCESS, 8); break;
+    case 34: xvf_times(info_va, 4);
+             BRIDGE_MEM32(info_va + 32) = alloc; BRIDGE_MEM32(info_va + 36) = 0;
+             BRIDGE_MEM32(info_va + 40) = size;  BRIDGE_MEM32(info_va + 44) = 0;
+             BRIDGE_MEM32(info_va + 48) = XVF_ATTRS;
+             bridge_write_iostatus(ios_va, STATUS_SUCCESS, 56); break;
+    default: g_eax = 0xC00000BBu; return;
+    }
+    g_eax = STATUS_SUCCESS;
 }
 
 /* Translate Xbox path and open file via Win32 CreateFileW */
@@ -1511,6 +1682,7 @@ static NTSTATUS bridge_create_file_impl(
     uint32_t iostatus_va, ULONG file_attrs, ULONG share,
     ULONG disposition, ULONG options)
 {
+    stream_files_changed();
     WCHAR win_path[MAX_PATH];
     HANDLE h;
     DWORD win_access = 0, win_share = 0, win_disp, flags_and_attrs = FILE_ATTRIBUTE_NORMAL;
@@ -1521,6 +1693,32 @@ static NTSTATUS bridge_create_file_impl(
     if (!xbox_path) {
         bridge_write_iostatus(iostatus_va, STATUS_OBJECT_PATH_NOT_FOUND, 0);
         return STATUS_OBJECT_PATH_NOT_FOUND;
+    }
+    {   /* 1.0.4: a memory file (read opens only; it is read-only) */
+        uint32_t vsize = 0;
+        const unsigned char *vdata = xvf_lookup(xbox_path, &vsize);
+        if (vdata) {
+            uint32_t gh;
+            if ((access & (0x40000000u | 0x10000000u | 0x00000002u | 0x00000004u)) ||
+                disposition != 1 || (options & 0x00000001u)) {
+                bridge_write_iostatus(iostatus_va, 0xC0000022u, 0);
+                return 0xC0000022u;   /* STATUS_ACCESS_DENIED */
+            }
+            gh = xvf_open(vdata, vsize);
+            if (!gh) {
+                bridge_write_iostatus(iostatus_va, 0xC000009Au, 0);
+                return 0xC000009Au;   /* STATUS_INSUFFICIENT_RESOURCES */
+            }
+            if (handle_va) BRIDGE_MEM32(handle_va) = gh;
+            {   static int s_vopens;
+                if (s_vopens++ < 64) {
+                    fprintf(stderr, "[OPEN] %08X = %s (in memory, %u bytes)\n", gh, xbox_path, vsize);
+                    fflush(stderr);
+                }
+            }
+            bridge_write_iostatus(iostatus_va, STATUS_SUCCESS, 1 /* FILE_OPENED */);
+            return STATUS_SUCCESS;
+        }
     }
 
     if (!xbox_translate_path(xbox_path, win_path, MAX_PATH)) {
@@ -1537,6 +1735,12 @@ static NTSTATUS bridge_create_file_impl(
         if (sep) *sep = L'\0';
         options |= 0x00000001;  /* FILE_DIRECTORY_FILE */
         disposition = 1;        /* FILE_OPEN */
+    }
+    else if (xbox_path_netplay_disc_open_hidden(win_path)) {
+        /* rollback.97: a file in HDD\D that is not on the disc does not exist
+         * for the game in netplay (the other player may not have it). */
+        bridge_write_iostatus(iostatus_va, STATUS_OBJECT_NAME_NOT_FOUND, 0);
+        return STATUS_OBJECT_NAME_NOT_FOUND;
     }
 
     /* Access mask translation. NT generic rights match Win32 bit-for-bit:
@@ -1634,6 +1838,9 @@ static NTSTATUS bridge_create_file_impl(
 
     {
         uint32_t gh = xbox_fh_publish(h, win_path);
+        if ((gh & 0xFF000000u)==XFH_TAG)
+            s_fh_mutable[(gh & 0x00FFFFFFu)/4u]=(win_access &
+                (GENERIC_WRITE|GENERIC_ALL|FILE_WRITE_DATA|FILE_APPEND_DATA|FILE_WRITE_ATTRIBUTES|DELETE))!=0;
         if ((gh & 0xFF000000u) == XFH_TAG &&
             (win_access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)))
             s_fh_write[(gh & 0x00FFFFFFu) / 4u] = 1;
@@ -1690,17 +1897,213 @@ static void bridge_NtOpenFile(void)
 /* ── Pending user-APC queue (I/O completions from ReadFileEx/WriteFileEx).
  * Real NT delivers these during an alertable wait; the CRI's completion
  * handshake depends on that ordering. Delivered by KeDelayExecutionThread. */
-#define APC_QUEUE_MAX 16
-static struct { uint32_t ctx, iosb, bytes; } s_apc_queue[APC_QUEUE_MAX];
-static int s_apc_count = 0;
+static XboxApcQueue s_apc_queue;
+static int stream_directory_guard_prepare(void);
+static void stream_directory_guard_begin(void);
+static int stream_directory_guard_valid(void);
+int xbox_stream_file_checkpoint_begin(void)
+{
+    if (!g_xbox_det_active || !xbox_fiber_is_primary() || s_fh_untracked ||
+        s_apc_queue.delivering || s_apc_queue.tainted) {
+        fprintf(stderr,"[ROLLBACK-FILES] refused: clock=%d primary=%d untracked=%d first_untracked=%08X source=%s apc_delivering=%u apc_tainted=%u\n",
+            g_xbox_det_active,xbox_fiber_is_primary(),s_fh_untracked,s_fh_first_untracked,
+            s_fh_untracked_reason ? s_fh_untracked_reason:"none",
+            (unsigned)s_apc_queue.delivering,(unsigned)s_apc_queue.tainted);
+        return 0;
+    }
+    int enumerations=stream_directory_guard_prepare();
+    if (enumerations<0) {
+        fprintf(stderr,"[ROLLBACK-FILES] refused: untracked-directory-enumeration\n");
+        return 0;
+    }
+    if (!s_stream_files) s_stream_files=xbox_stream_files_create();
+    if (!s_stream_files) {
+        fprintf(stderr,"[ROLLBACK-FILES] refused: session-allocation\n"); return 0;
+    }
+    XboxStreamFileBinding *bindings=calloc(XFH_MAX,sizeof(*bindings));
+    if (!bindings) {
+        fprintf(stderr,"[ROLLBACK-FILES] refused: bindings-allocation\n"); return 0;
+    }
+    unsigned count=0;
+    for (unsigned i=0;i<s_fh_next;++i) if (s_fh[i]) {
+        bindings[count].guest=XFH_TAG|(i*4u);
+        bindings[count].file=s_fh[i]; bindings[count].path=s_fh_path[i];
+        bindings[count].directory_guarded=1;
+        bindings[count++].writable=s_fh_mutable[i];
+    }
+    XboxStreamFileFailure failure;
+    int ok=xbox_stream_files_begin_diagnostic(s_stream_files,bindings,count,s_fh_epoch,&failure);
+    if (!ok) fprintf(stderr,"[ROLLBACK-FILES] refused: reason=%s index=%u guest=%08X win32=%lu live=%u epoch=%llu path=%ls\n",
+        failure.reason ? failure.reason:"unknown",failure.index,failure.guest,
+        failure.win32_error,count,(unsigned long long)s_fh_epoch,
+        failure.guest && failure.index<count ? bindings[failure.index].path:L"(none)");
+    else fprintf(stderr,"[ROLLBACK-FILES] pinned: live=%u epoch=%llu bytes=%zu retained_enumerations=%d\n",
+        count,(unsigned long long)s_fh_epoch,xbox_stream_files_size(s_stream_files),enumerations);
+    free(bindings);
+    if (ok) {
+        s_stream_clock_epoch=xbox_det_epoch();
+        stream_directory_guard_begin();
+    }
+    return ok;
+}
+void xbox_stream_file_checkpoint_end(void)
+{
+    stream_directory_guard_end();
+    xbox_stream_files_end(s_stream_files);
+}
+size_t xbox_stream_file_checkpoint_size(void) { return xbox_stream_files_size(s_stream_files); }
+static int stream_file_checkpoint_ready(void)
+{
+    return g_xbox_det_active && xbox_fiber_is_primary() && !s_fh_untracked &&
+        !s_apc_queue.delivering && !s_apc_queue.tainted && stream_directory_guard_valid() &&
+        s_stream_clock_epoch==xbox_det_epoch();
+}
+int xbox_stream_file_checkpoint_capture(void *out,size_t bytes)
+{
+    return stream_file_checkpoint_ready() &&
+        xbox_stream_files_capture(s_stream_files,s_fh_epoch,out,bytes);
+}
+int xbox_stream_file_checkpoint_restore(const void *saved,size_t bytes)
+{
+    if (!stream_file_checkpoint_ready()) return 0;
+    return xbox_stream_files_restore(s_stream_files,s_fh_epoch,saved,bytes);
+}
+int xbox_stream_file_checkpoint_validate(const void *saved,size_t bytes)
+{
+    return stream_file_checkpoint_ready() &&
+        xbox_stream_files_validate(s_stream_files,s_fh_epoch,saved,bytes);
+}
+/* ---- rollback.39: full file snapshot (save states / the netplay state) ----
+ * The pinned checkpoint above restores read positions of the SAME open files
+ * and refuses once any file was opened or closed (s_fh_epoch): a movie opens
+ * its .sfd, so no save taken before a movie loaded after it. A full snapshot
+ * records every guest file id the game has been given (ids are never
+ * reissued): path, open or closed, access, and the read position of each
+ * open one. Loading closes what the save did not have open, reopens by path
+ * what it had, and puts every position back. Directory search state is not
+ * kept (the game enumerates its folders at boot only). */
+#define FULL_FILES_MAX 512u
+typedef struct {
+    uint8_t live, write, mutable_, directory;
+    uint32_t reserved;
+    int64_t position;
+    WCHAR path[MAX_PATH];
+} FullFileEntry;
+typedef struct {
+    uint32_t version, next;
+    FullFileEntry e[FULL_FILES_MAX];
+} FullFileSnapshot;
+size_t xbox_stream_file_full_size(void) { return sizeof(FullFileSnapshot); }
+static int full_file_position(HANDLE h, int *directory, int64_t *pos)
+{
+    BY_HANDLE_FILE_INFORMATION info; LARGE_INTEGER zero, at; zero.QuadPart = 0;
+    if (!GetFileInformationByHandle(h, &info)) return 0;
+    *directory = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (*directory) { *pos = 0; return 1; }
+    if (!SetFilePointerEx(h, zero, &at, FILE_CURRENT) || at.QuadPart < 0) return 0;
+    *pos = at.QuadPart; return 1;
+}
+int xbox_stream_file_full_capture(void *out, size_t bytes)
+{
+    FullFileSnapshot *s = (FullFileSnapshot *)out;
+    static unsigned s_told;
+    if (!out || bytes != sizeof(*s) || !g_xbox_det_active || !xbox_fiber_is_primary() ||
+        s_apc_queue.delivering || s_apc_queue.tainted) return 0;
+    if (s_fh_untracked || s_fh_next > FULL_FILES_MAX) {
+        if (s_told++ < 4) fprintf(stderr, "[STATE] files: cannot save (%s, %u ids)\n",
+            s_fh_untracked ? (s_fh_untracked_reason ? s_fh_untracked_reason : "untracked handle") : "too many ids", s_fh_next);
+        return 0;
+    }
+    memset(s, 0, sizeof(*s));
+    s->version = 1; s->next = s_fh_next;
+    for (unsigned i = 0; i < s_fh_next; ++i) {
+        FullFileEntry *e = &s->e[i];
+        wcsncpy_s(e->path, MAX_PATH, s_fh_path[i], MAX_PATH - 1);
+        if (!s_fh[i]) continue;
+        int dir = 0;
+        if (!full_file_position(s_fh[i], &dir, &e->position)) return 0;
+        e->live = 1; e->directory = (uint8_t)dir;
+        e->write = s_fh_write[i]; e->mutable_ = s_fh_mutable[i];
+    }
+    return 1;
+}
+int xbox_stream_file_full_validate(const void *saved, size_t bytes)
+{
+    const FullFileSnapshot *s = (const FullFileSnapshot *)saved;
+    if (!saved || bytes != sizeof(*s) || s->version != 1 || s->next > FULL_FILES_MAX ||
+        !g_xbox_det_active || !xbox_fiber_is_primary() || s_apc_queue.delivering) return 0;
+    for (unsigned i = 0; i < s->next; ++i)
+        if (s->e[i].live && (!s->e[i].path[0] || s->e[i].position < 0)) return 0;
+    return 1;
+}
+int xbox_stream_file_full_restore(const void *saved, size_t bytes)
+{
+    const FullFileSnapshot *s = (const FullFileSnapshot *)saved;
+    unsigned n, reopened = 0, closed = 0;
+    if (!xbox_stream_file_full_validate(saved, bytes)) return 0;
+    stream_files_changed();                      /* drops any pinned session and search state */
+    n = s_fh_next > s->next ? s_fh_next : s->next;
+    if (n > XFH_MAX) n = XFH_MAX;
+    for (unsigned i = 0; i < n; ++i) {
+        const FullFileEntry *e = i < s->next ? &s->e[i] : NULL;
+        if (e && e->live) {
+            if (!s_fh[i] || _wcsicmp(s_fh_path[i], e->path) != 0) {
+                if (s_fh[i]) { stream_directory_handle_closed(s_fh[i]); CloseHandle(s_fh[i]); s_fh[i] = NULL; }
+                HANDLE h = CreateFileW(e->path, GENERIC_READ | (e->write ? GENERIC_WRITE : 0),
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                                       e->directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL, NULL);
+                if (h == INVALID_HANDLE_VALUE) {
+                    fprintf(stderr, "[STATE] files: could not reopen %ls (error %lu)\n", e->path, GetLastError());
+                    return 0;
+                }
+                s_fh[i] = h; ++reopened;
+            }
+            wcsncpy_s(s_fh_path[i], MAX_PATH, e->path, MAX_PATH - 1);
+            s_fh_write[i] = e->write; s_fh_mutable[i] = e->mutable_;
+            if (!e->directory) {
+                LARGE_INTEGER at; at.QuadPart = e->position;
+                if (!SetFilePointerEx(s_fh[i], at, NULL, FILE_BEGIN)) return 0;
+            }
+        } else {
+            if (s_fh[i]) { stream_directory_handle_closed(s_fh[i]); CloseHandle(s_fh[i]); s_fh[i] = NULL; ++closed; }
+            if (e) wcsncpy_s(s_fh_path[i], MAX_PATH, e->path, MAX_PATH - 1);
+            else s_fh_path[i][0] = 0;
+            s_fh_write[i] = s_fh_mutable[i] = 0;
+        }
+    }
+    s_fh_next = s->next;
+    if (reopened || closed)
+        fprintf(stderr, "[STATE] files: %u reopened by path, %u closed\n", reopened, closed);
+    return 1;
+}
 
+/* Diagnostic counters, not part of restored state. */
+unsigned g_rollback_apc_queued, g_rollback_apc_delivered;
+
+size_t xbox_stream_completion_snapshot_size(void) { return sizeof(XboxApcSnapshot); }
+int xbox_stream_completion_capture(void *out,size_t bytes)
+{
+    return g_xbox_det_active && xbox_fiber_is_primary() &&
+        xbox_apc_capture(&s_apc_queue,out,bytes);
+}
+int xbox_stream_completion_restore(const void *saved,size_t bytes)
+{
+    return g_xbox_det_active && xbox_fiber_is_primary() &&
+        xbox_apc_restore(&s_apc_queue,saved,bytes);
+}
+
+int xbox_stream_completion_validate(const void *saved,size_t bytes)
+{
+    return g_xbox_det_active && xbox_fiber_is_primary() &&
+        xbox_apc_validate(&s_apc_queue,saved,bytes);
+}
 static void bridge_apc_queue(uint32_t ctx, uint32_t iosb, uint32_t bytes)
 {
-    if (s_apc_count < APC_QUEUE_MAX) {
-        s_apc_queue[s_apc_count].ctx = ctx;
-        s_apc_queue[s_apc_count].iosb = iosb;
-        s_apc_queue[s_apc_count].bytes = bytes;
-        s_apc_count++;
+    XboxApcEntry entry={ctx,iosb,bytes};
+    if (xbox_apc_push(&s_apc_queue,entry)) ++g_rollback_apc_queued;
+    else {
+        static int warned;
+        if (!warned++) fprintf(stderr,"[APC] completion queue overflow/invalid entry; streaming checkpoints disabled\n");
     }
 }
 
@@ -1708,23 +2111,25 @@ static void bridge_apc_queue(uint32_t ctx, uint32_t iosb, uint32_t bytes)
  * Returns nonzero if any were delivered. */
 static int bridge_apc_deliver(void)
 {
-    int n = s_apc_count, i;
+    XboxApcEntry batch[XBOX_APC_CAPACITY];
+    unsigned n=xbox_apc_begin(&s_apc_queue,batch), i;
     if (!n) return 0;
-    s_apc_count = 0;
     for (i = 0; i < n; i++) {
-        recomp_func_t fn = recomp_lookup_manual(s_apc_queue[i].ctx);
-        if (!fn) fn = recomp_lookup(s_apc_queue[i].ctx);
+        recomp_func_t fn = recomp_lookup_manual(batch[i].ctx);
+        if (!fn) fn = recomp_lookup(batch[i].ctx);
         if (fn) {
             uint32_t saved_esp = g_esp;
-            g_esp -= 4; BRIDGE_MEM32(g_esp) = s_apc_queue[i].iosb;  /* lpOverlapped */
-            g_esp -= 4; BRIDGE_MEM32(g_esp) = s_apc_queue[i].bytes; /* dwBytesTransferred */
+            g_esp -= 4; BRIDGE_MEM32(g_esp) = batch[i].iosb;  /* lpOverlapped */
+            g_esp -= 4; BRIDGE_MEM32(g_esp) = batch[i].bytes; /* dwBytesTransferred */
             g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;                    /* dwErrorCode */
             g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;                    /* dummy return address */
             fn();
             g_esp = saved_esp;  /* stdcall callee-clean; force-restore */
+            ++g_rollback_apc_delivered;
         } else {
         }
     }
+    xbox_apc_end(&s_apc_queue);
     return n;
 }
 
@@ -1747,9 +2152,17 @@ static void bridge_KeDelayExecutionThread(void)
 
 int g_kernel_trace_reads = 0;
 extern void (*g_kernel_ptinfo_hook)(const char *where);
+/* rollback.475: called after each successful host-file read with the
+ * file offset it started at (doa3pp_costumes.c: the 3++ Tina textures over
+ * the 3.1 loadfile.afs). NULL when nothing overlays reads. */
+void (*g_xbox_read_overlay)(void *handle, unsigned long long off, void *buf, unsigned long n);
 static void bridge_NtReadFile(void)
 {
     xbox_det_note_io();   /* netplay barrier: waits for file activity to stop */
+    {   int vi = xvf_index(STACK_ARG(0));   /* 1.0.4: a memory file */
+        if (vi >= 0) { xvf_read(vi); return; }
+        if (vi == -2) { bridge_write_iostatus(STACK_ARG(4), 0xC0000008u, 0); g_eax = 0xC0000008u; return; }
+    }
     HANDLE   handle     = xbox_fh_resolve(STACK_ARG(0)); /* opaque guest handle */
     /* arg1: Event handle - ignored for sync I/O */
     uint32_t apc_va     = STACK_ARG(2);  /* ApcRoutine (kernel NtUserIoApcDispatcher thunk) */
@@ -1767,6 +2180,10 @@ static void bridge_NtReadFile(void)
         g_eax = 0xC000000Du; /* STATUS_INVALID_PARAMETER */
         return;
     }
+    /* rollback.17: ReadFile writes the buffer from kernel mode, which fails
+     * the call on a read-only page instead of faulting. */
+    xbox_ram_delta_prepare_write(buffer_va, length);
+    xbox_ram_delta_prepare_write(iostatus, 8);
 
     if (offset_va) {
         uint32_t lo = BRIDGE_MEM32(offset_va);
@@ -1811,6 +2228,17 @@ static void bridge_NtReadFile(void)
         }
     }
 
+    if (result && bytes_read && g_xbox_read_overlay) {   /* rollback.475 */
+        unsigned long long at;
+        if (offset_va && (int32_t)BRIDGE_MEM32(offset_va + 4) >= 0)
+            at = (unsigned long long)BRIDGE_MEM32(offset_va) | (unsigned long long)BRIDGE_MEM32(offset_va + 4) << 32;
+        else {
+            LARGE_INTEGER z, cur;
+            z.QuadPart = 0;
+            at = SetFilePointerEx(handle, z, &cur, FILE_CURRENT) ? (unsigned long long)cur.QuadPart - bytes_read : ~0ull;
+        }
+        if (at != ~0ull) g_xbox_read_overlay(handle, at, buffer, bytes_read);
+    }
     if (result || GetLastError() == ERROR_HANDLE_EOF) {
         bridge_write_iostatus(iostatus, STATUS_SUCCESS, bytes_read);
         if (bytes_read == 0 && length > 0) {
@@ -1860,6 +2288,7 @@ static void bridge_NtReadFile(void)
 /* ── NtWriteFile (ordinal 236, 8 args = 32 bytes) ─────── */
 static void bridge_NtWriteFile(void)
 {
+    stream_files_changed();
     HANDLE   handle     = xbox_fh_resolve(STACK_ARG(0)); /* opaque guest handle */
     uint32_t iostatus   = STACK_ARG(4);
     uint32_t buffer_va  = STACK_ARG(5);
@@ -1899,6 +2328,22 @@ static void bridge_NtWriteFile(void)
     }
 }
 
+/* rollback.72: on the controlled clock every file time the guest sees is
+ * one fixed date (the session clock's base, 2001-11-15): the host's
+ * LastWriteTime depends on when each PC copied its files, and the game left
+ * one on its main stack (0xCFF808..), the last difference between two PCs'
+ * runs. The CRI cache check compares d: against z:, which this build never
+ * makes, so equal times change nothing there. */
+static FILETIME guest_file_time(FILETIME ft)
+{
+    if (g_xbox_det_active) {
+        const uint64_t fixed = 126502272000000000ull;
+        ft.dwLowDateTime = (DWORD)fixed;
+        ft.dwHighDateTime = (DWORD)(fixed >> 32);
+    }
+    return ft;
+}
+
 /* ── NtQueryInformationFile (ordinal 211, 5 args = 20 bytes) */
 /* File times handed to the guest are ALL the host LastWriteTime.
  *
@@ -1913,6 +2358,10 @@ static void bridge_NtWriteFile(void)
  * every time field. */
 static void bridge_NtQueryInformationFile(void)
 {
+    {   int vi = xvf_index(STACK_ARG(0));   /* 1.0.4: a memory file */
+        if (vi >= 0) { xvf_query(vi); return; }
+        if (vi == -2) { g_eax = 0xC0000008u; return; }   /* STATUS_INVALID_HANDLE */
+    }
     HANDLE   handle  = xbox_fh_resolve(STACK_ARG(0)); /* opaque guest handle */
     uint32_t ios_va  = STACK_ARG(1);
     uint32_t info_va = STACK_ARG(2);
@@ -1926,14 +2375,14 @@ static void bridge_NtQueryInformationFile(void)
     switch (infoclass) {
     case 4: { /* FileBasicInformation (36 bytes) */
         if (!GetFileInformationByHandle(handle, &fi)) { g_eax = 0xC0000001u; return; }
-        BRIDGE_MEM32(info_va +  0) = fi.ftLastWriteTime.dwLowDateTime;
-        BRIDGE_MEM32(info_va +  4) = fi.ftLastWriteTime.dwHighDateTime;
-        BRIDGE_MEM32(info_va +  8) = fi.ftLastWriteTime.dwLowDateTime;
-        BRIDGE_MEM32(info_va + 12) = fi.ftLastWriteTime.dwHighDateTime;
-        BRIDGE_MEM32(info_va + 16) = fi.ftLastWriteTime.dwLowDateTime;
-        BRIDGE_MEM32(info_va + 20) = fi.ftLastWriteTime.dwHighDateTime;
-        BRIDGE_MEM32(info_va + 24) = fi.ftLastWriteTime.dwLowDateTime; /* ChangeTime */
-        BRIDGE_MEM32(info_va + 28) = fi.ftLastWriteTime.dwHighDateTime;
+        BRIDGE_MEM32(info_va +  0) = guest_file_time(fi.ftLastWriteTime).dwLowDateTime;
+        BRIDGE_MEM32(info_va +  4) = guest_file_time(fi.ftLastWriteTime).dwHighDateTime;
+        BRIDGE_MEM32(info_va +  8) = guest_file_time(fi.ftLastWriteTime).dwLowDateTime;
+        BRIDGE_MEM32(info_va + 12) = guest_file_time(fi.ftLastWriteTime).dwHighDateTime;
+        BRIDGE_MEM32(info_va + 16) = guest_file_time(fi.ftLastWriteTime).dwLowDateTime;
+        BRIDGE_MEM32(info_va + 20) = guest_file_time(fi.ftLastWriteTime).dwHighDateTime;
+        BRIDGE_MEM32(info_va + 24) = guest_file_time(fi.ftLastWriteTime).dwLowDateTime; /* ChangeTime */
+        BRIDGE_MEM32(info_va + 28) = guest_file_time(fi.ftLastWriteTime).dwHighDateTime;
         BRIDGE_MEM32(info_va + 32) = fi.dwFileAttributes;
         bridge_write_iostatus(ios_va, STATUS_SUCCESS, 36);
         g_eax = STATUS_SUCCESS;
@@ -1977,14 +2426,14 @@ static void bridge_NtQueryInformationFile(void)
         LONGLONG size;
         if (!GetFileInformationByHandle(handle, &fi)) { g_eax = 0xC0000001u; return; }
         size = ((LONGLONG)fi.nFileSizeHigh << 32) | fi.nFileSizeLow;
-        BRIDGE_MEM32(info_va +  0) = fi.ftLastWriteTime.dwLowDateTime;
-        BRIDGE_MEM32(info_va +  4) = fi.ftLastWriteTime.dwHighDateTime;
-        BRIDGE_MEM32(info_va +  8) = fi.ftLastWriteTime.dwLowDateTime;
-        BRIDGE_MEM32(info_va + 12) = fi.ftLastWriteTime.dwHighDateTime;
-        BRIDGE_MEM32(info_va + 16) = fi.ftLastWriteTime.dwLowDateTime;
-        BRIDGE_MEM32(info_va + 20) = fi.ftLastWriteTime.dwHighDateTime;
-        BRIDGE_MEM32(info_va + 24) = fi.ftLastWriteTime.dwLowDateTime;
-        BRIDGE_MEM32(info_va + 28) = fi.ftLastWriteTime.dwHighDateTime;
+        BRIDGE_MEM32(info_va +  0) = guest_file_time(fi.ftLastWriteTime).dwLowDateTime;
+        BRIDGE_MEM32(info_va +  4) = guest_file_time(fi.ftLastWriteTime).dwHighDateTime;
+        BRIDGE_MEM32(info_va +  8) = guest_file_time(fi.ftLastWriteTime).dwLowDateTime;
+        BRIDGE_MEM32(info_va + 12) = guest_file_time(fi.ftLastWriteTime).dwHighDateTime;
+        BRIDGE_MEM32(info_va + 16) = guest_file_time(fi.ftLastWriteTime).dwLowDateTime;
+        BRIDGE_MEM32(info_va + 20) = guest_file_time(fi.ftLastWriteTime).dwHighDateTime;
+        BRIDGE_MEM32(info_va + 24) = guest_file_time(fi.ftLastWriteTime).dwLowDateTime;
+        BRIDGE_MEM32(info_va + 28) = guest_file_time(fi.ftLastWriteTime).dwHighDateTime;
         /* AllocationSize at +32, EndOfFile at +40 (XAPI's GetFileSize reads
          * +40; the two used to be swapped, so every size came back rounded
          * up to the next 4 KB). */
@@ -2006,6 +2455,17 @@ static void bridge_NtQueryInformationFile(void)
 /* ── NtSetInformationFile (ordinal 226, 5 args = 20 bytes) ─ */
 static void bridge_NtSetInformationFile(void)
 {
+    {   int vi = xvf_index(STACK_ARG(0));   /* 1.0.4: a memory file: position only */
+        if (vi != -1) {
+            if (vi >= 0 && STACK_ARG(4) == 14 && STACK_ARG(2)) {
+                s_vf[vi].pos = BRIDGE_MEM32(STACK_ARG(2) + 4) ? 0xFFFFFFFFu : BRIDGE_MEM32(STACK_ARG(2));
+                bridge_write_iostatus(STACK_ARG(1), STATUS_SUCCESS, 0);
+                g_eax = STATUS_SUCCESS;
+            } else g_eax = vi >= 0 ? 0xC0000022u : 0xC0000008u;
+            return;
+        }
+    }
+    if (STACK_ARG(4)!=14) stream_files_changed();
     HANDLE   handle    = xbox_fh_resolve(STACK_ARG(0)); /* opaque guest handle */
     uint32_t ios_va    = STACK_ARG(1);
     uint32_t info_va   = STACK_ARG(2);
@@ -2139,6 +2599,16 @@ static void bridge_NtQueryFullAttributesFile(void)
     const char* xbox_path;
 
     xbox_path = bridge_get_xbox_path(obj_attrs);
+    {   uint32_t vsize = 0;   /* 1.0.4: a memory file */
+        if (xvf_lookup(xbox_path, &vsize) && info_va) {
+            xvf_times(info_va, 4);
+            BRIDGE_MEM32(info_va + 32) = vsize; BRIDGE_MEM32(info_va + 36) = 0;
+            BRIDGE_MEM32(info_va + 40) = (vsize + 4095u) & ~4095u; BRIDGE_MEM32(info_va + 44) = 0;
+            BRIDGE_MEM32(info_va + 48) = XVF_ATTRS;
+            g_eax = STATUS_SUCCESS;
+            return;
+        }
+    }
     if (!xbox_path || !xbox_translate_path(xbox_path, win_path, MAX_PATH)) {
         g_eax = STATUS_OBJECT_PATH_NOT_FOUND;
         return;
@@ -2153,14 +2623,14 @@ static void bridge_NtQueryFullAttributesFile(void)
     }
 
     size = ((LONGLONG)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
-    BRIDGE_MEM32(info_va +  0) = fad.ftLastWriteTime.dwLowDateTime;
-    BRIDGE_MEM32(info_va +  4) = fad.ftLastWriteTime.dwHighDateTime;
-    BRIDGE_MEM32(info_va +  8) = fad.ftLastWriteTime.dwLowDateTime;
-    BRIDGE_MEM32(info_va + 12) = fad.ftLastWriteTime.dwHighDateTime;
-    BRIDGE_MEM32(info_va + 16) = fad.ftLastWriteTime.dwLowDateTime;
-    BRIDGE_MEM32(info_va + 20) = fad.ftLastWriteTime.dwHighDateTime;
-    BRIDGE_MEM32(info_va + 24) = fad.ftLastWriteTime.dwLowDateTime;
-    BRIDGE_MEM32(info_va + 28) = fad.ftLastWriteTime.dwHighDateTime;
+    BRIDGE_MEM32(info_va +  0) = guest_file_time(fad.ftLastWriteTime).dwLowDateTime;
+    BRIDGE_MEM32(info_va +  4) = guest_file_time(fad.ftLastWriteTime).dwHighDateTime;
+    BRIDGE_MEM32(info_va +  8) = guest_file_time(fad.ftLastWriteTime).dwLowDateTime;
+    BRIDGE_MEM32(info_va + 12) = guest_file_time(fad.ftLastWriteTime).dwHighDateTime;
+    BRIDGE_MEM32(info_va + 16) = guest_file_time(fad.ftLastWriteTime).dwLowDateTime;
+    BRIDGE_MEM32(info_va + 20) = guest_file_time(fad.ftLastWriteTime).dwHighDateTime;
+    BRIDGE_MEM32(info_va + 24) = guest_file_time(fad.ftLastWriteTime).dwLowDateTime;
+    BRIDGE_MEM32(info_va + 28) = guest_file_time(fad.ftLastWriteTime).dwHighDateTime;
     BRIDGE_MEM32(info_va + 32) = fad.nFileSizeLow;
     BRIDGE_MEM32(info_va + 36) = fad.nFileSizeHigh;
     BRIDGE_MEM32(info_va + 40) = (uint32_t)((size + 4095) & ~4095LL);
@@ -2182,6 +2652,7 @@ static void bridge_NtFlushBuffersFile(void)
 /* ── NtDeleteFile (ordinal 195, 1 arg = 4 bytes) ─────── */
 static void bridge_NtDeleteFile(void)
 {
+    stream_files_changed();
     uint32_t obj_attrs = STACK_ARG(0);
     WCHAR win_path[MAX_PATH];
     const char* xbox_path = bridge_get_xbox_path(obj_attrs);
@@ -2203,7 +2674,54 @@ static void bridge_NtDeleteFile(void)
  * RestartScan). FileMask is a counted STRING; FileMask==NULL means "continue
  * the previous enumeration on this handle", so per-handle find state is kept. */
 #define QDIR_MAX_ENUM 8
-static struct { HANDLE dir; HANDLE find; } s_qdir_enum[QDIR_MAX_ENUM];
+typedef struct { HANDLE dir; HANDLE find; int disc_next; int disc; } DirectoryEnumeration;   /* rollback.441: disc */
+static DirectoryEnumeration s_qdir_enum[QDIR_MAX_ENUM];
+static DirectoryEnumeration s_stream_qdir_enum[QDIR_MAX_ENUM];
+static int s_stream_qdir_guard;
+static int stream_directory_guard_prepare(void)
+{
+    int count=0;
+    for (unsigned i=0;i<QDIR_MAX_ENUM;++i) if (s_qdir_enum[i].find) {
+        if (s_qdir_enum[i].find==INVALID_HANDLE_VALUE || !s_qdir_enum[i].dir) return -1;
+        unsigned j;
+        for (j=0;j<s_fh_next && j<XFH_MAX;++j)
+            if (s_fh[j]==s_qdir_enum[i].dir) break;
+        if (j==s_fh_next || j==XFH_MAX) return -1;
+        for (j=0;j<i;++j)
+            if (s_qdir_enum[j].find==s_qdir_enum[i].find) return -1;
+        ++count;
+    }
+    return count;
+}
+static void stream_directory_guard_begin(void)
+{
+    /* Process-local retained state, not a serialized/reopenable find cursor.
+     * All queries/restarts/guest closes invalidate BEFORE changing this table
+     * or advancing FindNextFileW. A valid snapshot may only leave it untouched.
+     * These operations and checkpoint calls run on the primary guest thread. */
+    memcpy(s_stream_qdir_enum,s_qdir_enum,sizeof(s_qdir_enum));
+    s_stream_qdir_guard=1;
+}
+static int stream_directory_guard_valid(void)
+{
+    return s_stream_qdir_guard &&
+        !memcmp(s_stream_qdir_enum,s_qdir_enum,sizeof(s_qdir_enum));
+}
+static void stream_directory_guard_end(void)
+{
+    s_stream_qdir_guard=0;
+    memset(s_stream_qdir_enum,0,sizeof(s_stream_qdir_enum));
+}
+static void stream_directory_handle_closed(HANDLE handle)
+{
+    /* A find cursor belongs to the guest directory handle. Leaving it alive
+     * after close both leaks it and can alias a subsequently recycled HANDLE. */
+    for (unsigned i=0;i<QDIR_MAX_ENUM;++i) if (s_qdir_enum[i].dir==handle) {
+        if (s_qdir_enum[i].find) FindClose(s_qdir_enum[i].find);
+        s_qdir_enum[i].find=NULL;
+        s_qdir_enum[i].dir=NULL;
+    }
+}
 
 /* FATX has no "." or ".." entries, so the Xbox kernel never reports them.
  * Win32 FindFirstFile/FindNextFile do, and handing them to the guest broke
@@ -2219,6 +2737,7 @@ static int qdir_is_dot_entry(const WCHAR *n)
 
 static void bridge_NtQueryDirectoryFile(void)
 {
+    stream_files_changed();
     HANDLE   handle      = xbox_fh_resolve(STACK_ARG(0)); /* opaque guest handle */
     /* arg1: Event, arg2: ApcRoutine, arg3: ApcContext - ignored */
     uint32_t ios_va      = STACK_ARG(4);
@@ -2237,11 +2756,56 @@ static void bridge_NtQueryDirectoryFile(void)
     int name_len;
     int slot = -1, i;
     int have_entry = 0;
+    int list_all = 1;   /* rollback.97: the search is "*" */
 
     if (!info_va || length < 64) {
         bridge_write_iostatus(ios_va, 0xC0000001u, 0);
         g_eax = 0xC0000001u;
         return;
+    }
+
+    /* 1.0.4: the CRI takes a file's size (wxCiGetFileSize) by listing its
+     * directory with the file's name as the mask. A memory file answers
+     * that itself: one entry, then no more until the next mask. */
+    {
+        static HANDLE s_vf_dir[8];
+        static unsigned s_vf_dir_next;
+        char mask[MAX_PATH];
+        uint32_t vsize = 0;
+        unsigned k;
+        mask[0] = 0;
+        if (filename_va) {
+            uint16_t fn_len = BRIDGE_MEM16(filename_va);
+            uint32_t fn_buf = BRIDGE_MEM32(filename_va + 4);
+            if (fn_buf && fn_len > 0 && fn_len < MAX_PATH) {
+                memcpy(mask, XBOX_TO_NATIVE(fn_buf), fn_len);
+                mask[fn_len] = 0;
+            }
+        }
+        if (mask[0] == '@' && !strpbrk(mask, "*?") && xvf_lookup(mask, &vsize)) {
+            uint32_t nlen = (uint32_t)strlen(mask);
+            memset(XBOX_TO_NATIVE(info_va), 0, length);
+            xvf_times(info_va + 8, 4);
+            BRIDGE_MEM32(info_va + 40) = vsize;
+            BRIDGE_MEM32(info_va + 48) = (vsize + 4095u) & ~4095u;
+            BRIDGE_MEM32(info_va + 56) = XVF_ATTRS;
+            BRIDGE_MEM32(info_va + 60) = nlen;
+            if (64 + nlen <= length) memcpy(XBOX_TO_NATIVE(info_va + 64), mask, nlen);
+            for (k = 0; k < 8 && s_vf_dir[k] != handle; k++) {}
+            if (k == 8) { s_vf_dir[s_vf_dir_next++ & 7] = handle; }
+            bridge_write_iostatus(ios_va, STATUS_SUCCESS, 64 + nlen);
+            g_eax = STATUS_SUCCESS;
+            return;
+        }
+        for (k = 0; k < 8; k++)
+            if (handle && s_vf_dir[k] == handle) {
+                s_vf_dir[k] = NULL;
+                if (!filename_va && !restart) {   /* the listing after the memory file */
+                    bridge_write_iostatus(ios_va, 0x80000006u, 0);   /* STATUS_NO_MORE_FILES */
+                    g_eax = 0x80000006u;
+                    return;
+                }
+            }
     }
 
     /* Find existing enumeration state for this handle. */
@@ -2281,6 +2845,7 @@ static void bridge_NtQueryDirectoryFile(void)
             }
             swprintf_s(search_path, MAX_PATH, L"%s\\%s", clean_path,
                        have_pat ? pattern : L"*");
+            list_all = !have_pat || !wcscmp(pattern, L"*") || !wcscmp(pattern, L"*.*");
         }
 
         {
@@ -2299,7 +2864,23 @@ static void bridge_NtQueryDirectoryFile(void)
                 g_eax = 0xC000000Fu;
                 return;
             }
-            while (qdir_is_dot_entry(fd.cFileName)) {
+            /* rollback.97: in netplay the disc root lists only the disc's own
+             * files, in one fixed order (a FAT/exFAT drive lists in creation
+             * order, NTFS sorted), so both players open the same files with
+             * the same guest handles. The find handle stays open as the
+             * enumeration's marker. */
+            int disc_root = xbox_path_netplay_disc_root(clean_path);
+            int disc_next = 0;
+            if (disc_root && list_all) {
+                if (!xbox_path_disc_list_next(&disc_next, &fd)) {
+                    FindClose(fh);
+                    bridge_write_iostatus(ios_va, 0x80000006u, 0); /* NO_MORE_FILES */
+                    g_eax = 0x80000006u;
+                    return;
+                }
+            }
+            else while (qdir_is_dot_entry(fd.cFileName) ||
+                   (disc_root && xbox_path_disc_name_hidden(fd.cFileName))) {
                 if (!FindNextFileW(fh, &fd)) {
                     FindClose(fh);
                     bridge_write_iostatus(ios_va, 0x80000006u, 0); /* NO_MORE_FILES */
@@ -2311,7 +2892,11 @@ static void bridge_NtQueryDirectoryFile(void)
             if (slot < 0)
                 for (i = 0; i < QDIR_MAX_ENUM; i++)
                     if (!s_qdir_enum[i].find) { slot = i; break; }
-            if (slot >= 0) { s_qdir_enum[slot].dir = handle; s_qdir_enum[slot].find = fh; }
+            if (slot >= 0) { s_qdir_enum[slot].dir = handle; s_qdir_enum[slot].find = fh;
+                             s_qdir_enum[slot].disc_next = disc_next;
+                             s_qdir_enum[slot].disc = xbox_path_disc_is_root(clean_path); }
+            if (xbox_path_disc_is_root(clean_path)) xbox_path_disc_overlay_find(&fd);   /* rollback.441 */
+            if (disc_root) xbox_path_disc_canonical_name(fd.cFileName, MAX_PATH);
             have_entry = 1;
         }
     } else {
@@ -2320,7 +2905,9 @@ static void bridge_NtQueryDirectoryFile(void)
              * holds the previous entry, and returning that again made the
              * enumeration never terminate. */
             BOOL more;
-            do {
+            if (s_qdir_enum[slot].disc_next > 0)       /* rollback.97 */
+                more = xbox_path_disc_list_next(&s_qdir_enum[slot].disc_next, &fd);
+            else do {
                 more = FindNextFileW(s_qdir_enum[slot].find, &fd);
             } while (more && qdir_is_dot_entry(fd.cFileName));
             have_entry = more ? 1 : 0;
@@ -2330,6 +2917,7 @@ static void bridge_NtQueryDirectoryFile(void)
         }
         if (have_entry) {
             /* fall through with the entry */
+            if (s_qdir_enum[slot].disc) xbox_path_disc_overlay_find(&fd);   /* rollback.441: 3++'s own sizes */
         } else {
             FindClose(s_qdir_enum[slot].find);
             s_qdir_enum[slot].find = NULL;
@@ -2357,14 +2945,14 @@ static void bridge_NtQueryDirectoryFile(void)
 
     BRIDGE_MEM32(info_va +  0) = 0; /* NextEntryOffset */
     BRIDGE_MEM32(info_va +  4) = 0; /* FileIndex */
-    BRIDGE_MEM32(info_va +  8) = fd.ftLastWriteTime.dwLowDateTime;
-    BRIDGE_MEM32(info_va + 12) = fd.ftLastWriteTime.dwHighDateTime;
-    BRIDGE_MEM32(info_va + 16) = fd.ftLastWriteTime.dwLowDateTime;
-    BRIDGE_MEM32(info_va + 20) = fd.ftLastWriteTime.dwHighDateTime;
-    BRIDGE_MEM32(info_va + 24) = fd.ftLastWriteTime.dwLowDateTime;
-    BRIDGE_MEM32(info_va + 28) = fd.ftLastWriteTime.dwHighDateTime;
-    BRIDGE_MEM32(info_va + 32) = fd.ftLastWriteTime.dwLowDateTime;
-    BRIDGE_MEM32(info_va + 36) = fd.ftLastWriteTime.dwHighDateTime;
+    BRIDGE_MEM32(info_va +  8) = guest_file_time(fd.ftLastWriteTime).dwLowDateTime;
+    BRIDGE_MEM32(info_va + 12) = guest_file_time(fd.ftLastWriteTime).dwHighDateTime;
+    BRIDGE_MEM32(info_va + 16) = guest_file_time(fd.ftLastWriteTime).dwLowDateTime;
+    BRIDGE_MEM32(info_va + 20) = guest_file_time(fd.ftLastWriteTime).dwHighDateTime;
+    BRIDGE_MEM32(info_va + 24) = guest_file_time(fd.ftLastWriteTime).dwLowDateTime;
+    BRIDGE_MEM32(info_va + 28) = guest_file_time(fd.ftLastWriteTime).dwHighDateTime;
+    BRIDGE_MEM32(info_va + 32) = guest_file_time(fd.ftLastWriteTime).dwLowDateTime;
+    BRIDGE_MEM32(info_va + 36) = guest_file_time(fd.ftLastWriteTime).dwHighDateTime;
     BRIDGE_MEM32(info_va + 40) = fd.nFileSizeLow;
     BRIDGE_MEM32(info_va + 44) = fd.nFileSizeHigh;
     { LONGLONG sz = ((LONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
@@ -2476,8 +3064,10 @@ static void bridge_ObReferenceObjectByHandle(void)
      * ObReferenceObjectByHandle + wait loop (e.g. the mwPly frame-sync in
      * the movie blit) must yield or the polled worker never runs and the
      * main thread spins forever (same class as the NtResumeThread fix). */
-    if (xbox_fiber_is_coroutine())
-        xbox_fiber_yield();
+    {   extern int xbox_fiber_task_step_lookup(void);
+        if (xbox_fiber_is_coroutine() && !xbox_fiber_task_step_lookup())
+            xbox_fiber_yield();
+    }
 }
 
 /* ── ObfDereferenceObject (ordinal 250, fastcall: object in ecx) ──
@@ -2960,6 +3550,11 @@ unsigned long long xbox_kernel_call_count(void) { return g_kernel_call_count; }
 /* Per-ordinal call counts (watchdog report: which kernel calls a stalled
  * loop is still making, long after the [KCALL] trace has stopped). */
 static unsigned g_kcount[400];
+/* Read on the cooperative game thread for the bounded dispatcher audit. */
+void xbox_kernel_copy_counts(uint32_t counts[400])
+{
+    memcpy(counts,g_kcount,sizeof(g_kcount));
+}
 void doa3_kcount_dump(void)
 {
     int i, shown = 0;
@@ -2982,14 +3577,19 @@ void doa3_ktrace_dump(const char *why)
     fflush(stderr);
 }
 
+static int kernel_replay_supported(ULONG ordinal,bridge_func_t bridge);
+int g_xbox_replay_full_files;   /* rollback.108: the checkpoint saves every file (full binding) */
+#if defined(DOA3_XBE_ID_3_1)
+extern void sub_001F3FFA(void),sub_001F8C51(void);
+#endif
 static void kernel_thunk_dispatch(void)
 {
-    int log_result = 0;
     int slot = g_kernel_dispatch_slot;
     bridge_func_t bridge;
     ULONG ordinal;
 
     if (slot < 0 || slot >= XBOX_KERNEL_THUNK_TABLE_SIZE) {
+        (void)xbox_kernel_replay_check(UINT32_MAX,0);
         g_eax = 0;
         g_esp += 4;  /* pop dummy return address */
         return;
@@ -2998,50 +3598,42 @@ static void kernel_thunk_dispatch(void)
     ordinal = g_slot_ordinals[slot];
     bridge = g_slot_bridges[slot];
 
+    /* Reject before clock, scheduler, trace or host bridge side effects. The
+     * trial observes the sticky fault at its bounded advance boundary. Zero
+     * registers are placeholders, not guest success/failure emulation: the
+     * caller must stop the failed trial, not continue ordinary gameplay. */
+    if(!xbox_kernel_replay_check(ordinal,kernel_replay_supported(ordinal,bridge))){
+        g_eax=0;g_edx=0;g_esp+=4+g_slot_arg_bytes[slot];return;
+    }
+
     g_kernel_call_count++;
     if (ordinal < 400) g_kcount[ordinal]++;
     xbox_det_on_kernel_call(ordinal);
+    int ran_workers = g_fib_slice_due != 0;
     {   /* worker-thread scheduling point (see xbox_fiber_timeslice). Only
          * once the movie is over (its verified timing is left alone), and
          * never from inside the CRI server pump or with the CRI lock held. */
-        if (g_fib_slice_due) xbox_fiber_timeslice();
+        if (ran_workers) xbox_fiber_timeslice();
+    }
+    /* A scheduled worker may have faulted the guard. Do not then run the
+     * originally approved bridge after returning from that worker. With no
+     * scheduling, only deterministic call counters changed since admission;
+     * do not take a second guard lock for that same uninterrupted dispatch. */
+    if(ran_workers && !xbox_kernel_replay_healthy()){
+        g_eax=0;g_edx=0;g_esp+=4+g_slot_arg_bytes[slot];return;
     }
 
-    /* Flight recorder: the last kernel calls before a silent death. The first
-     * DOA3_KTRACE calls (default 400) are logged as they happen; after that a
-     * ring of the last 32 is kept and dumped by doa3_ktrace_dump() (process
-     * detach, unhandled exception, watchdog). */
+    /* Flight recorder: a ring of the last 32 kernel calls, dumped by
+     * doa3_ktrace_dump() (process detach, unhandled exception, watchdog).
+     * rollback.483: always kept (the opt-in [KCALL] log is gone). */
     {
-        static long s_trace_n = -1;
         int fib = xbox_fiber_current();
-        if (s_trace_n < 0) {
-            const char *e = getenv("DOA3_KTRACE");
-            s_trace_n = e ? atol(e) : 1500;
-        }
         g_ktrace_ring[g_ktrace_pos & 31].ordinal = (uint16_t)ordinal;
         g_ktrace_ring[g_ktrace_pos & 31].fiber = (int16_t)fib;
         g_ktrace_ring[g_ktrace_pos & 31].esp = g_esp;
         g_ktrace_ring[g_ktrace_pos & 31].arg0 = BRIDGE_MEM32(g_esp + 4);
         g_ktrace_ring[g_ktrace_pos & 31].n = g_kernel_call_count;
         g_ktrace_pos++;
-        if ((long long)g_kernel_call_count <= s_trace_n) {
-            fprintf(stderr, "[KCALL] #%llu ord=%lu fiber=%d esp=%08X a0=%08X a1=%08X a2=%08X",
-                    g_kernel_call_count, (unsigned long)ordinal, fib, g_esp,
-                    BRIDGE_MEM32(g_esp + 4), BRIDGE_MEM32(g_esp + 8), BRIDGE_MEM32(g_esp + 12));
-            log_result = 1;
-        }
-    }
-
-    {
-        static DWORD last_summary_tick = 0;
-        DWORD now = GetTickCount();
-        if (last_summary_tick == 0) last_summary_tick = now;
-        if (now - last_summary_tick >= 2000 && g_kernel_call_count > 200) {
-            last_summary_tick = now;
-            fprintf(stderr, "[KCALL] %llu kernel calls so far (last ord=%lu fiber=%d)\n",
-                    g_kernel_call_count, (unsigned long)ordinal, xbox_fiber_current());
-            fflush(stderr);
-        }
     }
 
     /* Pop the dummy return address that PUSH32(esp, 0) pushed before RECOMP_ICALL.
@@ -3064,10 +3656,6 @@ static void kernel_thunk_dispatch(void)
      * and N bytes of arguments. We already popped the dummy return address
      * above; now pop the args. */
     g_esp += g_slot_arg_bytes[slot];
-    if (log_result) {
-        fprintf(stderr, " -> %08X\n", g_eax);
-        fflush(stderr);
-    }
 
     if (g_kernel_call_count <= 200) {
     }
@@ -3512,6 +4100,7 @@ static int kx_resolve(ULONG ordinal, uint32_t *data_va, bridge_func_t *fn, int *
  */
 void xbox_kernel_bridge_init(void)
 {
+    xbox_interrupt_reset(&s_interrupts);
     int i;
     int resolved = 0;
     int bridged = 0;
@@ -3617,5 +4206,120 @@ static uint32_t doa3_vblank_count_va(void)
     return dev ? dev + DOA3_D3D_VBLANK_COUNT_OFS : 0;
 #else
     return 0;
+#endif
+}
+
+/* Intentionally narrow 3.1 policy: RAM/heap, captured interrupt queues,
+ * guest event/fiber signaling, deterministic clocks and fixed heap queries.
+ * Match the actual binding too, so an ordinal remap cannot silently opt in.
+ * File IO, host objects, VM protection, thread lifecycle, native fallbacks,
+ * unreviewed waits and all other calls remain unsupported during a trial. */
+static int kernel_replay_supported(ULONG ordinal,bridge_func_t bridge)
+{
+#if defined(DOA3_XBE_ID_3_1)
+    switch(ordinal){
+    case 14:return bridge==kx_ExAllocatePool;
+    case 15:return bridge==kx_ExAllocatePoolWithTag;
+    case 17:return bridge==kx_ExFreePool;
+    case 23:return bridge==kx_ExQueryPoolBlockSize;
+    case 107:return bridge==bridge_KeInitializeDpc;
+    case 109:return bridge==bridge_KeInitializeInterrupt;
+    case 119:return bridge==bridge_KeInsertQueueDpc;
+    /* kx_resolve binds these null table entries to the zero-return stub,
+     * not to host thread-priority APIs or a null dispatch target. */
+    case 124:case 143:return bridge==bridge_generic_stub;
+    /* Buffer pages are already resident; this table entry is a no-op. The
+     * physical-address bridge only returns the supplied guest value. */
+    case 175:return bridge==bridge_generic_stub;
+    case 173:return bridge==bridge_MmGetPhysicalAddress && xbox_GetMemorySize()>=8 &&
+        g_esp<=xbox_GetMemorySize()-8;
+    case 153:{
+        if(bridge!=bridge_KeSynchronizeExecution || xbox_GetMemorySize()<0x700 ||
+           g_esp<12 || g_esp>xbox_GetMemorySize()-16)return 0;
+        uint32_t routine=BRIDGE_MEM32(g_esp+8),context=BRIDGE_MEM32(g_esp+12);
+        recomp_func_t expected=NULL;
+        /* Only two audited RAM-only DirectSound completion callbacks. */
+        if(routine==0x1F3FFA && context && !(context&3) && context<=xbox_GetMemorySize()-0x700)
+            expected=sub_001F3FFA;
+        if(routine==0x1F8C51 && context && context<=xbox_GetMemorySize()-0x3C)
+            expected=sub_001F8C51;
+        if(!expected)return 0;
+        recomp_func_t actual=recomp_lookup_manual(routine);
+        if(!actual)actual=recomp_lookup(routine);
+        return actual==expected;
+    }
+    case 126:return bridge==bridge_KeQueryPerformanceCounter;
+    case 127:return bridge==bridge_KeQueryPerformanceFrequency;
+    case 128:return bridge==bridge_KeQuerySystemTime;
+    case 145:return bridge==bridge_KeSetEvent;
+    /* These CS bridges are currently no-ops in kernel_rtl.c. IRQL changes
+     * touch only the thread's level and guest mirror; the fight checkpoint
+     * refuses recovery until both are back at passive level. */
+    case 160:return bridge==bridge_KfRaiseIrql;
+    case 161:return bridge==bridge_KfLowerIrql;
+    case 277:return bridge==bridge_RtlEnterCriticalSection;
+    case 294:return bridge==bridge_RtlLeaveCriticalSection;
+    /* The port's worker-side object reference writes a null object, with no
+     * host object/refcount. Coroutine calls also yield inside the bridge and
+     * remain excluded. Check arguments before touching guest memory. */
+    /* rollback.120: and a converted task's step within its budget, where
+     * the bridge does not yield (xbox_fiber_task_step_budget_left) */
+    case 246:{
+        extern int xbox_fiber_task_step_budget_left(void);
+        if(bridge!=bridge_ObReferenceObjectByHandle ||
+           (xbox_fiber_is_coroutine() && !xbox_fiber_task_step_budget_left()) ||
+           xbox_GetMemorySize()<16 || g_esp>xbox_GetMemorySize()-16)return 0;
+        uint32_t out=BRIDGE_MEM32(g_esp+12);
+        return !out || (!(out&3) && out<=xbox_GetMemorySize()-4);
+    }
+    case 250:return bridge==bridge_ObfDereferenceObject;
+    case 224:case 231:{
+        if(bridge!=(ordinal==224 ? bridge_NtResumeThread:bridge_NtSuspendThread) ||
+           xbox_GetMemorySize()<12 || g_esp>xbox_GetMemorySize()-12)return 0;
+        uint32_t out=BRIDGE_MEM32(g_esp+8);
+        if(out && ((out&3) || out>xbox_GetMemorySize()-4))return 0;
+        return xbox_fiber_replay_thread_allowed(BRIDGE_MEM32(g_esp+4),ordinal==224);
+    }
+    /* Only the null-object wait produced by the reference stub. Real events
+     * (including vblank), blocking and timed scheduling remain unadmitted. */
+    case 159:{
+        if(bridge!=bridge_KeWaitForSingleObject || xbox_GetMemorySize()<24 ||
+           g_esp>xbox_GetMemorySize()-24 || BRIDGE_MEM32(g_esp+4))return 0;
+        uint32_t timeout=BRIDGE_MEM32(g_esp+20);
+        return !timeout || timeout<=xbox_GetMemorySize()-8;
+    }
+    case 179:return bridge==kx_MmQueryAddressProtect;
+    case 180:return bridge==kx_MmQueryAllocationSize;
+    /* doa3.1-rollback.8: music streaming inside a window. With the vblank
+     * workers paced at one server tick per frame, bgm.afs reads now land
+     * inside rollback windows. A read of a pinned read-only game file is
+     * replayable: the stream-file part restores every cursor, the read's
+     * bytes depend only on file and offset, and its completion goes through
+     * the checkpointed APC queue. Refused for writable or untracked handles,
+     * guest ranges outside RAM, or completion routines with no translation. */
+    /* rollback.108: also with the full file snapshot (netplay's full
+     * binding, g_xbox_replay_full_files): every file's position and the
+     * completion queue are saved and restored with each frame, and a
+     * read-only game file reads the same bytes at the same offset. */
+    case 219:{
+        uint32_t mem=xbox_GetMemorySize();
+        int pinned=s_stream_files && s_stream_clock_epoch==xbox_det_epoch() && stream_directory_guard_valid();
+        if(bridge!=bridge_NtReadFile || !(pinned || g_xbox_replay_full_files) || !g_xbox_det_active || s_fh_untracked ||
+           s_apc_queue.tainted || mem<64 || g_esp>mem-36)return 0;
+        uint32_t gh=BRIDGE_MEM32(g_esp+4),apc=BRIDGE_MEM32(g_esp+12),ctx=BRIDGE_MEM32(g_esp+16),
+            iosb=BRIDGE_MEM32(g_esp+20),buf=BRIDGE_MEM32(g_esp+24),len=BRIDGE_MEM32(g_esp+28),
+            off=BRIDGE_MEM32(g_esp+32),i=(gh&0x00FFFFFFu)/4u;
+        if((gh&0xFF000000u)!=XFH_TAG || (gh&3u) || i>=s_fh_next || !s_fh[i] || s_fh_mutable[i] || s_fh_write[i])return 0;
+        if(!iosb || iosb>mem-8 || !buf || len>mem || buf>mem-len || (off && off>mem-8))return 0;
+        if(apc && ctx && !recomp_lookup_manual(ctx) && !recomp_lookup(ctx))return 0;
+        return 1;
+    }
+    /* SleepEx: under the controlled clock it only yields to the scheduler
+     * (no host time) and delivers the checkpointed completion queue. */
+    case 99:return bridge==bridge_KeDelayExecutionThread && g_xbox_det_active && !s_apc_queue.tainted;
+    default:return 0;
+    }
+#else
+    (void)ordinal;(void)bridge;return 0;
 #endif
 }

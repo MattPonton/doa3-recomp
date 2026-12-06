@@ -1,0 +1,28 @@
+// The Windows file details (Properties > Details) of doa3_server.exe. Keep
+// FILEVERSION and the strings in step with Version in main.go; build.sh
+// turns this into rsrc_windows_amd64.syso, which go build links in.
+
+1 VERSIONINFO
+FILEVERSION 3,2,1,0
+PRODUCTVERSION 3,2,1,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "DOA3 recomp"
+      VALUE "FileDescription", "DOA3 recomp online server (lobby and spectator relay)"
+      VALUE "FileVersion", "3.2.1"
+      VALUE "InternalName", "doa3_server"
+      VALUE "OriginalFilename", "doa3_server.exe"
+      VALUE "ProductName", "DOA3 recomp online server"
+      VALUE "ProductVersion", "3.2.1 (protocol 3, server 4)"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

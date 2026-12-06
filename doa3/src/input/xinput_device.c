@@ -220,6 +220,53 @@ DWORD xbox_InputGetRawState(XINPUT_STATE *state)
     return result;
 }
 
+/* rollback.337: the menu's controller: every player's assigned pad, taken
+ * together (buttons of any, each stick and trigger from whichever pushes it
+ * furthest), so whoever holds a controller can steer the menu (Matt: only
+ * player 1's could) */
+DWORD xbox_InputGetMenuState(XINPUT_STATE *state)
+{
+    int p, q, any = 0, seen[4];
+    probe_slots();
+    rebuild_map();
+    memset(state, 0, sizeof(*state));
+    if (!s_active) return ERROR_DEVICE_NOT_CONNECTED;
+    for (p = 0; p < 4; ++p) {
+        XINPUT_STATE st;
+        int slot = s_port_slot[p], dup = 0;
+        seen[p] = slot;
+        if (slot < 0) continue;
+        for (q = 0; q < p; ++q) if (seen[q] == slot) dup = 1;
+        if (dup || read_slot(slot, &st) != ERROR_SUCCESS) continue;
+        any = 1;
+        state->Gamepad.wButtons |= st.Gamepad.wButtons;
+        if (st.Gamepad.bLeftTrigger > state->Gamepad.bLeftTrigger) state->Gamepad.bLeftTrigger = st.Gamepad.bLeftTrigger;
+        if (st.Gamepad.bRightTrigger > state->Gamepad.bRightTrigger) state->Gamepad.bRightTrigger = st.Gamepad.bRightTrigger;
+#define FARTHER(f) if (abs((int)st.Gamepad.f) > abs((int)state->Gamepad.f)) state->Gamepad.f = st.Gamepad.f
+        FARTHER(sThumbLX); FARTHER(sThumbLY); FARTHER(sThumbRX); FARTHER(sThumbRY);
+#undef FARTHER
+    }
+    return any ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
+}
+
+/* rollback.101: the menu's controller shortcuts (L3 + R3, L3 + R1,
+ * L3 + Y; doa3_ui.cpp PollControllerHotkeys) stay out of the game. While L3
+ * is held on a controller the game sees neither L3 nor R3 / R1 / Y on it,
+ * and a button hidden that way stays hidden until it is let go, so a
+ * shortcut does not skip the attract demo or throw an attack (Matt: Black
+ * on R1 attacked on every L3 + R1 screenshot). The game has no use for L3. */
+static WORD s_hotkey_hidden[XBOX_HOST_CONTROLLERS];
+static void hide_hotkeys(int slot, XINPUT_STATE *st)
+{
+    const WORD partners = XINPUT_GAMEPAD_RIGHT_THUMB | XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_Y;
+    WORD b = st->Gamepad.wButtons, hide;
+    if (slot < 0 || slot >= XBOX_HOST_CONTROLLERS) return;
+    hide = s_hotkey_hidden[slot] & b;
+    if (b & XINPUT_GAMEPAD_LEFT_THUMB) hide |= XINPUT_GAMEPAD_LEFT_THUMB | (b & partners);
+    s_hotkey_hidden[slot] = hide;
+    st->Gamepad.wButtons = (WORD)(b & ~hide);
+}
+
 DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 {
     XINPUT_STATE xi_state;
@@ -231,6 +278,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 
     slot = s_port_slot[dwPort];
     if (slot >= 0 && read_slot(slot, &xi_state) == ERROR_SUCCESS) {
+        hide_hotkeys(slot, &xi_state);
         memset(pState, 0, sizeof(XBOX_INPUT_STATE));
         pState->dwPacketNumber = xi_state.dwPacketNumber;
         pad_mapping_apply_player((int)dwPort, &xi_state, &pState->Gamepad, port_has_keyboard(dwPort));
@@ -255,6 +303,15 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     return ERROR_SUCCESS;
 }
 
+static DWORD xbox_InputSetState_local(const XBOX_VIBRATION *pVibration)
+{
+    XINPUT_VIBRATION xi_vib;
+    int slot = s_port_slot[0];
+    xi_vib.wLeftMotorSpeed = s_active && !s_captured ? pVibration->wLeftMotorSpeed : 0;
+    xi_vib.wRightMotorSpeed = s_active && !s_captured ? pVibration->wRightMotorSpeed : 0;
+    return slot < 4 ? XInputSetState((DWORD)slot, &xi_vib) : ds4_set_rumble(slot - 4, &xi_vib);
+}
+
 DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 {
     XINPUT_VIBRATION xi_vib;
@@ -264,6 +321,24 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration) {
         return ERROR_DEVICE_NOT_CONNECTED;
     }
+    {   /* rollback.122: netplay. This side's controller (port 0 here) plays
+         * this side's player: the joiner is the game's player 2, so the
+         * game's rumble for port 1 is its, and port 0's (the host's player,
+         * with the host's vibration setting) is the other player's, felt on
+         * the other PC. Before, the joiner's pad took player 1's rumble
+         * (Matt, rb121: vibration off in his settings, on in Gultigargar's,
+         * and his pad rumbled). Both games get the same result, as the other
+         * side's port is no device here. */
+        extern int netboot_active(void);
+        extern int netboot_local_port(void), netboot_ports(void);
+        if (netboot_active()) {   /* rollback.251: up to four ports; only this game's own rumbles here */
+            if ((int)dwPort >= netboot_ports()) return ERROR_DEVICE_NOT_CONNECTED;
+            if ((int)dwPort != netboot_local_port()) return ERROR_SUCCESS;
+            if (s_port_slot[0] < 0) return ERROR_SUCCESS;
+            (void)xbox_InputSetState_local(pVibration);
+            return ERROR_SUCCESS;
+        }
+    }
     slot = s_port_slot[dwPort];
     if (slot < 0)
         return port_has_keyboard(dwPort) ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
@@ -272,26 +347,6 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
     xi_vib.wRightMotorSpeed = s_active && !s_captured ? pVibration->wRightMotorSpeed : 0;
 
     result = slot < 4 ? XInputSetState((DWORD)slot, &xi_vib) : ds4_set_rumble(slot - 4, &xi_vib);
-    {
-        static int trace = -1, count;
-        static XINPUT_VIBRATION previous[4];
-        static int seen[4], previous_active[4];
-        if (trace < 0) trace = getenv("DOA3_RUMBLE_TRACE") != NULL;
-        if (trace && count < 120 && (!seen[dwPort] ||
-            previous[dwPort].wLeftMotorSpeed != pVibration->wLeftMotorSpeed ||
-            previous[dwPort].wRightMotorSpeed != pVibration->wRightMotorSpeed ||
-            previous_active[dwPort] != s_active)) {
-            fprintf(stderr, "[RUMBLE] port=%lu slot=%d active=%d requested=%u/%u sent=%u/%u result=%lu\n",
-                    dwPort, slot, s_active, pVibration->wLeftMotorSpeed, pVibration->wRightMotorSpeed,
-                    xi_vib.wLeftMotorSpeed, xi_vib.wRightMotorSpeed, result);
-            fflush(stderr);
-            previous[dwPort].wLeftMotorSpeed = pVibration->wLeftMotorSpeed;
-            previous[dwPort].wRightMotorSpeed = pVibration->wRightMotorSpeed;
-            previous_active[dwPort] = s_active;
-            seen[dwPort] = 1;
-            ++count;
-        }
-    }
     if (result == ERROR_SUCCESS)
         s_rumbling[slot] = xi_vib.wLeftMotorSpeed || xi_vib.wRightMotorSpeed;
     return result;

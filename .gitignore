@@ -1,4 +1,6 @@
 *.iso
+__pycache__/
+*.py[cod]
 *.xiso.iso
 /burnout3
 /cxbx
@@ -20,3 +22,11 @@
 /doa3/netplay_full_*.bin
 /doa3/netplay_events.txt
 /doa3/build/release/netplay_events.txt
+/doa3/tools/dsstdfx/dsp/xemu
+/doa3/tools/dsstdfx/dsp/out
+Cmp
+
+# 2.0.0 (Matt): the porting notes stay local
+PORTING_3.1.md
+# 2.0.0 (Matt): rollback status notes stay local
+ROLLBACK.md

@@ -3,11 +3,12 @@
 
 static Doa3AnnouncerState state;
 static int failures;
+static uint32_t frame = 100;   /* rollback.400: each call a frame later, unless a test sets it */
 
 static void check(bool expected, uint16_t clip, uint8_t mode, uint8_t phase,
     uint8_t h0, uint8_t h1, uint16_t hp0, uint16_t hp1, const char *event)
 {
-    bool actual = doa3_announcer_suppress(&state, clip, mode, phase, h0, h1, hp0, hp1);
+    bool actual = doa3_announcer_suppress(&state, clip, mode, phase, h0, h1, hp0, hp1, frame++);
     if (actual != expected) {
         fprintf(stderr, "%s: suppressed=%d, expected=%d\n", event, actual, expected);
         ++failures;
@@ -45,6 +46,20 @@ int main(void)
     check(false, 0x8003, 5, 1, 1, 0, 240, 0, "different phase KO");
     check(false, 0x8003, 5, 0, 1, 1, 240, 0, "two human players");
     check(false, 0x8003, 5, 0, 0, 0, 240, 0, "CPU versus CPU");
+
+    /* rollback.400: a resimulated frame repeats the suppressed Fight */
+    check(false, 0x8001, 5, 0, 1, 0, 240, 240, "resim: Get ready");
+    check(false, 0x8002, 5, 0, 1, 0, 240, 240, "resim: opening Fight");
+    check(true,  0x8003, 5, 0, 1, 0, 240, 0, "resim: opponent KO");
+    {   uint32_t at = frame;
+        check(true, 0x8002, 5, 0, 1, 0, 240, 240, "resim: incoming Fight");
+        frame = at;   /* the same frame runs again */
+        check(true, 0x8002, 5, 0, 1, 0, 240, 240, "resim: incoming Fight again");
+        frame = at - 1;   /* rolled back to before it: KO frame, then the Fight frame */
+        check(true, 0x8003, 5, 0, 1, 0, 240, 0, "resim: opponent KO again");
+        check(true, 0x8002, 5, 0, 1, 0, 240, 240, "resim: incoming Fight after the KO again");
+    }
+    check(false, 0x8002, 5, 0, 1, 0, 240, 240, "resim: a later Fight plays");
     if (!failures) puts("Announcer event sequences passed.");
     return failures ? 1 : 0;
 }

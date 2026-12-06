@@ -469,7 +469,37 @@ int xbox_path_is_cache_dir(const WCHAR *win_path);   /* HDD\X, \Y, \Z or inside 
  * copy of TitleData taken when it is switched on, so nothing the game saves
  * during the session reaches the player's real save files. */
 void xbox_path_set_title_redirect(int on);
+int xbox_path_title_redirect_on(void);   /* 1.0.4: a netplay session's T: copy is in use */
+
+/* 1.0.4: memory-backed, read-only guest files (DOA2U costumes). An open of a
+ * path whose last part starts with '@' asks the provider; a non-NULL answer is
+ * the whole file and must stay valid for the rest of the run. The game sees a
+ * normal file: open, size, position, read (with its completion APC), close. */
+typedef const unsigned char *(*xbox_vfile_provider)(const char *xbox_path, uint32_t *size);
+void xbox_vfile_set_provider(xbox_vfile_provider fn);
+int xbox_vfile_in_use(const unsigned char *data);
+/* rollback.67: 1 in the netplay profile (E: is HDD\\NETPLAY, emptied at boot) */
+int xbox_path_netplay_profile(void);
 const WCHAR *xbox_path_disc_dir(void);   /* host folder for D: (HDD\\D) */
+const WCHAR *xbox_path_doa2u_dir(void);  /* rollback.436: HDD\\D_2U, the DOA2U archives */
+const WCHAR *xbox_path_3pp_dir(void);    /* rollback.437: HDD\\D_3PP, the DOA3++ files */
+/* rollback.441: the running game version: its title ID (saves) and its own
+ * files' folder over HDD\\D (NULL: none) */
+void xbox_path_set_version(uint32_t title_id, const WCHAR *overlay_dir);
+uint32_t xbox_path_title_id(void);
+void xbox_path_disc_file(const WCHAR *name, WCHAR *out, size_t cap);
+void xbox_path_disc_overlay_find(WIN32_FIND_DATAW *fd);
+int xbox_path_disc_is_root(const WCHAR *dir);
+/* rollback.97: netplay profile only lists the disc's own files in D:\ */
+int xbox_path_netplay_disc_root(const WCHAR *dir);   /* netplay profile and dir is D:'s root */
+int xbox_path_netplay_disc_open_hidden(const WCHAR *win_path);   /* D:\\<not a disc file> in netplay */
+int xbox_path_disc_name_hidden(const WCHAR *name);   /* not one of the disc's files */
+int xbox_path_disc_list_next(int *next, WIN32_FIND_DATAW *fd);
+void xbox_path_disc_canonical_name(WCHAR *name, size_t cap);   /* the disc's files in a fixed order */
+/* rollback.97: sizes of the disc's files, compared when netplay connects */
+uint32_t xbox_path_disc_fingerprint(void);
+/* rollback.99: HDD\\E\\TDATA\\<title>\\DOA3SAVE.DAT, whatever E: maps to */
+void xbox_path_offline_save(WCHAR *out, size_t cap);
 
 /* ============================================================================
  * Pool Allocator (kernel_pool.c)
@@ -681,6 +711,8 @@ VOID    __stdcall xbox_HalInitiateShutdown(void);
 BOOLEAN __stdcall xbox_HalIsResetOrShutdownPending(void);
 
 KIRQL   __fastcall xbox_KfRaiseIrql(KIRQL NewIrql);
+KIRQL xbox_current_irql(void);
+KIRQL xbox_set_irql(KIRQL irql);
 VOID    __fastcall xbox_KfLowerIrql(KIRQL NewIrql);
 KIRQL   __stdcall xbox_KeRaiseIrqlToDpcLevel(void);
 

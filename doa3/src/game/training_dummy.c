@@ -5,6 +5,7 @@
 #include "free_camera.h"
 #include "ui/doa3_ui.h"
 #include <string.h>
+#include <stdlib.h>
 #include <stdio.h>
 
 /* 3.1 Sparring already implements guard, counter-action and counter-hit
@@ -58,6 +59,16 @@ static unsigned char s_ctrl_old_port, s_ctrl_old_human;
 static int s_partner_modified;
 static unsigned s_partner_side;
 static unsigned char s_partner_old_port, s_partner_old_two;
+/* rollback.161: before FIGHT (phase 1) the input code reads the active
+ * fighter from the side's main port 0x30E3F4[side] whoever it is, so a
+ * partner left in from the last fight (member 0x59CF5B[side] == side + 2)
+ * was driven by the chooser until FIGHT (Matt's Time Attack Tag test).
+ * Then the main port is pointed at the partner's controller too.
+ * rollback.162: a fight's first GET READY is phase 0 (Matt's rb161 test), so
+ * in Time Attack and Survival the hand-off covers phase 0 too.
+ * rollback.166: and the swap is for phase 0 only: phase 1 is the fight. */
+static int s_partner_main_modified;
+static unsigned char s_partner_old_main;
 /* Held Stagger Escape values (0.1.12). */
 static int s_stagger_hold[2];
 static float s_stagger_value[2] = { 1.0f, 1.0f };
@@ -66,12 +77,58 @@ static float s_stagger_value[2] = { 1.0f, 1.0f };
  * saw Tag Sparring (Matt's log: mode bytes 0x5A2858/0x596A33 read 1/11 on
  * its menus, singles fights 7/7). Any of the two mode bytes being 11, or
  * Sparring with the tag flag 0xC59866 (what the input code itself checks). */
-static int tag_sparring(void)
+static int sparring_is_tag(void)
 {
-    if (netplay_active()) return 0;
     if (MEM8(0x5A2858)==11 || MEM8(0x596A33)==11) return 1;
     return MEM8(0x5A2858)==7 && MEM8(0xC59866)!=0;
 }
+static int tag_sparring(void)
+{
+    if (netplay_active()) return 0;
+    return sparring_is_tag();
+}
+
+/* rollback.156: a Co-Op netplay session (netboot_coop, the host's choice):
+ * the other player takes the dummy in Sparring, or the partner in Tag
+ * Sparring, through the same hand-off as a second controller offline. Only
+ * the hand-off: recording and the other Sparring tools stay off in netplay.
+ * Its controller is the other guest port (0 host, 1 joiner) from the one
+ * that chose Sparring. Everything it decides comes from guest memory, the
+ * same on both games and through a resim; the values it puts back at the
+ * end of the input window are constant for the fight, so a rollback inside
+ * the window leaves the same memory on both games. */
+static int coop_on(void)
+{
+#if defined(DOA3_XBE_ID_JAPAN)
+    extern int netboot_coop(void);
+    static int s_test=-1;   /* rollback.160: DOA3_COOP_TEST=1 tries it offline */
+    if (s_test<0) { const char *v=getenv("DOA3_COOP_TEST"); s_test=v && *v && strcmp(v,"0") ? 1 : 0; }
+    return netplay_active() ? netboot_coop() : s_test;
+#else
+    return 0;
+#endif
+}
+static int coop_sparring(void)
+{
+    return coop_on() && (MEM8(0x5A2858)==7 || MEM8(0x5A2858)==11);
+}
+/* rollback.160: Time Attack Tag (3) and Survival Tag (5), by the battle mode
+ * 0x596A33 and IsTagMode 0xC59866. The human side there is 0x598AF2 (set
+ * by the select, 0xCA620: 0 when side 0 is human). */
+static int coop_tag_run(void)
+{
+    unsigned m=MEM8(0x596A33);
+    return coop_on() && MEM8(0xC59866) && (m==3 || m==5);
+}
+/* the other player's port, or -1 */
+static int coop_port_for(unsigned human)
+{
+    unsigned hp;
+    if (human>=2) return -1;
+    hp=MEM8(0x30E3F4+human);
+    return hp==0 ? 1 : hp==1 ? 0 : -1;
+}
+static int coop_port(void) { return coop_port_for(MEM8(0xC58E47)); }
 
 int training_available(void)
 {
@@ -82,10 +139,10 @@ int training_available(void)
 #endif
 }
 
-int training_can_record(void)
+/* Singles Sparring with the fight running and the dummy on the CPU. */
+static int singles_ready(void)
 {
-    if (!training_available() || MEM8(0xC59866) || MEM8(0xC58E49) ||
-        MEM8(0xC58E3A) || free_camera_enabled()) return 0;
+    if (MEM8(0xC59866) || MEM8(0xC58E49) || MEM8(0xC58E3A) || free_camera_enabled()) return 0;
     unsigned human=MEM8(0xC58E47), dummy=MEM8(0xC58E48);
     unsigned phase=MEM8(0x596A37);
     return (phase==1 || phase==2) && human<2 && dummy==(human^1) &&
@@ -93,8 +150,30 @@ int training_can_record(void)
         MEM8(0x59CF58+dummy*0x68)==0 && MEM8(0x30E3F4+human)<4;
 }
 
+/* rollback.182: Co-Op Sparring: the dummy's human flag may be set by the
+ * select now that the dummy's player is in its list (0xCA620 marks every
+ * active record's side human); the hand-off sets it each input window
+ * anyway. */
+static int singles_ready_coop(void)
+{
+    if (MEM8(0xC59866) || MEM8(0xC58E49) || MEM8(0xC58E3A) || free_camera_enabled()) return 0;
+    unsigned human=MEM8(0xC58E47), dummy=MEM8(0xC58E48);
+    unsigned phase=MEM8(0x596A37);
+    return (phase==1 || phase==2) && human<2 && dummy==(human^1) &&
+        MEM8(0x59CF58+human*0x68)==1 && MEM8(0x30E3F4+human)<4;
+}
+
+int training_can_record(void)
+{
+    return training_available() && singles_ready();
+}
+
 static void control_end(void)
 {
+    if (s_partner_main_modified) {
+        MEM8(0x30E3F4+s_partner_side)=s_partner_old_main;
+        s_partner_main_modified=0;
+    }
     if (s_partner_modified) {
         MEM8(0x30E3F6+s_partner_side)=s_partner_old_port;
         MEM8(0x596A40+s_partner_side)=s_partner_old_two;
@@ -195,6 +274,76 @@ int training_human_side(void)
     return human<2 ? (int)human : -1;
 }
 
+/* rollback.427: the guest port driving the life bar of side `side` (0
+ * left, 1 right) for the netplay name tags, or -1 (a CPU). The side's
+ * record +3 is the member on point (side + 2: the tag partner); its port is
+ * 0x30E3F4[side + 2 * member]. A Co-Op session's other player drives the
+ * Sparring dummy or the tag partner through a hand-off that puts the ports
+ * back after each input window, so that player's port comes from
+ * coop_port_for, as the hand-off itself does. */
+int training_side_port(int side)
+{
+#if defined(DOA3_XBE_ID_JAPAN)
+    unsigned rec, port, partner, human;
+    if (side<0 || side>1) return -1;
+    rec=0x59CF58+(unsigned)side*0x68;
+    partner=MEM8(0xC59866) && MEM8(rec+3)==(unsigned)side+2;
+    if (coop_on()) {
+        human=coop_tag_run() ? MEM8(0x598AF2) : MEM8(0xC58E47);
+        if (human<2) {
+            if (coop_tag_run() && (unsigned)side==human && partner) return coop_port_for(human);
+            if (coop_sparring() && !MEM8(0xC59866) && (unsigned)side==(human^1)) return coop_port_for(human);
+        }
+    }
+    if (MEM8(rec)!=1) return -1;
+    port=MEM8(0x30E3F4+(partner && MEM8(0x596A40+side) ? side+2 : side));
+    return port<4 ? (int)port : -1;
+#else
+    (void)side;
+    return -1;
+#endif
+}
+
+/* rollback.427: a fight's phase 0x596A37 (0 GET READY ... 3; 4 and 5 come
+ * at its end), for drawing over the life bars */
+int training_fight_phase(void)
+{
+#if defined(DOA3_XBE_ID_JAPAN)
+    return MEM8(0x596A37);
+#else
+    return -1;
+#endif
+}
+
+/* rollback.430: whether a fight is on screen, for the name tags (Matt: the
+ * host's name stayed up on the main menu and the stage select, where the
+ * phase byte keeps its last value). The fight logic step 0xB9980 marks the
+ * frame (training_fight_tick); a fight is live from that until Character
+ * Select runs (training_fight_reset), its phase passes 3, or the step stops
+ * for a second without a paused spectator view or replay holding it. */
+static unsigned s_fight_frame;
+static int s_fight_on;
+void training_fight_tick(void)
+{
+    extern unsigned g_doa3_frames_presented;
+    s_fight_frame = g_doa3_frames_presented;
+    s_fight_on = 1;
+}
+void training_fight_reset(void) { s_fight_on = 0; }
+/* rollback.461: a fight has run since Character Select, with no time limit
+ * (the game's pause menu stops the fight step but keeps the HUD up) */
+int training_fight_started(void) { return s_fight_on; }
+int training_fight_live(void)
+{
+    extern unsigned g_doa3_frames_presented;
+    extern int netboot_view_paused(void);
+    int phase = training_fight_phase();
+    if (!s_fight_on) return 0;
+    if (phase < 0 || phase > 3) { s_fight_on = 0; return 0; }
+    if (g_doa3_frames_presented - s_fight_frame > 60u && !netboot_view_paused()) { s_fight_on = 0; return 0; }
+    return 1;
+}
+
 int training_port_connected(int port)
 {
     /* The game's open-device mask: set while a pad is plugged into the port. */
@@ -263,22 +412,25 @@ static void stagger_apply(void)
  * back -- the same way the dummy is handed to a controller in singles. */
 static int partner_begin(void)
 {
-    int port=s_ctrl_port;
+    int run=coop_tag_run();
+    int coop=run || coop_sparring();
+    int port, enabled=coop ? 1 : s_ctrl_enabled;
     unsigned human, phase;
-    if (!tag_sparring()) return 0;             /* not Tag Sparring: singles rules */
-    human=MEM8(0xC58E47); phase=MEM8(0x596A37);
+    if (!run && (coop ? !sparring_is_tag() : !tag_sparring())) return 0;   /* not Tag Sparring: singles rules */
+    human=run ? MEM8(0x598AF2) : MEM8(0xC58E47); phase=MEM8(0x596A37);
+    port=coop ? coop_port_for(human) : s_ctrl_port;
     {   static unsigned s_logged_phase=99;
         if (phase!=s_logged_phase) {
             s_logged_phase=phase;
             fprintf(stderr, "[SPARRING] tag: phase %u mode %u/%u tag %u human %u ports %u %u %u %u two %u %u member %u %u on %d port %d\n",
                     phase, MEM8(0x5A2858), MEM8(0x596A33), MEM8(0xC59866), human,
                     MEM8(0x30E3F4), MEM8(0x30E3F5), MEM8(0x30E3F6), MEM8(0x30E3F7),
-                    MEM8(0x596A40), MEM8(0x596A41), MEM8(0x59CF5B), MEM8(0x59CFC3), s_ctrl_enabled, port);
+                    MEM8(0x596A40), MEM8(0x596A41), MEM8(0x59CF5B), MEM8(0x59CFC3), enabled, port);
             fflush(stderr);
         }
     }
-    if (!s_ctrl_enabled || human>=2 ||
-        (phase!=1 && phase!=2) || port==MEM8(0x30E3F4+human) || !training_port_connected(port)) {
+    if (!enabled || human>=2 || port<0 ||
+        (phase>2 && !run) || (phase==0 && !run) || port==MEM8(0x30E3F4+human) || !training_port_connected(port)) {
         s_ctrl_active=0; return 1;
     }
     s_partner_side=human;
@@ -286,26 +438,171 @@ static int partner_begin(void)
     s_partner_old_two=MEM8(0x596A40+human);
     MEM8(0x30E3F6+human)=(unsigned char)port;
     MEM8(0x596A40+human)=1;
-    s_partner_modified=1;
+    /* rollback.165: in Time Attack / Survival Tag the flag and the partner
+     * port stay set (as Tag Battle keeps them): the replay and WINNER skips
+     * (phases 3-5) and other checks outside the input window read the
+     * partner's pad from them (Matt: only the primary could skip). The run's
+     * mode setup clears them for the next mode (0xD65A0, 0xD8CE0). */
+    s_partner_modified=run ? 0 : 1;
+    /* rollback.166: phase 0 only. Phase 1 is the fight itself (rb165's
+     * [TAGIN] log: tags at phase 1, no phase 2 until the round ends); the
+     * swap there made the waiting slot 0 read the partner's pad too, so
+     * the primary could not tag back in. */
+    if (phase==0 && MEM8(0x59CF5B+human*0x68)==human+2) {
+        s_partner_old_main=MEM8(0x30E3F4+human);
+        MEM8(0x30E3F4+human)=(unsigned char)port;
+        s_partner_main_modified=1;
+        {   static unsigned s_said_phase=99;
+            if (s_said_phase!=phase) {
+                s_said_phase=phase;
+                fprintf(stderr, "[SPARRING] phase %u: the partner starts, so the main port %u is the Player %d controller too\n",
+                        phase, human, port+1);
+                fflush(stderr);
+            }
+        }
+    }
+    if (run) {
+        /* rollback.164: diagnostics for the tag-in from the primary while the
+         * partner is in (Matt's netplay test: only the partner could tag the
+         * primary back in). The inactive fighter's tag request is read in
+         * 0x12470 from 0x30E3F4[slot], slot = the side's FighterIndex (+3),
+         * flipped by 2 when 0x59CF44[side*5] == 0x588838[side*5]. Log those
+         * whenever they change. */
+        static unsigned s_last=0xFFFFFFFFu;
+        unsigned rec=0x59CF58+human*0x68;
+        unsigned key=MEM8(rec+3) | (MEM8(0x59CF44+human*5)<<8) | (MEM8(0x588838+human*5)<<16) |
+                     (MEM8(0x596A34)<<24);
+        if (key!=s_last) {
+            s_last=key;
+            fprintf(stderr, "[COOP] phase %u side %u: index %u loaded %u first pick %u (588839 %u) 596A34 %u -> active slot %u, waiting slot %u; ports %u %u\n",
+                    phase, human, MEM8(rec+3), MEM8(0x59CF44+human*5), MEM8(0x588838+human*5),
+                    MEM8(0x588839+human*5), MEM8(0x596A34),
+                    MEM8(rec+3) ^ (MEM8(0x59CF44+human*5)!=MEM8(0x588838+human*5) ? 2u : 0u),
+                    MEM8(rec+3) ^ (MEM8(0x59CF44+human*5)==MEM8(0x588838+human*5) ? 2u : 0u),
+                    MEM8(0x30E3F4+human), MEM8(0x30E3F6+human));
+            fflush(stderr);
+        }
+    }
     if (!s_ctrl_active) {
-        fprintf(stderr, "[SPARRING] Tag Sparring: partner on the Player %d controller (side %u)\n", port+1, human);
+        fprintf(stderr, "[SPARRING] %s: partner on the Player %d controller (side %u)%s\n",
+                run ? (MEM8(0x596A33)==3 ? "Time Attack Tag" : "Survival Tag") : "Tag Sparring", port+1, human,
+                coop ? ", Co-Op" : "");
         fflush(stderr);
     }
     s_ctrl_active=1;
     return 1;
 }
 
+/* rollback.163: START from the Co-Op partner in Time Attack / Survival Tag.
+ * The pause check 0x8A2E0 looks at a side's partner pad only when its
+ * two-humans flag is set, and the join check 0x88910 (NEW CHALLENGER)
+ * takes any pad not claimed in 0xC5985C. Both run outside the input
+ * window, so the partner's START opened a challenge (Matt's test). For each
+ * call the hand-off's flag and partner port are set, and the partner's pad
+ * marked claimed, as Tag Battle has them, then put back. pause = 1 for
+ * 0x8A2E0 (fight phases only), 0 for 0x88910 (whenever the run is on). */
+static int s_wrap_on;
+static unsigned s_wrap_side, s_wrap_port;
+static unsigned char s_wrap_two, s_wrap_partner, s_wrap_claimed;
+static int s_wrap_human_on;
+static unsigned s_wrap_dummy;
+static unsigned char s_wrap_dummy_human, s_wrap_dummy_port;
+void training_coop_start_begin(int pause)
+{
+    unsigned human, phase;
+    int port;
+    s_wrap_on=0;
+    s_wrap_human_on=0;
+    /* rollback.184: Co-Op Singles Sparring. The pause check reads only the
+     * human fighters' pads (IsHuman, 0x59CF58 + side * 0x68), and the
+     * dummy's side is human for the input window only, so its player could
+     * not pause (Matt: only the Player 1 side paused, whoever chose). For
+     * the call the dummy's side is human, its port its player's. */
+    if (pause && coop_sparring() && !sparring_is_tag()) {
+        unsigned dummy;
+        human=MEM8(0xC58E47); phase=MEM8(0x596A37);
+        if (human>=2 || phase>2) return;
+        dummy=human^1;
+        port=coop_port_for(human);
+        if (port<0 || !training_port_connected(port)) return;
+        s_wrap_dummy=dummy;
+        s_wrap_dummy_human=MEM8(0x59CF58+dummy*0x68);
+        s_wrap_dummy_port=MEM8(0x30E3F4+dummy);
+        MEM8(0x59CF58+dummy*0x68)=1;
+        MEM8(0x30E3F4+dummy)=(unsigned char)port;
+        s_wrap_human_on=1;
+        return;
+    }
+    if (!coop_tag_run()) return;
+    human=MEM8(0x598AF2); phase=MEM8(0x596A37);
+    if (pause && phase>2) return;
+    port=coop_port_for(human);
+    if (human>=2 || port<0 || !training_port_connected(port)) return;
+    s_wrap_side=human; s_wrap_port=(unsigned)port;
+    s_wrap_two=MEM8(0x596A40+human);
+    s_wrap_partner=MEM8(0x30E3F6+human);
+    s_wrap_claimed=MEM8(0xC5985C+port);
+    MEM8(0x596A40+human)=1;
+    MEM8(0x30E3F6+human)=(unsigned char)port;
+    MEM8(0xC5985C+port)=1;
+    s_wrap_on=1;
+}
+/* rollback.167: back to the character select from the pause in Co-Op Time
+ * Attack / Survival Tag. 0xCAAA0 rebuilds the select from the controller
+ * list and, with 0x596A40[side] set, takes Tag Battle's two-human path for
+ * that side, which the one-chooser select does not support (rb158/159):
+ * the chooser's cursor drove the partner pick and the partner came out as
+ * Zack or random (Matt and puppy). rb165 leaves the flag set for the run, so
+ * put the side back to the one-controller setup first (as 0xD8CE0 has it:
+ * no two-humans flag, the partner slot on the chooser); the hand-off sets
+ * them again in the next fight. */
+void training_coop_select_reset(void)
+{
+    unsigned human;
+    if (!coop_tag_run()) return;
+    human=MEM8(0x598AF2);
+    if (human>=2) return;
+    if (MEM8(0x596A40+human) || MEM8(0x30E3F6+human)!=MEM8(0x30E3F4+human)) {
+        fprintf(stderr, "[COOP] back to the character select: side %u to one controller again\n", human);
+        fflush(stderr);
+    }
+    MEM8(0x596A40+human)=0;
+    MEM8(0x30E3F6+human)=MEM8(0x30E3F4+human);
+}
+void training_coop_start_end(void)
+{
+    if (s_wrap_human_on) {
+        MEM8(0x30E3F4+s_wrap_dummy)=s_wrap_dummy_port;
+        MEM8(0x59CF58+s_wrap_dummy*0x68)=s_wrap_dummy_human;
+        s_wrap_human_on=0;
+    }
+    if (!s_wrap_on) return;
+    MEM8(0xC5985C+s_wrap_port)=s_wrap_claimed;
+    MEM8(0x30E3F6+s_wrap_side)=s_wrap_partner;
+    MEM8(0x596A40+s_wrap_side)=s_wrap_two;
+    s_wrap_on=0;
+}
+
 static void control_begin(void)
 {
-    int port=s_ctrl_port;
+    int coop=coop_sparring();
+    int port=coop ? coop_port() : s_ctrl_port;
     if (partner_begin()) return;
     /* The overlay being open does not matter (0.1.14): only recording
      * stops with it, since the recorder reads the player's own pad. */
-    int want=s_ctrl_enabled && s_mode==TRAINING_IDLE && training_can_record() &&
-             port!=training_human_port() && training_port_connected(port);
+    int want=coop ? (port>=0 && singles_ready_coop() && port!=(int)MEM8(0x30E3F4+MEM8(0xC58E47)) &&
+                     training_port_connected(port))
+                  : (s_ctrl_enabled && s_mode==TRAINING_IDLE && training_can_record() &&
+                     port!=training_human_port() && training_port_connected(port));
     if (!want) { s_ctrl_active=0; return; }
     s_ctrl_dummy=MEM8(0xC58E47)^1;
-    if (!s_ctrl_active) {
+    if (coop && !s_ctrl_active) {
+        fprintf(stderr, "[SPARRING] Co-Op: dummy on the Player %d controller (side %u)\n", port+1, s_ctrl_dummy);
+        fflush(stderr);
+    }
+    /* Not in netplay: whether it was handed over last frame is this game's
+     * own state, which a resim does not repeat. */
+    if (!s_ctrl_active && !coop) {
         /* Taking over from the CPU: drop its pending command history, as
          * recording does. */
         memset((void *)XBOX_PTR(0x4DA1D0+s_ctrl_dummy*0x82),0,0x82);

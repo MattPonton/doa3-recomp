@@ -430,9 +430,19 @@ VOID __stdcall xbox_WRITE_PORT_BUFFER_USHORT(PUSHORT Port, PUSHORT Buffer, ULONG
  * NtSetSystemTime - we don't actually change the system clock, just log it.
  * ============================================================================ */
 
+extern volatile int g_xbox_det_active;
+extern uint64_t xbox_det_filetime(void);
+
 NTSTATUS __stdcall xbox_NtSetSystemTime(PLARGE_INTEGER SystemTime, PLARGE_INTEGER PreviousTime)
 {
-    if (PreviousTime)
+    /* rollback.70: on the controlled clock the previous time is the session
+     * clock's, like KeQuerySystemTime's: the host's real date was left on
+     * the guest's main stack (0xCFF808.., the one difference between two
+     * PCs' runs besides the controllers). */
+    (void)SystemTime;
+    if (PreviousTime && g_xbox_det_active)
+        PreviousTime->QuadPart = (LONGLONG)xbox_det_filetime();
+    else if (PreviousTime)
         GetSystemTimeAsFileTime((LPFILETIME)PreviousTime);
 
     xbox_log(XBOX_LOG_WARN, XBOX_LOG_HAL,

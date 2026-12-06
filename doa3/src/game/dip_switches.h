@@ -23,15 +23,22 @@ typedef enum {             /* in General tab display order (1.0.0) */
     DIP_REPLAY_FINAL_ONLY,  /* the KO replay only after the match's last round */
     DIP_WINNER_FINAL_ONLY,  /* the winner's pose only after the match's last round */
     DIP_UNLOCK_ALL,         /* menus show everything unlocked; the save is unchanged (1.0.2) */
+    DIP_SKIP_BOOT,          /* rollback.155: straight to PRESS START at boot (the legal
+                             * text, TECMO logo, Team NINJA and first opening movie;
+                             * rb149-154 had a switch for each); always on in netplay */
     DIP_COUNT
 } dip_switch;
 
+/* rollback.67: 1 in the netplay profile, where dip_get returns the profile's
+ * fixed values (dip_set still changes the player's own, for later). */
+int dip_netplay_fixed(void);
 /* ini key, UI label and tooltip for a switch. */
 const char *dip_key(dip_switch d);
 const char *dip_label(dip_switch d);
 const char *dip_help(dip_switch d);
 
 int  dip_get(dip_switch d);           /* loads the ini on first use */
+int  dip_get_own(dip_switch d);       /* rollback.149: the player's own setting, also in netplay */
 int  dip_hidden(dip_switch d);        /* always-on fix: not listed, not saved (1.0.0) */
 void dip_set(dip_switch d, int on);   /* takes effect immediately */
 void dip_reset(void);                 /* all off */

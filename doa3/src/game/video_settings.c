@@ -1,8 +1,10 @@
 /**
  * Video settings (see video_settings.h).
  */
+#include "window_host.h"   /* rollback.449 */
 #include "exe_path.h"
 #include <windows.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -18,10 +20,18 @@ extern ptrdiff_t g_xbox_mem_offset;
 static int g_window_mode = VIDEO_BORDERLESS;
 static int g_aspect      = VIDEO_ASPECT_16_9;
 static int g_scale       = 3;
+static volatile int g_movie_full_range;   /* read by the movie decode thread */
+static int g_monitor;   /* rollback.369: 0 the window's screen, else Windows' display number */
 
 int video_get_window_mode(void) { return g_window_mode; }
 int video_get_aspect(void)      { return g_aspect; }
 int video_get_scale(void)       { return g_scale; }
+int video_get_movie_full_range(void) { return g_movie_full_range; }
+void video_set_movie_full_range(int on) { g_movie_full_range = on ? 1 : 0; }
+static int g_reflection_scale = 1;
+static int valid_reflection_scale(int s) { return s == 2 || s == 4 || s == 8 ? s : 1; }
+int video_get_reflection_scale(void) { return g_reflection_scale; }
+void video_set_reflection_scale(int scale) { g_reflection_scale = valid_reflection_scale(scale); }
 
 static int valid_aspect(int aspect)
 {
@@ -84,27 +94,45 @@ int video_settings_load(void)
         legacy == 0 ? VIDEO_ASPECT_4_3_ANAMORPHIC : VIDEO_ASPECT_16_9, p);
     int sc = (int)GetPrivateProfileIntA("Video", "InternalResolution", 3, p);
     g_window_mode = (wm == VIDEO_WINDOWED) ? VIDEO_WINDOWED : VIDEO_BORDERLESS;
+    {   /* rollback.199: DOA3_ASPECT=0..4 for a test run (replays at several
+         * aspect ratios from a batch file); not saved unless changed in the menu */
+        const char *e = getenv("DOA3_ASPECT");
+        if (e && e[0] >= '0' && e[0] <= '4' && !e[1]) ar = e[0] - '0';
+    }
     g_aspect      = valid_aspect(ar);
-    g_scale       = (sc >= 1 && sc <= 4) ? sc : 3;
+    g_scale       = (sc >= 1 && sc <= 5) ? sc : 3;   /* rollback.198: 5x */
+    g_movie_full_range = GetPrivateProfileIntA("Video", "MovieColors", 0, p) == 1;
+    g_reflection_scale = valid_reflection_scale((int)GetPrivateProfileIntA("Video", "ReflectionResolution", 1, p));
+    g_monitor = (int)GetPrivateProfileIntA("Video", "Monitor", 0, p);   /* rollback.369 */
+    if (g_monitor < 0 || g_monitor > 64) g_monitor = 0;
     return GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES;
 }
 
 int video_settings_save(void)
 {
     const char *p = doa3_settings_ini_path();
-    char aspect[16];
+    char aspect[16], mon[16];
     _snprintf_s(aspect, sizeof(aspect), _TRUNCATE, "%d", g_aspect);
+    _snprintf_s(mon, sizeof(mon), _TRUNCATE, "%d", g_monitor);
     /* WindowMode: 0 = windowed, 1 = borderless fullscreen.
      * AspectRatio: Full 4:3, Anamorphic 4:3, 16:9, 21:9, 32:9 (0..4).
      * Keep Widescreen for older builds: 0 = either 4:3 mode, 1 = wider.
-     * InternalResolution: 1 = 480 lines, 2 = 960, 3 = 1440, 4 = 1920. */
+     * InternalResolution: 1 = 480 lines, 2 = 960, 3 = 1440, 4 = 1920, 5 = 2400.
+     * MovieColors: 0 = Limited (video levels), 1 = Full.
+     * ReflectionResolution: 1, 2, 4 or 8 times the Xbox's reflection size.
+     * Monitor: 0 = the screen the window is on, N = Windows' display N. */
     return WritePrivateProfileStringA("Video", "WindowMode",
                                       g_window_mode ? "1" : "0", p) &&
            WritePrivateProfileStringA("Video", "Widescreen",
                                       g_aspect <= VIDEO_ASPECT_4_3_ANAMORPHIC ? "0" : "1", p) &&
            WritePrivateProfileStringA("Video", "AspectRatio", aspect, p) &&
            WritePrivateProfileStringA("Video", "InternalResolution",
-                                      g_scale == 4 ? "4" : g_scale == 3 ? "3" : g_scale == 2 ? "2" : "1", p);
+                                      g_scale == 5 ? "5" : g_scale == 4 ? "4" : g_scale == 3 ? "3" : g_scale == 2 ? "2" : "1", p) &&
+           WritePrivateProfileStringA("Video", "MovieColors", g_movie_full_range ? "1" : "0", p) &&
+           WritePrivateProfileStringA("Video", "ReflectionResolution",
+                                      g_reflection_scale == 8 ? "8" : g_reflection_scale == 4 ? "4" :
+                                      g_reflection_scale == 2 ? "2" : "1", p) &&
+           WritePrivateProfileStringA("Video", "Monitor", mon, p);
 }
 
 /* 480 lines at 1x. The translator maps every guest vertex onto whatever size
@@ -131,7 +159,7 @@ void video_guest_target_size(int aspect, unsigned *w, unsigned *h)
 void video_set_scale(int scale)
 {
     /* Applied at the next frame boundary, like the aspect. */
-    g_scale = (scale >= 1 && scale <= 4) ? scale : 3;
+    g_scale = (scale >= 1 && scale <= 5) ? scale : 3;
 }
 
 /* XC_VIDEO dword: XGetVideoFlags returns (value >> 16) & 0x5F, and
@@ -192,12 +220,76 @@ void video_sync_guest_widescreen(void)
 #endif
 }
 
+/* rollback.369: the displays, by Windows' number (\\.\DISPLAYn) */
+typedef struct { int want, n; HMONITOR found; int nums[16]; char labels[16][64]; } MonEnum;
+static int display_number(const char *dev)
+{
+    const char *p = strstr(dev, "DISPLAY");
+    return p ? atoi(p + 7) : 0;
+}
+static BOOL CALLBACK mon_cb(HMONITOR h, HDC dc, LPRECT r, LPARAM lp)
+{
+    MonEnum *e = (MonEnum *)lp;
+    MONITORINFOEXA mi;
+    int num;
+    (void)dc; (void)r;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoA(h, (MONITORINFO *)&mi)) return TRUE;
+    num = display_number(mi.szDevice);
+    if (e->want && num == e->want) e->found = h;
+    if (e->n < 16) {
+        e->nums[e->n] = num;
+        _snprintf_s(e->labels[e->n], 64, _TRUNCATE, "Display %d: %ld x %ld%s", num,
+                    mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+                    (mi.dwFlags & MONITORINFOF_PRIMARY) ? ", main" : "");
+        e->n++;
+    }
+    return TRUE;
+}
+int video_list_monitors(int *nums, char (*labels)[64], int max)
+{
+    MonEnum e;
+    int i, k;
+    memset(&e, 0, sizeof e);
+    EnumDisplayMonitors(NULL, NULL, mon_cb, (LPARAM)&e);
+    for (i = 1; i < e.n; i++)   /* by number */
+        for (k = i; k > 0 && e.nums[k - 1] > e.nums[k]; k--) {
+            int t = e.nums[k]; char l[64];
+            e.nums[k] = e.nums[k - 1]; e.nums[k - 1] = t;
+            memcpy(l, e.labels[k], 64); memcpy(e.labels[k], e.labels[k - 1], 64); memcpy(e.labels[k - 1], l, 64);
+        }
+    for (i = 0; i < e.n && i < max; i++) { nums[i] = e.nums[i]; memcpy(labels[i], e.labels[i], 64); }
+    return i < max ? i : max;
+}
+int video_get_monitor(void) { return g_monitor; }
+void video_set_monitor(int n)
+{
+    g_monitor = n > 0 ? n : 0;
+    video_apply_window_mode(d3d8_GetHWND(), g_window_mode);
+}
+
 void video_apply_window_mode(HWND hwnd, int mode)
 {
     MONITORINFO mi;
     HMONITOR mon;
     if (!hwnd) return;
+    {   /* rollback.449: inside the window host (window_host.c) the host's own
+         * window takes the mode, size and screen; it sizes this one to fit */
+        HWND root = GetAncestor(hwnd, GA_ROOT);
+        if (root && root != hwnd) {
+            PostMessageA(root, DOA3_HOST_MSG_WINMODE, (WPARAM)((unsigned)mode | ((unsigned)g_aspect << 8)), (LPARAM)g_monitor);
+            return;
+        }
+    }
     mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+    if (g_monitor) {   /* rollback.369: the chosen display, when connected */
+        MonEnum e;
+        memset(&e, 0, sizeof e);
+        e.want = g_monitor;
+        EnumDisplayMonitors(NULL, NULL, mon_cb, (LPARAM)&e);
+        if (e.found) mon = e.found;
+    }
     memset(&mi, 0, sizeof(mi));
     mi.cbSize = sizeof(mi);
     if (!GetMonitorInfoA(mon, &mi)) return;
@@ -220,6 +312,15 @@ void video_apply_window_mode(HWND hwnd, int mode)
                      r.right - r.left, r.bottom - r.top,
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
+}
+
+/* rollback.449: the window host applies a game's mode to its window */
+void video_host_apply(int mode, int aspect, int monitor, HWND host)
+{
+    g_window_mode = (mode == VIDEO_WINDOWED) ? VIDEO_WINDOWED : VIDEO_BORDERLESS;
+    g_aspect = valid_aspect(aspect);
+    g_monitor = monitor > 0 && monitor <= 64 ? monitor : 0;
+    video_apply_window_mode(host, g_window_mode);
 }
 
 void video_set_window_mode(int mode)
