@@ -1781,7 +1781,8 @@ auto UpdateDeviceParams(gsl::not_null<al::Device*> device,
          * configuration in aluInitEffectPanning.
          */
         std::ranges::for_each(context->mEffectSlotClusters
-            | std::views::transform(&ContextBase::EffectSlotCluster::operator*)
+            /* doa3 2.0.0: a lambda, not &unique_ptr::operator* (MSVC 14.52's STL rejects the member pointer) */
+            | std::views::transform([](ContextBase::EffectSlotCluster const &cluster) -> std::array<EffectSlotBase,4>& { return *cluster; })
             | std::views::join, [](EffectSlotBase &slot)
         {
             slot.mWetBuffer.clear();
