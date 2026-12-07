@@ -46,6 +46,8 @@ extern "C" const char *ds4_model_name(int slot);   /* input/ds4_device.c */
 extern "C" {
 #include "../game/xiso_extract.h"
 #include "../game/doa3pp.h"   /* rollback.437 */
+#include "../game/doa2u_stage.h"   /* rollback.480: datahdd.afs (Yozakura) */
+#include "../game/doa2u_xbe.h"     /* rollback.480: DOA2.xbe (DOA2U's own tables) */
 const WCHAR *xbox_path_disc_dir(void);
 const WCHAR *xbox_path_doa2u_dir(void);   /* rollback.436 */
 int doa3_window_foreground(HWND h);       /* window_host.c, rollback.449 */
@@ -2155,16 +2157,30 @@ volatile LONG g_state = IDLE;
 int g_remove_confirm;   /* the "Remove imported costumes" row's question (pm::Confirm), as Quit's */
 XisoProgress g_prog;
 char g_err[512];
-int g_imported = -1;   /* doa2u_imported(), cached; -1 = not checked yet */
+int g_imported = -1;   /* Imported(), cached; -1 = not checked yet */
+int g_costumes;        /* doa2u_imported(), cached by Imported() (rollback.480) */
+
+/* rollback.480: the costumes' two archives and the stages' (datahdd.afs,
+ * DOA2U's Yozakura): imported means all three are there. */
+int Imported() { g_costumes = doa2u_imported(); return g_costumes && doa2u_stage_imported(); }
 
 DWORD WINAPI Worker(LPVOID)
 {
     WCHAR file[MAX_PATH] = { 0 };
     OPENFILENAMEW ofn;
-    static const XisoWanted kWant[2] = {
+    static const XisoWanted kAll[4] = {
         { DOA2U_DISC_DIR "\\" DOA2U_HDD2_NAME, DOA2U_HDD2_SIZE, DOA2U_HDD2_FNV },
         { DOA2U_DISC_DIR "\\" DOA2U_DVD_NAME,  DOA2U_DVD_SIZE,  DOA2U_DVD_FNV },
+        { DOA2U_DISC_DIR "\\" DOA2U_HDD_NAME,  DOA2U_HDD_SIZE,  DOA2U_HDD_FNV },   /* rollback.480 */
+        { DOA2U_XBE_NAME, DOA2U_XBE_SIZE, DOA2U_XBE_FNV },   /* rollback.480: DOA2U's tables, read at run time */
     };
+    /* rollback.480: only what is missing, so costumes imported before the
+     * stage was added take just datahdd.afs (267 MB) and DOA2.xbe */
+    XisoWanted want[4];
+    int nwant = 0;
+    if (!doa2u_imported()) { want[nwant++] = kAll[0]; want[nwant++] = kAll[1]; }
+    if (!doa2u_stage_archive_imported()) want[nwant++] = kAll[2];
+    if (!doa2u_xbe_imported()) want[nwant++] = kAll[3];
     HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     memset(&ofn, 0, sizeof ofn);
     ofn.lStructSize = sizeof ofn;
@@ -2180,11 +2196,12 @@ DWORD WINAPI Worker(LPVOID)
         memset(&g_prog, 0, sizeof g_prog);
         InterlockedExchange(&g_state, COPYING);
         CreateDirectoryW(xbox_path_doa2u_dir(), NULL);   /* rollback.436: HDD\\D_2U */
-        ok = xiso_import(file, kWant, 2, xbox_path_doa2u_dir(), "DEAD OR ALIVE 2 ULTIMATE",
-                         &g_prog, g_err, sizeof g_err);
-        fprintf(stderr, "[DOA2U] import from the disc image: %s%s\n", ok ? "done" : "failed: ", ok ? "" : g_err);
+        ok = !nwant || xiso_import(file, want, nwant, xbox_path_doa2u_dir(), "DEAD OR ALIVE 2 ULTIMATE",
+                                   &g_prog, g_err, sizeof g_err);
+        fprintf(stderr, "[DOA2U] import of %d file(s) from the disc image: %s%s\n", nwant,
+                ok ? "done" : "failed: ", ok ? "" : g_err);
         fflush(stderr);
-        g_imported = ok ? 1 : doa2u_imported();
+        g_imported = Imported();
         InterlockedExchange(&g_state, ok ? DONE : FAILED);
     }
     if (SUCCEEDED(co)) CoUninitialize();
@@ -2207,7 +2224,7 @@ void Draw()
     char value[64];
     LONG st = g_state;
     const bool online = netboot_active() || netplay_active();
-    if (g_imported < 0) g_imported = doa2u_imported();
+    if (g_imported < 0) g_imported = Imported();
     pm::Heading("DEAD OR ALIVE 2 ULTIMATE");
     if (st == COPYING) {
         LONG64 t = g_prog.bytes_total, d = g_prog.bytes_done;
@@ -2224,32 +2241,41 @@ void Draw()
         /* 1.0.4: once imported, the row removes them, asking first as Quit
          * does (red, the question, "< NO >" / "< YES >") */
         static const char kRemoveHelp[] =
-            "Deletes the imported DEAD OR ALIVE 2 ULTIMATE costumes from storage (about 800 MB). "
-            "They stay in the costume lists until the game restarts.";
+            "Deletes the imported DEAD OR ALIVE 2 ULTIMATE costumes and stage from storage (about 1 GB). "
+            "They stay in the game until it restarts.";
         if (online) {
             g_remove_confirm = 0;
-            pm::Action("Remove imported costumes", kRemoveHelp, false, value);
-        } else if (pm::Confirm("Remove imported costumes", "Are you sure you want to remove imported costumes?", g_remove_confirm,
+            pm::Action("Remove imported costumes and stage", kRemoveHelp, false, value);
+        } else if (pm::Confirm("Remove imported costumes and stage",
+                               "Are you sure you want to remove the imported costumes and stage?", g_remove_confirm,
                                g_remove_confirm ? "Left / Right picks Yes or No." : kRemoveHelp)) {
             g_remove_confirm = 0;
             g_err[0] = 0;
-            if (doa2u_remove(g_err, sizeof g_err)) {
-                fprintf(stderr, "[DOA2U] imported costumes removed\n");
+            if (doa2u_remove(g_err, sizeof g_err) && doa2u_stage_remove(g_err, sizeof g_err)) {   /* rollback.480 */
+                fprintf(stderr, "[DOA2U] imported costumes and stage removed\n");
                 g_imported = 0;
                 InterlockedExchange(&g_state, REMOVED);
             } else {
-                fprintf(stderr, "[DOA2U] removing the imported costumes failed: %s\n", g_err);
-                g_imported = doa2u_imported();
+                fprintf(stderr, "[DOA2U] removing the imported costumes and stage failed: %s\n", g_err);
+                g_imported = Imported();
                 InterlockedExchange(&g_state, FAILED);
             }
             fflush(stderr);
         }
     } else {
         g_remove_confirm = 0;
-        if (pm::Action("Import costumes",
-                       "Imports the playable costumes from a valid DEAD OR ALIVE 2 ULTIMATE disc image. "
-                       "The costumes are listed after your unlocked DEAD OR ALIVE 3 costumes. Requires "
-                       "800 MB of free space in storage.",
+        /* rollback.480: and the stage archive; with the costumes already
+         * there, only the stage (267 MB) is copied */
+        const bool costumes = g_costumes != 0;
+        if (pm::Action(costumes ? "Import stage" : "Import costumes and stage",
+                       costumes ?
+                       "Imports THE YOZAKURA stage from a valid DEAD OR ALIVE 2 ULTIMATE disc image. The dip "
+                       "switch \"Add DOA2U's Yozakura to the stage list\" adds it to the stage list. Requires "
+                       "300 MB of free space in storage." :
+                       "Imports the playable costumes and THE YOZAKURA stage from a valid DEAD OR ALIVE 2 "
+                       "ULTIMATE disc image. The costumes are listed after your unlocked DEAD OR ALIVE 3 "
+                       "costumes; the dip switch \"Add DOA2U's Yozakura to the stage list\" adds the stage. "
+                       "Requires 1.1 GB of free space in storage.",
                        !online && st != PICKING && st != COPYING, value))
             Start();
     }

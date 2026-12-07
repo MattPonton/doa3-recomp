@@ -13,8 +13,12 @@
 0x0007F1A0  Collision pass: read-only hit/hurt volume and observed strike timing capture
 0x000B7180  Observe resolved strike hit/block reactions for recovery measurements
 0x000B9980  Sample both fighters after their native logic step for recovery measurements
-0x000E8E60  Read-only capture of stage-object collision geometry for hazard overlay
+0x000E8E60  Read-only capture of stage-object collision geometry for hazard overlay; Yozakura's tree colliders (rollback.480)
 0x000E8F60  Observe disabled/broken stage collision objects for hazard overlay
+0x000E8DC0  Stage prop count: DOA2U Yozakura's two cherry trees for stage 0x58 (yozakura.c, rollback.480)
+0x000E8FD0  Stage prop impact: Yozakura's blossom shower (yozakura.c, rollback.480)
+0x000DCED0  Stage prop hit test: Yozakura's trees as wall type 0x18, as Forest's (rollback.480)
+0x000DDDF0  Stage prop push-out: Yozakura's trees as wall type 0x18, as Forest's (rollback.480)
 0x001E27C0  CDevice::KickOff (D3D 4134): translate the push buffer, report the GPU caught up
 0x0018C934  XAPI CreateFiber  -> host coroutine (xbox_fiber.c)
 0x0018C9C0  XAPI DeleteFiber
@@ -152,3 +156,14 @@
 0x00041DC0  cloth effect slots: DOA2U type 12 (flipbook particles, zac04) (1.0.4)
 0x0001E060  move condition: DOA2U Gen Fu costumes with a hat read as costume 1 (hat toss) (1.0.4)
 0x00040E80  hat record: DOA2U Gen Fu costumes with a hat read as costume 1 (1.0.4)
+0x000DBA40  SetupFloorAndWalls: DOA2U Yozakura's ground for stage 0x58 (src/game/recomp/yozakura.c, rollback.480)
+0x000E8590  DrawCurrentStage: DOA2U Yozakura's update and draw for stage 0x58 (yozakura.c, rollback.480)
+0x000E8A70  HandleStageDataLoaded: DOA2U Yozakura's setup for stage 0x58 (yozakura.c, rollback.480)
+0x000CD620  Stage Select list builder: the Yozakura dip switch adds stage 0x58's row before Random in single fights (yozakura.c, rollback.480)
+0x000BC530  LoadStageLights: DOA2U Yozakura's 4 lights for stage 0x58 (DOA3's table ends at 0x4D; yozakura.c, rollback.480)
+0x000BD830  SetStageFog: DOA2U Yozakura's fog for stage 0x58 (yozakura.c, rollback.480)
+0x000BC680  LoadFighterLights: DOA2U Yozakura's fighter lights for stage 0x58, run through a proxy stage's entries (yozakura.c, rollback.480)
+0x00180730  Render list executor: after the opaque list, DOA2U Yozakura's effects list (petals, particles; yozakura.c, rollback.480)
+0x000EF2A0  water reflection callback (scene): DOA2U Yozakura's mirrored scenery (yozakura.c, rollback.480)
+0x000EF2F0  water reflection callback (target): DOA2U Yozakura's 256x256 target (yozakura.c, rollback.480)
+0x000EF340  water reflection callback (textures): DOA2U Yozakura's target on stage 0 (yozakura.c, rollback.480)

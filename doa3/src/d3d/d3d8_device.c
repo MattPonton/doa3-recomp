@@ -16,6 +16,7 @@
  */
 
 #include "d3d8_internal.h"
+#include "d3d8_post_glow.h"
 #include "d3d8_presentation.h"
 #include "d3d8_replay_images.h"
 #include "d3d8_nv2aff.h"
@@ -1345,6 +1346,7 @@ int d3d8_BindPrevFrame(UINT stage)
  * Keep updating during inactivity so later crossfades use a fresh image. */
 static void d3d8_keep_prev_frame(void)
 {
+    d3d8_post_glow_frame_end();   /* a frame without the stage glow lets its targets go */
     if (!fbcopy_ensure(&g_prevframe)) return;
     ID3D11DeviceContext_CopyResource(g_device_state.d3d11_context,
                                      (ID3D11Resource *)g_prevframe.tex,

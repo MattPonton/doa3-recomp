@@ -6,6 +6,8 @@
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
 #include <math.h>
+extern uint32_t g_i3dl2_rooms;   /* rollback.480: the I3DL2 room presets (0x2D3EB8, 0x30 bytes each), relocated with Yozakura's DOA2U rooms (yozakura.c) */
+extern uint32_t g_stage_rooms;   /* rollback.480: the stages' reverb rooms ({room, slow-motion room} by stage bank, 0x299AD8), relocated with Yozakura's (yozakura.c) */
 
 /**
  * sub_000E7890
@@ -2851,9 +2853,9 @@ loc_000E82C7: ;
     if (CMP_L(edi, 0x32)) goto loc_000E830C; /* jl: less (signed <) */
 
 loc_000E82CC: ;
-    ebx = MEM32(edi * 8 + 0x299AD8);
+    ebx = MEM32(edi * 8 + g_stage_rooms); /* rollback.480 */
     /* cmp ebx, 0x32 - flags set for next jcc */
-    ecx = MEM32(edi * 8 + 0x299ADC);
+    ecx = MEM32(edi * 8 + (g_stage_rooms + 4u)); /* rollback.480 */
     MEM32(esp + 0x10) = ecx;
     if (CMP_EQ(ebx, 0x32)) goto loc_000E830C; /* je: equal / zero */
 
@@ -2866,7 +2868,7 @@ loc_000E82EC: ;
     edx = ebx + ebx * 2;
     edx = edx << 4;
     PUSH32(esp, 1);
-    edx = edx + 0x2D3EB8;
+    edx = edx + g_i3dl2_rooms; /* rollback.480 */
     PUSH32(esp, edx);
     PUSH32(esp, eax);
     _fs2 = (uint32_t)(edx); /* flag operand kept for a later jcc */
@@ -3247,7 +3249,7 @@ loc_000E858D: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000E8590(void)
+void sub_000E8590_gen(void)
 {
     uint32_t _fs0 = 0, _fs1 = 0, _fs2 = 0, _fs3 = 0, _fs4 = 0, _fs5 = 0, _fs6 = 0, _fs7 = 0, _fs8 = 0, _fs9 = 0, _fs10 = 0, _fs11 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;
@@ -3849,8 +3851,8 @@ loc_000E89A0: ;
 
 loc_000E89B8: ;
     /* cmp LO8(ecx), 0x35 - flags set for next jcc */
-    edx = MEM32(eax * 8 + 0x299AD8);
-    eax = MEM32(eax * 8 + 0x299ADC);
+    edx = MEM32(eax * 8 + g_stage_rooms); /* rollback.480 */
+    eax = MEM32(eax * 8 + (g_stage_rooms + 4u)); /* rollback.480 */
     MEM32(esp) = edx;
     if (CMP_NE(LO8(ecx), 0x35)) goto loc_000E89E1; /* jne: not equal / not zero */
 
@@ -22485,7 +22487,7 @@ loc_000EF296: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000EF2A0(void)
+void sub_000EF2A0_gen(void)
 {
     uint32_t _fs0 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;
@@ -22543,7 +22545,7 @@ loc_000EF2E3: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000EF2F0(void)
+void sub_000EF2F0_gen(void)
 {
 
 loc_000EF2F0: ;
@@ -22584,7 +22586,7 @@ loc_000EF331: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000EF340(void)
+void sub_000EF340_gen(void)
 {
 
 loc_000EF340: ;
@@ -86635,7 +86637,7 @@ loc_00104726: ;
     edx = edi + edi * 2;
     edx = edx << 4;
     PUSH32(esp, 1);
-    edx = edx + 0x2D3EB8;
+    edx = edx + g_i3dl2_rooms; /* rollback.480 */
     PUSH32(esp, edx);
     PUSH32(esp, eax);
     _fs0 = (uint32_t)(edx); /* flag operand kept for a later jcc */

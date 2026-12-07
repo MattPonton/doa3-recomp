@@ -13,6 +13,7 @@
 #include "d3d8_internal.h"
 #include "d3d8_pipeline_checkpoint.h"
 #include "d3d8_debug_views.h"
+#include "d3d8_post_glow.h"
 #include "d3d8_polygon_offset.h"
 #include <math.h>
 #include <limits.h>
@@ -473,6 +474,7 @@ void d3d8_states_shutdown(void)
 {
     unsigned i;
     d3d8_debug_views_shutdown();
+    d3d8_post_glow_shutdown();
     for (i = 0; i < g_blendcache_n; i++) ID3D11BlendState_Release(g_blendcache[i].state);
     for (i = 0; i < g_dscache_n; i++) ID3D11DepthStencilState_Release(g_dscache[i].state);
     g_blendcache_n = g_dscache_n = 0;

@@ -39,6 +39,7 @@
 #include "../doa2u_convert.h"    /* rb305: doa2u_limb_frame */
 #include "../doa3pp.h"            /* rollback.474: doa3_version_running */
 #include "../doa3pp_costumes.h"   /* rollback.474 */
+#include "yozakura.h"              /* rollback.480 */
 #include "../game_audio.h"
 #include "audio/dsound_hle.h"
 
@@ -85,11 +86,13 @@ void doa3_menu_offset_apply(void)
  * two layouts, so another release's table is left alone. */
 void doa3_world_map_apply(void)
 {
-    uint16_t beach = MEM16(0x29C988), aqua = MEM16(0x29CA28);
+    /* rollback.480: the table can be relocated (g_stage_rows, yozakura.c) */
+    uint32_t b_at = g_stage_rows + 0x28u, a_at = g_stage_rows + 0xC8u;
+    uint16_t beach = MEM16(b_at), aqua = MEM16(a_at);
     int on = dip_get(DIP_WORLD_MAP_LOCATIONS);
     if (!((beach == 0x48 && aqua == 0xB0) || (beach == 0xB0 && aqua == 0x48))) return;
-    if (on && beach != 0xB0) { MEM16(0x29C988) = 0xB0; MEM16(0x29CA28) = 0x48; }
-    else if (!on && beach != 0x48) { MEM16(0x29C988) = 0x48; MEM16(0x29CA28) = 0xB0; }
+    if (on && beach != 0xB0) { MEM16(b_at) = 0xB0; MEM16(a_at) = 0x48; }
+    else if (!on && beach != 0x48) { MEM16(b_at) = 0x48; MEM16(a_at) = 0xB0; }
 }
 void sub_00011980(void) { sub_00011980_gen(); doa3_costume_watch(); training_input_begin(); doa3_menu_offset_apply(); }
 /* CPU stun handler: Stagger Escape hold for a CPU fighter (0.1.14). */
@@ -1032,8 +1035,45 @@ void sub_000E8F60_gen(void);
 void sub_000E8E60(void)
 {
     unsigned index = ecx, output = eax;
-    sub_000E8E60_gen();
+    if (yoz_prop_collider(index, output)) {   /* rollback.480: Yozakura's trees; the default axis as the original */
+        MEM32(output + 0x28) = 0; MEM32(output + 0x2C) = MEM32(output + 0x14); MEM32(output + 0x30) = 0;
+        esp += 4;
+    } else sub_000E8E60_gen();
     combat_debug_hazard_object(index, output, eax != 0);
+}
+/* rollback.480: DOA3's stage props for Yozakura (yozakura.c): the count
+ * (0xE8DC0) and the impact (0xE8FD0, EAX the prop, ECX the fighter); a hit
+ * prop's wall type (0xDCED0, 0xDDDF0: 0x18 for the prop stages, 0xB for the
+ * others) as Forest's trees. Once probed (recomp_probes.c): the scheduling
+ * point kept. */
+void sub_000E8DC0_gen(void);
+void sub_000E8FD0_gen(void);
+void sub_000DCED0_gen(void);
+void sub_000DDDF0_gen(void);
+void sub_000E8DC0(void)
+{
+    int n = yoz_prop_count();
+    if (n >= 0) { eax = (uint32_t)n; esp += 4; return; }
+    sub_000E8DC0_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+void sub_000E8FD0(void)
+{
+    if (yoz_prop_impact(eax)) { eax = 0; esp += 4; return; }
+    sub_000E8FD0_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+void sub_000DCED0(void)
+{
+    sub_000DCED0_gen();
+    if (eax == 0xBu && yoz_props_on()) eax = 0x18u;
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+void sub_000DDDF0(void)
+{
+    sub_000DDDF0_gen();
+    if (eax == 0xBu && yoz_props_on()) eax = 0x18u;
+    if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000E8F60(void)
 {
@@ -3051,6 +3091,7 @@ static void d2_names_init(void)
         while (k < DOA2U_PER_GRP && s_d2_name[g][k][0][0] != 0xFFFF) k++;
         s_d2u_rows[g] = (uint8_t)k;
     }
+    next = yoz_names_init(next, TDATA_MAX_FILES);   /* rollback.480: DOA2U Yozakura's two files */
     pp_names_init(next);
 }
 /* The DOA2U files' names (1.0.4); returns the next free name. */
@@ -4470,11 +4511,82 @@ void sub_000D65A0(void)
             fflush(stderr);
         }
         MEM8(st + 0x1EA) = i;
-        MEM32(st + 0x1F4) = MEM8((uint32_t)MEM8(0x9B76C4 + i) * 16u + 0x29C961);
+        MEM32(st + 0x1F4) = MEM8((uint32_t)MEM8(0x9B76C4 + i) * 16u + g_stage_rows + 1u);
     }
     s_setup_random = -1;
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
+
+/* rollback.480: DOA2U's Yozakura as stage 0x58 (yozakura.c): its ground,
+ * its load setup and its update and draw, on the stage id. */
+void sub_000DBA40_gen(void);
+void sub_000DBA40(void)
+{
+    sub_000DBA40_gen();
+    yoz_after_floor();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+void sub_000E8A70_gen(void);
+void sub_000E8A70(void)
+{
+    if (!yoz_stage_loaded()) sub_000E8A70_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+void sub_000E8590_gen(void);
+void sub_000E8590(void)
+{
+    if (!yoz_draw_current()) sub_000E8590_gen();
+}
+/* The Stage Select list builder (0xCD620, cdecl (mode); 1 = Tag): the
+ * dip switch adds Yozakura's row before Random in the single fights' list. */
+void sub_000CD620_gen(void);
+void sub_000CD620(void)
+{
+    sub_000CD620_gen();
+    yoz_stage_list();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* LoadStageLights (0xBC530, EAX the 4 light descs) and SetStageFog
+ * (0xBD830): DOA3's per-stage tables end at stage 0x4D, so Yozakura's
+ * (0x58) come from DOA2U's tables (yozakura.c). */
+void sub_000BC530_gen(void);
+void sub_000BC530(void)
+{
+    if (!yoz_stage_lights()) sub_000BC530_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+void sub_000BD830_gen(void);
+void sub_000BD830(void)
+{
+    if (!yoz_stage_fog()) sub_000BD830_gen();
+}
+void sub_000BC680_gen(void);
+void sub_000BC680(void)
+{
+    yoz_fighter_lights_enter();
+    sub_000BC680_gen();
+    yoz_fighter_lights_leave();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* The render list executor (EAX the list, [ESP+4] its end): after the
+ * frame's opaque list (0xAD8A78), DOA2U Yozakura's effects list, queued by
+ * DrawStageObject into a buffer of its own (yozakura.c). */
+void sub_00180730_gen(void);
+void sub_00180730(void)
+{
+    uint32_t list = eax;
+    sub_00180730_gen();
+    if (list == 0xAD8A78u) yoz_fx_flush();
+}
+/* DOA3's water-reflection callbacks (its block at 0x9BB410, run by
+ * 0xE31E0): DOA2U Yozakura's river reflection while it runs that pass
+ * (yozakura.c, river_reflect). */
+void sub_000EF2A0_gen(void);
+void sub_000EF2A0(void) { if (!yoz_refl_scene()) sub_000EF2A0_gen(); }
+void sub_000EF2F0_gen(void);
+void sub_000EF2F0(void) { if (!yoz_refl_target()) sub_000EF2F0_gen(); }
+void sub_000EF340_gen(void);
+void sub_000EF340(void) { if (!yoz_refl_textures()) sub_000EF340_gen(); }
 
 /* Dip switch "Same costume, different option" (0.1.28).
  * Character Select keeps a costume from being highlighted when an opposing
@@ -5804,6 +5916,7 @@ static void d3d4134_frame_done(uint32_t dev, unsigned async_frame)
         doa3_world_map_apply();
         doa3_menu_offset_apply();   /* 0.1.34: every frame, menus included */
         menu_shortcut_frame();      /* rollback.234/235: who pressed Start (offline too) */
+        yoz_frame();                /* rollback.480: Yozakura test screenshots / autopilot */
         /* rollback.238: the game's soft reset, 0x89AC0: Start + Back held on
          * a controller (0x73C8D0 + n * 0x2C) for 180 calls, counted at
          * 0x5C9368 + n * 4, calls 0x89820. In netplay (a session, a

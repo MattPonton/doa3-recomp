@@ -201,7 +201,9 @@ def generate(directory):
               '#include "xbe_layout.h"\n#ifdef DOA3_XBE_ID_3_1\n'
               '/* rollback.57: the round-start routines use the storage-costume table\n'
               ' * globals of the 0.1.20 hand edit (declared in recomp_0002.c) */\n'
-              'extern uint32_t g_tdata_names, g_tdata_pairs, g_tdata_tmp, g_tdata_cap, g_tdata_max_files, g_tdata_pair_dwords;\n')
+              'extern uint32_t g_tdata_names, g_tdata_pairs, g_tdata_tmp, g_tdata_cap, g_tdata_max_files, g_tdata_pair_dwords;\n'
+              '/* rollback.480: the menu sprite table, relocatable (yozakura.c) */\n'
+              'extern uint32_t g_sprite_rects;\n')
     result += "\n".join(transform(va, bodies[va]) for va in TASKS if va not in NESTED_ROOTS)
     manual_source=(directory.parent/"recomp_manual.c").read_text()
     overrides={int(x,16) for x in re.findall(r"^0x([0-9A-Fa-f]+)\b",

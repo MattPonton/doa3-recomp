@@ -10,6 +10,7 @@ add_library(d3d8_compat STATIC
     d3d8_shader_cache.c
     d3d8_states.c
     d3d8_debug_views.c
+    d3d8_post_glow.c
     d3d8_screenshot.c
     d3d8_combiners.c
     d3d8_vsh.c

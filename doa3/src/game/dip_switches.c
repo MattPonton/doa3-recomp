@@ -45,6 +45,10 @@ static const struct { const char *key, *label, *help; } k_dip[DIP_COUNT] = {
       "the legal text, and the TECMO logo, the Team NINJA movie and the opening movie are "
       "skipped (the opening silently, and only the first time; it still plays in the attract "
       "loop later). Always on in netplay." },
+    { "Yozakura2U", "Add DOA2U's Yozakura to the stage list",
+      "Adds THE YOZAKURA from DEAD OR ALIVE 2 ULTIMATE to the stage list of single fights "
+      "(Versus, Sparring, Watch). Needs the stage imported from the DOA2 Ultimate disc "
+      "(DEAD OR ALIVE 2 ULTIMATE, below). Offline only: always off in netplay." },
 };
 
 /* 1.0.0: the ledge throw damage fix is to ship always on and out of the
@@ -97,6 +101,8 @@ static const unsigned char k_netplay[DIP_COUNT] = {
     [DIP_UNLOCK_ALL]           = 1,
     /* rollback.150 (Matt): the boot skips are always on in netplay */
     [DIP_SKIP_BOOT]            = 1,
+    /* rollback.480: offline only for now */
+    [DIP_YOZAKURA_STAGE]       = 0,
 };
 
 int dip_netplay_fixed(void)

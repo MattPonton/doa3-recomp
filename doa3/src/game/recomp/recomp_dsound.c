@@ -160,6 +160,7 @@ void sub_001F1D62(void)
 /* IDirectSound_SetI3DL2Listener(pDS, pParams, dwApply), from a table at
  * 0x2D3EB8 (the standard I3DL2 presets, then the game's own rooms from
  * 0x2D4338), index in 0x7FE2F0; 0x2D4308 (index 23) is "no reverb". */
+extern uint32_t g_i3dl2_rooms;   /* yozakura.c: the presets, moved when Yozakura is on */
 void sub_001F2A27(void)
 {
     uint32_t p = ARG(1);
@@ -175,7 +176,8 @@ void sub_001F2A27(void)
             memcpy(f, raw, sizeof f);
             fprintf(stderr, "[I3DL2] params %08X (table index %d): room %d roomHF %d decay %.3f hfratio %.3f "
                     "reflections %d delay %.3f reverb %d delay %.3f diffusion %.0f density %.0f hf %.0f\n",
-                    p, (p >= 0x2D3EB8u && (p - 0x2D3EB8u) % 0x30u == 0) ? (int)((p - 0x2D3EB8u) / 0x30u) : -1,
+                    p, (p >= 0x2D3EB8u && p < 0x2D3EB8u + 51u * 0x30u && (p - 0x2D3EB8u) % 0x30u == 0) ? (int)((p - 0x2D3EB8u) / 0x30u)
+                       : (p >= g_i3dl2_rooms && (p - g_i3dl2_rooms) % 0x30u == 0) ? (int)((p - g_i3dl2_rooms) / 0x30u) : -1,
                     (int)raw[0], (int)raw[1], f[3], f[4], (int)raw[5], f[6], (int)raw[7], f[8], f[9], f[10], f[11]);
         }
     }

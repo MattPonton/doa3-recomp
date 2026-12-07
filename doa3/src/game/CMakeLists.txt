@@ -182,10 +182,13 @@ set(GAME_SOURCES
     xiso_extract.c           # first-run install of the game files from a disc image
     doa2u_costumes.c         # DOA2 Ultimate costumes served from memory (1.0.4)
     doa2u_convert.c          # DOA2 Ultimate XPR/CAT -> DOA3 converter (1.0.4)
+    doa2u_stage.c            # DOA2 Ultimate Yozakura stage files served from memory (rollback.480)
+    doa2u_xbe.c              # DOA2 Ultimate's DOA2.xbe, read for its tables at run time (rollback.480)
     doa3pp.c                 # DEAD OR ALIVE 3++ install from a disc image (rollback.437)
     doa3pp_costumes.c        # DEAD OR ALIVE 3++ costumes.afs, served from memory (rollback.474)
     window_host.c            # one game window across restarts (rollback.449)
     recomp/recomp_manual.c
+    recomp/yozakura.c        # DOA2 Ultimate Yozakura as stage 0x58 (rollback.480)
     recomp/recomp_dsound.c   # DirectSound entry points -> src/audio/dsound_hle.c
     burnout_compat_stubs.c   # inert stubs for burnout-only symbols the nv2a srcs need
     ${NV2A_SOURCES}
@@ -248,7 +251,7 @@ if(MSVC)
     # Generated/recompiled code is mechanical: silence its warnings, and allow
     # the huge translation units (/bigobj).
     set_source_files_properties(${RECOMP_GEN_SOURCES} ${ROLLBACK_TASK_SOURCE} recomp/recomp_manual.c
-        recomp/recomp_dsound.c
+        recomp/recomp_dsound.c recomp/yozakura.c
         PROPERTIES COMPILE_FLAGS "/w /bigobj")
     # NV2A emulation (from xemu) — silence its warnings too.
     set_source_files_properties(${NV2A_SOURCES} PROPERTIES COMPILE_FLAGS "/w")

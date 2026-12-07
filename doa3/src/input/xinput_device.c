@@ -27,6 +27,27 @@ static int   s_port_slot[XBOX_MAX_CONTROLLERS] = { -1, -1, -1, -1 };
 static DWORD s_kb_packet;
 static BOOL s_active = TRUE;
 static BOOL s_captured;
+
+/* rollback.480: test autopilot (DOA3_AUTOPAD=1, never set by the game):
+ * player 1 counts as plugged in, and the game side (yozakura.c, yoz_frame)
+ * says each frame which buttons it holds: g_autopad_buttons (digital, XBOX_
+ * GAMEPAD_*) and g_autopad_analog (bit n: analog button n, 0 = A). It is
+ * applied after the focus check, so a run needs no window in focus. */
+volatile unsigned short g_autopad_buttons;
+volatile unsigned char g_autopad_analog;
+static int autopad_on(void)
+{
+    static int s_on = -1;
+    if (s_on < 0) { const char *v = getenv("DOA3_AUTOPAD"); s_on = v && *v && strcmp(v, "0") ? 1 : 0; }
+    return s_on;
+}
+static void autopad_apply(DWORD port, XBOX_GAMEPAD *g)
+{
+    int k;
+    if (port != 0 || !autopad_on()) return;
+    g->wButtons |= g_autopad_buttons;
+    for (k = 0; k < 8; k++) if (g_autopad_analog & (1u << k)) g->bAnalogButtons[k] = 0xFF;
+}
 static BOOL s_rumbling[XBOX_HOST_CONTROLLERS];
 static DWORD s_reconfigured;
 static struct {
@@ -40,6 +61,7 @@ static void finish_guest_state(DWORD port, XBOX_INPUT_STATE *state)
     DWORD source_packet = state->dwPacketNumber;
     if (s_captured || (!s_active && pad_mapping_focus_only()))
         memset(&state->Gamepad, 0, sizeof(state->Gamepad));
+    autopad_apply(port, &state->Gamepad);
     /* Focus/capture changes can release or restore held buttons without a
      * new hardware packet. Report those changes to the guest as well. */
     if (!s_guest_state[port].seen) {
@@ -141,6 +163,7 @@ static void rebuild_map(void)
 static int port_has_keyboard(DWORD dwPort)
 {
     int device = pad_mapping_device((int)dwPort);
+    if (dwPort == 0 && autopad_on()) return 1;   /* rollback.480: the test autopilot's pad */
     return device == PAD_DEVICE_KEYBOARD ||
         (device == PAD_DEVICE_AUTO && dwPort == 0 && pad_mapping_player_has_key(0));
 }

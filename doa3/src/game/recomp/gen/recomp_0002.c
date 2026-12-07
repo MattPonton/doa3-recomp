@@ -7,6 +7,7 @@
 #include "recomp_funcs.h"
 extern int g_doa3_plus;   /* doa3pp.c: rollback.441, DEAD OR ALIVE 3++ running (its code changes below) */
 #include <math.h>
+extern uint32_t g_i3dl2_rooms;   /* rollback.480: the I3DL2 room presets (0x2D3EB8, 0x30 bytes each), relocated with Yozakura's DOA2U rooms (yozakura.c) */
 int doa3_ledge_throw_keep(uint32_t side);   /* recomp_manual.c, 0.2.19 */
 int doa3_ledge_impact_move(uint32_t move);  /* recomp_manual.c, 0.2.27 */
 /* DOA3 0.1.20: TDATA storage-costume tables (recomp_manual.c). */
@@ -780,7 +781,7 @@ loc_00082DDA: ;
     ecx = eax + eax * 2;
     ecx = ecx << 4;
     PUSH32(esp, 1);
-    ecx = ecx + 0x2D3EB8;
+    ecx = ecx + g_i3dl2_rooms; /* rollback.480 */
     PUSH32(esp, ecx);
     PUSH32(esp, edx);
     MEM32(0x5B1D74) = 0;
@@ -20514,7 +20515,7 @@ loc_0008AC73: ;
     edx = MEM32(0x73C9AC);
     ecx = eax + eax * 2;
     ecx = ecx << 4;
-    ecx = ecx + 0x2D3EB8;
+    ecx = ecx + g_i3dl2_rooms; /* rollback.480 */
     PUSH32(esp, ecx);
     PUSH32(esp, edx);
     _fs3 = (uint32_t)(ecx); /* flag operand kept for a later jcc */
@@ -20529,7 +20530,7 @@ loc_0008AC93: ;
     ecx = MEM32(0x73C9AC);
     eax = eax + eax * 2;
     eax = eax << 4;
-    eax = eax + 0x2D3EB8;
+    eax = eax + g_i3dl2_rooms; /* rollback.480 */
     PUSH32(esp, eax);
     PUSH32(esp, ecx);
     _fs4 = (uint32_t)(eax); /* flag operand kept for a later jcc */
@@ -20605,7 +20606,7 @@ loc_0008AC73: ;
     edx = MEM32(0x73C9AC);
     ecx = eax + eax * 2;
     ecx = ecx << 4;
-    ecx = ecx + 0x2D3EB8;
+    ecx = ecx + g_i3dl2_rooms; /* rollback.480 */
     PUSH32(esp, ecx);
     PUSH32(esp, edx);
     _fs2 = (uint32_t)(ecx); /* flag operand kept for a later jcc */
@@ -20620,7 +20621,7 @@ loc_0008AC93: ;
     ecx = MEM32(0x73C9AC);
     eax = eax + eax * 2;
     eax = eax << 4;
-    eax = eax + 0x2D3EB8;
+    eax = eax + g_i3dl2_rooms; /* rollback.480 */
     PUSH32(esp, eax);
     PUSH32(esp, ecx);
     _fs3 = (uint32_t)(eax); /* flag operand kept for a later jcc */
@@ -20695,7 +20696,7 @@ loc_0008AC73: ;
     edx = MEM32(0x73C9AC);
     ecx = eax + eax * 2;
     ecx = ecx << 4;
-    ecx = ecx + 0x2D3EB8;
+    ecx = ecx + g_i3dl2_rooms; /* rollback.480 */
     PUSH32(esp, ecx);
     PUSH32(esp, edx);
     _fs2 = (uint32_t)(ecx); /* flag operand kept for a later jcc */
@@ -20710,7 +20711,7 @@ loc_0008AC93: ;
     ecx = MEM32(0x73C9AC);
     eax = eax + eax * 2;
     eax = eax << 4;
-    eax = eax + 0x2D3EB8;
+    eax = eax + g_i3dl2_rooms; /* rollback.480 */
     PUSH32(esp, eax);
     PUSH32(esp, ecx);
     _fs3 = (uint32_t)(eax); /* flag operand kept for a later jcc */
@@ -110608,7 +110609,7 @@ loc_000A5D90: ;
     eax = esi + esi * 2;
     eax = eax << 4;
     PUSH32(esp, 1);
-    eax = eax + 0x2D3EB8;
+    eax = eax + g_i3dl2_rooms; /* rollback.480 */
     PUSH32(esp, eax);
     PUSH32(esp, ecx);
     _fs0 = (uint32_t)(eax); /* flag operand kept for a later jcc */

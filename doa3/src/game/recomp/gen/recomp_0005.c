@@ -5,6 +5,7 @@
 
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
+extern uint32_t g_sprite_rects;   /* rollback.480: g_awMenuSpriteRects (0x3049B8), relocatable (yozakura.c) */
 #include <math.h>
 
 /**
@@ -86937,7 +86938,7 @@ loc_00140160: ;
     edx = eax + 0x2BD950;
     MEM32(0x27B28C) = edx;
     ecx = eax + 0x2DAF50;
-    edx = eax + 0x3081D0;
+    edx = eax + (g_sprite_rects + 0x3818); /* rollback.480 */
     MEM32(0x27B290) = ecx;
     MEM32(0x27B294) = edx;
     ecx = eax + 0x31E9D0;

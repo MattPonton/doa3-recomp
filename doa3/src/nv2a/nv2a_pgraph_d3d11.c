@@ -44,6 +44,7 @@ int pgraph_d3d11_force_geometry_rebuild(int force)
 void pgraph_d3d11_geometry_stats(uint64_t *hits,uint64_t *misses,uint64_t *verts,uint64_t *resident)
 { *hits=g_geometry.hits;*misses=g_geometry.misses;*verts=g_geometry.vertices_reused;*resident=g_geometry_resident_draws; }
 #include "../d3d/d3d8_combiners.h"
+#include "../d3d/d3d8_post_glow.h"
 #include "../d3d/d3d8_polygon_offset.h"
 #include "../d3d/d3d8_pipeline_checkpoint.h"
 #include "nv2a_renderer_checkpoint.h"
@@ -5830,6 +5831,17 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
             }
             case 0xADu: pgraph_d3d11_set_inline_hint((param >> 8) & 0xFFFFu, param & 0xFFu); return 1;
             case 0xAAu: g_pg.tfactor_hi = param & 0xFF; return 1;
+            /* DOA2U's stage glow, which the Yozakura port asks for once the
+             * scene is down (yozakura.c): its bright-pass threshold and
+             * TFACTOR, 8 bits each as on the NV2A. A hidden replay frame
+             * skips it with its draws. */
+            case 0xAEu:
+                if (g_pg_host.initialized && !skip_replay_preparation) {
+                    nv_sync_render_target();
+                    d3d8_post_glow((float)(param & 0xFFu) * (1.0f / 255.0f),
+                                   (float)((param >> 8) & 0xFFu) * (2.0f / 255.0f));
+                }
+                return 1;
             default: break;
             }
         }

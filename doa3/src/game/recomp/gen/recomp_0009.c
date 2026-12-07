@@ -5,6 +5,7 @@
 
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
+extern uint32_t g_sprite_rects;   /* rollback.480: g_awMenuSpriteRects (0x3049B8), relocatable (yozakura.c) */
 #include <math.h>
 
 /**
@@ -46061,15 +46062,15 @@ void sub_001CAA20(void)
 
 loc_001CAA20: ;
     PUSH32(esp, ecx);
-    SET_LO16(eax, MEM16(0x305C18));
-    SET_LO16(ecx, MEM16(0x305C1C));
+    SET_LO16(eax, MEM16((g_sprite_rects + 0x1260))); /* rollback.480 */
+    SET_LO16(ecx, MEM16((g_sprite_rects + 0x1264))); /* rollback.480 */
     edx = ZX16(LO16(eax));
     PUSH32(esp, esi);
     esi = ZX16(LO16(ecx));
     esi = esi - edx;
-    edx = ZX16(MEM16(0x305C1A));
+    edx = ZX16(MEM16((g_sprite_rects + 0x1262))); /* rollback.480 */
     MEM32(esp + 4) = esi;
-    esi = ZX16(MEM16(0x305C1E));
+    esi = ZX16(MEM16((g_sprite_rects + 0x1266))); /* rollback.480 */
     fp_push((double)SMEM32(esp + 4)); /* fild */
     esi = esi - edx;
     eax = ZX16(LO16(eax));
@@ -46082,7 +46083,7 @@ loc_001CAA20: ;
     edx = edx << 0x14;
     fp_push((double)SMEM32(esp + 4)); /* fild */
     MEM32(esp + 4) = ecx;
-    SET_LO16(ecx, MEM16(0x305C24));
+    SET_LO16(ecx, MEM16((g_sprite_rects + 0x126C))); /* rollback.480 */
     edx = (uint32_t)((int32_t)edx >> 0x14);
     PUSH32(esp, edi);
     eax = eax << 8;
@@ -46090,18 +46091,18 @@ loc_001CAA20: ;
     eax = (uint32_t)((int32_t)eax >> 0x14);
     fp_push((double)SMEM32(esp + 8)); /* fild */
     MEM32(esp + 8) = edx;
-    SET_LO16(edx, MEM16(0x305C28));
+    SET_LO16(edx, MEM16((g_sprite_rects + 0x1270))); /* rollback.480 */
     esi = ZX16(LO16(ecx));
     MEMF(0x4049B8) = (float)fp_top(); fp_popp(); /* fstp */
     fp_push((double)SMEM32(esp + 8)); /* fild */
     edi = ZX16(LO16(edx));
     MEMF(0x4049C0) = (float)fp_top(); /* fst */
     edi = edi - esi;
-    esi = ZX16(MEM16(0x305C26));
+    esi = ZX16(MEM16((g_sprite_rects + 0x126E))); /* rollback.480 */
     MEM32(esp + 8) = eax;
     fp_push((double)SMEM32(esp + 8)); /* fild */
     MEM32(esp + 8) = edi;
-    edi = ZX16(MEM16(0x305C2A));
+    edi = ZX16(MEM16((g_sprite_rects + 0x1272))); /* rollback.480 */
     edi = edi - esi;
     edi = edi + eax;
     eax = ZX16(LO16(ecx));
@@ -46116,14 +46117,14 @@ loc_001CAA20: ;
     fp_push((double)SMEM32(esp + 8)); /* fild */
     edx = eax;
     MEM32(esp + 8) = ecx;
-    SET_LO16(ecx, MEM16(0x305C30));
+    SET_LO16(ecx, MEM16((g_sprite_rects + 0x1278))); /* rollback.480 */
     edx = edx << 0x14;
     edx = (uint32_t)((int32_t)edx >> 0x14);
     MEMF(0x4049D4) = (float)fp_top(); fp_popp(); /* fstp */
     eax = eax << 8;
     fp_push((double)SMEM32(esp + 8)); /* fild */
     MEM32(esp + 8) = edx;
-    SET_LO16(edx, MEM16(0x305C34));
+    SET_LO16(edx, MEM16((g_sprite_rects + 0x127C))); /* rollback.480 */
     eax = (uint32_t)((int32_t)eax >> 0x14);
     MEMF(0x4049D8) = (float)fp_top(); fp_popp(); /* fstp */
     esi = ZX16(LO16(ecx));
@@ -46138,8 +46139,8 @@ loc_001CAA20: ;
     fp_push((double)SMEM32(esp + 8)); /* fild */
     MEMF(0x4049E8) = (float)fp_top(); fp_popp(); /* fstp */
     MEMF(0x4049F0) = (float)fp_top(); fp_popp(); /* fstp */
-    esi = ZX16(MEM16(0x305C32));
-    edi = ZX16(MEM16(0x305C36));
+    esi = ZX16(MEM16((g_sprite_rects + 0x127A))); /* rollback.480 */
+    edi = ZX16(MEM16((g_sprite_rects + 0x127E))); /* rollback.480 */
     edi = edi - esi;
     edi = edi + eax;
     MEM32(esp + 8) = edi;
