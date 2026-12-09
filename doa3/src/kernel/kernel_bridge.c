@@ -484,6 +484,18 @@ static void bridge_NtClose(void)
     g_eax = 0; /* STATUS_SUCCESS */
 }
 
+/* rollback.490: the guest's D3D library takes a resource's physical address
+ * as & 0x3FFFFFF (D3DResource_Register 0x1E0900), so a contiguous block the
+ * GPU reads that lies past 64 MB aliases low RAM. Log every such block. */
+static void contiguous_note(uint32_t va, uint32_t size)
+{
+    static unsigned s_n;
+    if (va && va + size > 0x04000000u && s_n++ < 64) {
+        fprintf(stderr, "[HEAP] contiguous block past 64 MB: %08X-%08X (0x%X bytes)\n", va, va + size, size);
+        fflush(stderr);
+    }
+}
+
 /* ── MmAllocateContiguousMemory (ordinal 165) ─────────────
  * PVOID MmAllocateContiguousMemory(ULONG NumberOfBytes)
  */
@@ -493,9 +505,7 @@ static void bridge_MmAllocateContiguousMemory(void)
 
     /* Allocate from Xbox heap so MEM32(result) works correctly */
     uint32_t xbox_va = xbox_HeapAlloc(size, 4096);
-
-    if (g_kernel_call_count <= 100) {
-    }
+    contiguous_note(xbox_va, size);
 
     g_eax = xbox_va;
 }
@@ -515,9 +525,8 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
     /* Allocate from Xbox heap with requested alignment */
     if (align < 4096) align = 4096;
     uint32_t xbox_va = xbox_HeapAlloc(size, align);
-
-    if (g_kernel_call_count <= 100) {
-    }
+    contiguous_note(xbox_va, size);
+    (void)low; (void)high; (void)prot;
 
     g_eax = xbox_va;
 }

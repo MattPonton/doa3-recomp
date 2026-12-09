@@ -2161,7 +2161,7 @@ int g_imported = -1;   /* Imported(), cached; -1 = not checked yet */
 int g_costumes;        /* doa2u_imported(), cached by Imported() (rollback.480) */
 
 /* rollback.480: the costumes' two archives and the stages' (datahdd.afs,
- * DOA2U's Yozakura): imported means all three are there. */
+ * DOA2U's Yozakura and Koku An): imported means all three are there. */
 int Imported() { g_costumes = doa2u_imported(); return g_costumes && doa2u_stage_imported(); }
 
 DWORD WINAPI Worker(LPVOID)
@@ -2241,7 +2241,7 @@ void Draw()
         /* 1.0.4: once imported, the row removes them, asking first as Quit
          * does (red, the question, "< NO >" / "< YES >") */
         static const char kRemoveHelp[] =
-            "Deletes the imported DEAD OR ALIVE 2 ULTIMATE costumes and stage from storage (about 1 GB). "
+            "Deletes the imported DEAD OR ALIVE 2 ULTIMATE costumes and stages from storage (about 1 GB). "
             "They stay in the game until it restarts.";
         if (online) {
             g_remove_confirm = 0;
@@ -2269,12 +2269,13 @@ void Draw()
         const bool costumes = g_costumes != 0;
         if (pm::Action(costumes ? "Import stage" : "Import costumes and stage",
                        costumes ?
-                       "Imports THE YOZAKURA stage from a valid DEAD OR ALIVE 2 ULTIMATE disc image. The dip "
-                       "switch \"Add DOA2U's Yozakura to the stage list\" adds it to the stage list. Requires "
-                       "300 MB of free space in storage." :
-                       "Imports the playable costumes and THE YOZAKURA stage from a valid DEAD OR ALIVE 2 "
-                       "ULTIMATE disc image. The costumes are listed after your unlocked DEAD OR ALIVE 3 "
-                       "costumes; the dip switch \"Add DOA2U's Yozakura to the stage list\" adds the stage. "
+                       "Imports THE YOZAKURA and KOKU AN stages from a valid DEAD OR ALIVE 2 ULTIMATE disc image. "
+                       "The dip switches \"Add DOA2U's Yozakura to the stage list\" and \"Add DOA2U's Koku An "
+                       "to the stage list\" add them to the stage list. Requires 300 MB of free space in storage." :
+                       "Imports the playable costumes and THE YOZAKURA and KOKU AN stages from a valid DEAD OR "
+                       "ALIVE 2 ULTIMATE disc image. The costumes are listed after your unlocked DEAD OR ALIVE 3 "
+                       "costumes; the dip switches \"Add DOA2U's Yozakura to the stage list\" and \"Add DOA2U's "
+                       "Koku An to the stage list\" add the stages. "
                        "Requires 1.1 GB of free space in storage.",
                        !online && st != PICKING && st != COPYING, value))
             Start();

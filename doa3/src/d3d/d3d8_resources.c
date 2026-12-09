@@ -367,6 +367,13 @@ static D3D8Texture *tex_from_iface(IDirect3DTexture8 *iface)
     return (D3D8Texture *)iface;
 }
 
+/* rollback.491: a texture's shader view (the host's own effect passes
+ * sampling a guest texture: d3d8_shimmer_overlay's mask); NULL none. */
+void *d3d8_TextureSRV(IDirect3DTexture8 *iface)
+{
+    return iface ? (void *)tex_from_iface(iface)->srv : NULL;
+}
+
 /* Mark a texture as already-linear: its LockRect data is row-major and
  * UnlockRect must upload it verbatim. */
 void d3d8_TextureSetLinearData(IDirect3DTexture8 *tex, BOOL linear)

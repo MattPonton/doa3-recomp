@@ -3,6 +3,9 @@
 Every address below has also been written to the Ghidra projects (names and
 plate comments) so the two stay in step.
 
+Porting another DOA2U stage: [STAGE_IMPORT_GUIDE.md](STAGE_IMPORT_GUIDE.md)
+(every step, table and hook, generalised from this port).
+
 ## Status (rollback.480)
 
 Playable offline: the stage loads, is picked from Stage Select (single fights,
@@ -16,6 +19,9 @@ dip switch on), and fights run on it at full speed.
 | 4 Stage id 0x58, file row, select row | done; name and preview are DOA2U's own (below), world map place Forest's (Japan) | yozakura.c `yoz_names_init`, `stage_select_art` |
 | 5 Converter | done: objects re-laid; dat as an LNK with 7 sections (0: main ground, 6: the bridge) | doa2u_stage.c |
 | 6 Stage code | partly: ground, lights, fighter lights, fog, scenery with visibility fades, fade props (lit), wind, falling and kicked-up petals (own render list), the river (surface, UV scroll, floating petals, reflection, ripples), glow, the cherry trees as stage props (blossom shower) | yozakura.c, recomp_manual.c overrides |
+| 6b Sound | done: DOA2U's stage bank (env_NC.wva + its footstep waves from game_se.wva, built from datahdd.afs), its ambience scripts (two loops, the river fading with distance) and wall-splat thud, its footsteps by surface | doa2u_stage.c `build_se_bank`, yozakura.c (sounds), recomp_manual.c 0x85C40 / 0x99B30 |
+| 6c Walls and floor | done: DOA2U's wall kinds (no-splat walls, full walls, the bridge's low rails cut from its posts at DOA2U's 1.2) and floor values (the paving inside the ring). The rails behave as DOA3's half-walls by the user's decision (2026-12-08): the first hit gives the close splat (slump), the next the bend over the rail; the earlier hand edit 0xA7EA7 (DOA2U's bend on every hit) is removed. Yozakura is in DOA2U's secondary fall-over group (0x101C00), so a thrown fighter meets its walls as there (`d2s_secondary`, gen edits in 0xA7990 / 0xA8B10 / 0xABA50) | doa2u_stage.c `ground_out`, d2s.c `d2s_secondary` |
+| 6d Danger zones / boundaries | done (2026-12-08) through DOA3's own rule 0xAA8C0. DOA2U's Yozakura case in `QueryStageBoundaryAndDangerWalls` 0x105380 is move-dependent only: polyline boundaries, wall type 0x11, picked by the opponent's move (5 sets at 0x440A38 for match 1, 4 at `*0x6A8070` for 2 / 3). DOA3's airborne-throw lists 0x2D2F40 / 0x2D2F90 stand in for DOA2U's lists. Air throws always meet the 2 / 3 group (the user's rule), so that group is ported: the 4 sets at `*0x6A8070` (0x440A40) are read from the player's DOA2.xbe at boot (d2s.c `move_bounds_src`, rollback.484). Their hit region is the band under the bridge (z -8.63..-2.53, x -4.8..5), the far edge (z < -21) and a post at x -12..-10.4. A forced test, with the lists skipped, stopped the fighters at z -2.50. A hand test with a listed air throw is still to do | d2s.c, gen 0xAA8C0, STAGE_IMPORT_GUIDE.md 0.1, 8.6 |
 | 7 Online | off | |
 
 Still to do:
@@ -90,16 +96,22 @@ Still to do:
   yozakura.c `stage_rooms` copies both from the player's DOA2.xbe after
   DOA3's presets (as 51 and 52) and moves both tables (`g_i3dl2_rooms`,
   `g_stage_rooms`: the generated code's literals) with a row for 0x58.
+  Since 2026-12-08 the rooms are translated on the way in (d2s.c
+  `doa2u_room`, guide 13.4). The host's reverb corrections for DOA3's
+  effects image are undone, so room 77 plays at its own 0.22 s and
+  -927 mB, no longer stretched to 0.94 s and -307 mB. The room is
+  slightly drier than before.
 * **Effects not used in fights**: the timed props (0x1E4FC0) run only in
   DOA2U's cutscene 8; the glow's cutscene 0x1A variant.
-* **Sound**: stage SEs, surface SEs (footsteps, `StageSurfaceSE_Yozakura`),
-  the wall-splat SE 0xF8 at the fighter (0x1E6DA0, keyed on the splat flag
-  0xDF3A78 that ProcessWallSplatAndSlamEffects sets), ambient (`env_NC`?),
-  BGM.
+* **Sound: done, DOA2U's own** (the log's test fights show the bank loaded,
+  both loops playing and footsteps by surface; the wall-splat thud not yet
+  seen in a fight). Details in
+  "Sound" below. BGM is not part of it (DOA3 picks its own track).
 * The ZFUNC ALWAYS ground decals (DOA3's render list keeps no depth function).
 
 Testing switches (never set by the game): `DOA3_YOZAKURA_STORY=1` (every Story
-fight on Yozakura, a screenshot every 2 s, exits after `DOA3_YOZAKURA_SHOTS`),
+fight on Yozakura, a screenshot every 2 s, exits after `DOA3_YOZAKURA_SHOTS`;
+logs the first footsteps, the splats and the ambience's state),
 `DOA3_AUTOPAD=1` (menu autopilot), `DOA3_YOZTEST_MODE=7` (the autopilot goes
 to Sparring's Stage Select instead, puts the cursor on Yozakura, takes
 screenshots and exits), `DOA3_YOZTEST_STAGE` (hex: the stage the Story fights
@@ -113,6 +125,148 @@ yozakura.c `DBG_*`: 0x2000 no occlusion fades, 0x4000 no kicked-up petals,
 no falling petals, ...), `DOA3_YOZTEST_SHOWER=1` (a blossom shower every
 10 s of fight, the trees in turn; e.g. with the camera
 `-4,4.5,-3,-10.8,3,6.6` on tree 0).
+
+### Sound
+
+Every wave is the player's DOA2U disc's: the port ships none.
+
+**The bank.** DOA3 and DOA2U share the `.wva` bank format: `{u32 count,
+u32 offsets[count]}` from the bank's start (0 = no wave), each wave a
+0x20-byte header (u32 data size, WAVEFORMATEX 0x69 Xbox ADPCM + samples per
+block, u32 loop start, u32 loop end; a wave loops when loop start != 0) then
+its data. An SE id's high byte picks the bank slot whose key
+(`g_anSoundBankKeys` 0x7FE2D4) matches, its low byte the wave; the two
+stage slots (5 and 6, data at 0x946320 / 0x97C320, 0x36000 bytes each) are
+keyed 0x4000. DOA3 queues a stage's bank from `g_aiStageSoundBankFiles`
+0x303B48 (int per stage id, read for 0x32-0x4D only, -1 none; the bank is
+loadfile.afs entry value + 0x406, an `env_*.wva`), in
+`QueueStageSoundBankLoad` 0x7BF90 and nine more readers (0x7B960-0x7C0A0,
+script op 0x811E0); `FileIoRoutine` 0x851A0 loads it with `LoadFile`
+0x85C40 (**EAX the file id**, the buffer on the stack) into
+`0x2D3E80[4 / 5]`. `FindQueuedAudioBank` 0x86A20 compares the value's low
+byte only, so values stay < 0x100.
+
+doa2u_stage.c builds `T:\@2envNC.wva` on first open from datahdd.afs:
+DOA2U's `env_NC.wva` (entry 409: 0x4000 and 0x4001 stereo loops, 0x4002 a
+mono one-shot) as it is, then the `game_se.wva` (entry 287) waves that
+DOA2U plays as footsteps on Yozakura (from DOA2.xbe's table, below) as
+0x4003 and up: 20 waves, 210,424 bytes. yozakura.c relocates the table
+(`g_stage_envs` / `g_stage_env_last`, the generated code's literals and
+bound, and rollback_tasks.py's extern) with stage 0x58 = 27 (0x421, an
+unused dmy.bin), and `yoz_load_file` (before LoadFile) turns that load,
+into a stage slot's buffer, into the T: name. Without env_NC.wva,
+game_se.wva or the footstep table the stage stays silent, as before.
+
+**Ambience and the wall-splat thud: DOA2U's stage SE scripts, ported.**
+DOA2U (DOA2.xbe) keeps per stage `g_aStageSEStageRows` 0x7AD248 (12 bytes:
+enabled, record range, emitter range), records
+`g_aiStageSERecordFirst` 0x7AD138, emitters `g_aiStageSEEmitterFirst`
+0x7AD1C0, scripts `g_apStageSEScripts` 0x79A658, emitters
+`g_aStageSEEmitters` 0x79AED0 (0x48 bytes: position, working position, SE
+id, base volume -100..0, min / max distance, rolloff, attenuation flag,
+view-space flag, fade counter, global fade, target and current volume).
+`ConfigureStageAmbientSoundScripts` 0x26B040 (from StageWorkReset) ->
+`ResetStageSoundScriptRecords` 0x26A840; `TickStageSoundScriptsAndEmitters`
+0x26AA10 each unpaused frame runs `ExecuteStageSoundScriptRecord` 0x269EC0
+per record (22 opcodes, handlers `g_apfnStageSEOpHandlers` 0x7AD5A0: play,
+play if silent, stop, waits, halt, restart, fades, select emitter, set
+position / volume, if / else-if / else / end-if on
+`CheckStageSECondition` 0x26A600, random variables), then per playing
+emitter the fade and the attenuation by the camera's distance
+(`f = 1 / ((d - min) * rolloff + 1)` past min, clamped at max). Note
+`PlayStageSE` 0x26A7B0 was misnamed: it **stops** (now `StopStageSE`).
+
+Yozakura (0x30): records 247-248, emitters 472-474. Record 247: if the
+Xbox outputs surround with Dolby Digital, 472 (the stage, -90) and 473 (the
+river, -88) fade in over 15 frames and play if silent; else the same with
+the river at -80 (the port is stereo: -80). 473 is attenuated (min 14.76,
+rolloff 0.465): the river fades with the camera's distance from it. Record
+248: halt; select 474; play (0x4002, min 90); restart.
+`Yozakura_PlayWallSplatSE` 0x1E6DA0 moves it to the splatted fighter (bone
+0) and triggers it; its trigger is GroundSlamType 3 (Fighter +0x65), set by
+DOA2U's AnimDef opcode 0x73, which DOA3's motions lack. 0x1E6E00 stops the
+thud on intro / replay start. DOA2U quirk not kept: until record 248 first
+runs its emitter is 473, so the first splat moves the river's emitter.
+
+yozakura.c reads the rows, emitters and scripts from DOA2.xbe and runs the
+interpreter host-side on Yozakura's live frames (not in the pause), reset on
+the first live frame after SetupFloorAndWalls. Voices go through DOA3's
+`PlaySoundEffect3DById` 0xA5870 (position for mono waves only, the min
+distance through `g_flNextSE3DMinDistance` 0x946300), live volume through
+the channel's mB (+0x50, `ConvertLinearVolumeToMillibels` 0xA62C0) and
+SetVolume, "playing" through `IsSoundEffectIdPlaying` 0xA63C0, stop
+through the channel's DirectSound Stop. The splat trigger is DOA3's own
+for its stages' splat SEs (0x107A90, 0x15EA20): a shown fighter's Player
++0x40 (wall splat state) turning 1, unless SEs are off (0x596AA5).
+
+**Footsteps.** DOA2U's `PlayFootstepSE` 0xE5B60 plays
+`g_apFootstepSETables` 0x697A40[fighter] -> short[surface * 8 + index]
+(every fighter: `g_awFootstepSECommon` 0x697970; type 1 a random index
+4-6, a walking step; types 2-9 index type-2), the surface from
+`StageSurfaceSE_Yozakura` 0x1E6D30: 2 (the bridge's boards) for
+-20 < z < -10, 0 on floor value 8 (the stone paving), 5 (earth) elsewhere.
+DOA3's `PlayFootstepSoundEffect` 0x99B30 (ECX fighter, AX type 1-6) uses
+`g_apFootstepSoundTables` 0x2DC7A8 (6 a surface; its default row has no
+walking steps) and `GetStageSurfaceForSound` 0xE90B0 (0 for 0x58). The
+override (`yoz_footstep`) on stage 0x58: DOA3 types 1-4 are DOA2U's
+indexes 0-3 (the same ids in both games' tables), type 6 DOA2U's random walking
+step, type 5 nothing (as DOA3's default row); DOA2U's floor value
+(`doa2u_stage_floor_type`: the converter's copy, the grid holds DOA3's); played like
+`PlayCharacterSoundEffect` 0x8EE60 (its guards, `PlayFighterSoundEffectAtBody`
+0xA56E0, `RecordReplayFighterSoundEffect` 0x9AE80) but without its voice
+cooldown, which DOA2U never applies to footsteps. Body falls are unchanged:
+DOA2U's rows 0, 2 and 5 (`g_awBodyFallSECommon` 0x697AB0) equal DOA3's
+default row.
+
+### Walls and floor
+
+The two games share the dat's layout but not what its numbers mean, so
+the converter (`ground_out`) translates them; the walls' and floor's
+behaviour is then DOA3's own code acting on DOA3's values.
+
+**Floor values.** Yozakura's main grid holds 0 (3,285 cells, earth), 8
+(2,208, the stone paving around the centre) and 15 (34,509, outside the
+walls). DOA2U (`GetFloorTypeAtXZ` 0x1448C0) reads > 14 as outside and
+5 / 6 / 7 as stage specials; 0 and 8 are the same ground to it (8 only
+picks the footsteps). DOA3 reads bit 3 as outside the ring and bits 0-2 as
+a material (`GetFloorMaterialAt` 0xDC6E0: 7 a damage floor), and every
+frame tests each bone of a fighter against the floor
+(`ProcessFighterWallContacts` 0x93210): a bone over a value >= 8 is a hit
+on the nearest wall (`GetFloorMaterialOrBoundary` 0xDC5E0 ->
+`QueryNearestWallForBoundary` 0xDC7D0). Kept as they were, the paving
+splatted fighters who fell on it in the open, and 15 read as a damage
+floor where a bone hung over a wall. The converter takes 8 to 0 and 15 to
+DOA3's plain outside 8; DOA2U's values are kept for the footsteps.
+
+**Wall types.** Yozakura's main ground: 16 (7 walls, the plaza's corner
+pieces), 18 (64, the fences and buildings), 23 (50, the bridge) and 0xFE
+(14, the outer bound); the raised ground (not used) 13 and 14.
+* DOA2U: splats on 0x12-0x15, 0x17, 0x18, 0x1A, 0x1B, 0x1F, 0x20, 0x22,
+  0x26 (`IsSplatWallType` 0x102430); 16 does not splat (state 2). On
+  0x14, 0x15, 0x17, 0x18, 0x1F, 0x20, 0x26 the wall's height counts: its
+  vertices' y over the ground (`QueryWallForRange` 0x1473E0, kept per
+  fighter in `g_flWallHitHeight` 0xDF3A68). Under 1.2 it is a low wall
+  and the splat bends over it (`IsLowWallSplat` 0x1062E0: row 7 of
+  `g_awWallSplatMoves` 0x440E88, by `StartWallSplatReactions` 0x107550),
+  and moves that need a tall wall skip it (`IsWallTallEnough` 0x106360).
+  The bridge's rails stand 1.10 over its deck, its posts 1.8-1.9.
+* DOA3's walls have no height: the type says it. `ClassifyWallSplatOnWallHit`
+  0xA8EC0 splats on 0xA-0xD, 0x10, 0x11, 0x14, 0x15, 0x18 (8 is a wall
+  that does not splat); `IsFullWallSplatType` 0xAB240 gives 0x14 / 0x15
+  the low wall's row (0x2D3C80; `g_awWallSplatMoves` 0x2D3C48 holds
+  DOA2U's rows 0-10 in order, then DOA3's own). But `StartWallSplatReactions`
+  0xA7990 first gives a standing fighter hit within 2.5 of any wall DOA3's
+  own close splat (0x2D3CA8), so most hits on a low wall looked like a
+  full wall's.
+* The port: 16 -> 8, 18 -> 10, and each 23 cut where its height crosses
+  1.2 (32 samples along it, DOA2U's SampleHeight) into low parts (0x14)
+  and full ones (10): 135 walls become 148. The wall count DOA3 reads is
+  the converted dat's. A hand edit in the generated 0xA7990 at 0xA7EA7
+  (`yoz_low_wall_splat`) once sent every hit on a 0x14 wall past DOA3's
+  close splat, to DOA2U's bend. It was removed on 2026-12-08: by the
+  user's decision the rails now behave as DOA3's half-walls (close splat
+  first, then the bend over the rail). The trees keep their own reaction
+  (`hit_react` 0).
 
 ### DOA2U's data: read from the player's DOA2.xbe
 
@@ -140,24 +294,30 @@ is off.
   (0x29E30) leaves for the frame stand in for DOA2U's camera globals
   (visibility groups, the river's test, fades). DOA3's view is
   x = forward x up (mirrored against a textbook LookAtLH).
-* **River reflection** (DOA2U `Yozakura_DrawSurfaceSim` 0x1E69F0 ->
-  0x278720). Runs on DOA3's own water-reflection pass 0xE31E0: before the
-  effects list, while the river shows, its block (0x9BB410 + slot * 0x40) is
-  filled for the call (h = -6, clear alpha = river * 0.5, water object 0xC4,
-  mode 0) and restored after. Its three callbacks are DOA3's 0xEF2A0 /
-  0xEF2F0 / 0xEF340 (overrides that run Yozakura's while it runs): the 23
-  objects of 0x74EEA8 at stage space * Scale(1, 0.9, 1) under the stage
-  lights, into a 256x256 A8R8G8B8 target of the port's own (header and
-  texels allocated at boot, LIN_D24S8 depth via XGSetSurfaceHeader), then
-  the target on stage 0 for the water. The water is drawn with DOA3's water
-  shader (declaration 0x299F28 / program 0x299F40, the same as DOA2U's
-  0x7AF0D8 / 0x7AF0F0), created once. DOA3 mirrors the view
-  (view * T(0, h) * S(1, -1, 1) * T(0, -h)) where DOA2U mirrors the eye, so
-  the winding flips: NV2A's front face (method 0x3A0) is flipped for the
-  mirrored objects without touching D3D's FRONTFACE cache, which
-  SetRenderState_CullMode reads to pick the face to cull. DOA2U reflects
-  no fighters (its flags 0); mode 0 draws them, so their IsVisible bytes
-  (0x59CF58 + i * 0x68 + 0x52, checked by 0x49BA0) are cleared for the call.
+* **River reflection** (DOA2U `Yozakura_DrawSurfaceSim` 0x1E69F0 -> 0x278720), ported
+  as DOA2U does it through the shared mirror module `d2s_mirror.c` (guide 0.1 / 11.3).
+  * It runs before the effects list, while the river shows.
+  * DOA2U's block: water object 0xC4, h = -6, clear alpha river * 0.5, flags 0 (no
+    fighters), mode 0.
+  * yozakura.c `river_reflect`:
+    1. `d2s_mirror_begin` clears our 256 x 256 target (alpha = the clear alpha, stencil
+       0xFF) and leaves colour writes RGB only, so the alpha stays the water's blend. It
+       sets the camera mirrored about y = -6 (DOA2U's LookAt from the mirrored eye, the
+       roll negated).
+    2. The scene (0x1E4A00): the 23 objects of 0x74EEA8 at stage space * Scale(1, 0.9, 1),
+       under the stage's lights, through a render list of its own.
+    3. `d2s_mirror_end`.
+    4. `d2s_mirror_water` draws 0xC4 at T(0, -6, 0) with DOA2U's water shader (0x7AF0D8 /
+       0x7AF0F0, read from the player's DOA2.xbe) and 0x278720's constants:
+       * c0-c3 W * V * P, c4-c7 W * V, c8-c18 its vectors;
+       * c20-c23 W * V' * P, the target through the mirrored camera.
+       Its states: stage 0 the target, stage 1 alpha * its texture, TFACTOR 0x48FFFFFF,
+       blend SRCALPHA / INVSRCALPHA, no z writes, alpha GREATER, fog off.
+  * The target is registered with the host for Reflection resolution.
+  * Until 2026-12-08 the river ran on DOA3's water pass 0xE31E0 and DOA3's water shader.
+    That shader (0x299F40, 25 instructions) is not DOA2U's (30), and the pass mirrors the
+    world under the real view (winding flipped; on Koku An the lit scene came out black).
+    The callback overrides 0xEF2A0 / 0xEF2F0 / 0xEF340 are gone.
 * **Ripples** (Yozakura_SetupSlotSurfaceSim 0x1E4860,
   ProcessSurfaceSimWaves 0x278000, WriteSurfaceSimNormals 0x2784E0). The
   dat's sections 1-4 hold a hexagonal grid of 2609 nodes, one a vertex of
@@ -166,7 +326,7 @@ is off.
   while the river shows, every 5th live frame a random node over the river
   drops to -0.05 (0x1E4950), the heights move as damped waves (0.995, 0.01,
   -0.00005, 0x1E68E0), and each node's unnormalised normal goes into its
-  vertex (+0xC), which DOA3's water shader bends the reflection with.
+  vertex (+0xC), which DOA2U's water shader bends the reflection with.
 * **Glow** (effect slot 5, Yozakura_DrawGlow 0x1E6C90: SetStageGlowParams
   {3, 3, 0.1, 0.8} and ApplyStageGlow 0x276830). DOA2U's post-FX: a bright
   pass of the frame into a third-size target (max(0, 2 * (c - 0.1) - 1)),
@@ -195,7 +355,7 @@ is off.
 | | `stage_NC.xpr` 5,386,240 bytes, `sNC_dat.bin` 213,216 bytes, not encrypted |
 | Callbacks | `StageDrawFuncTables[0x30]` (base 0x6E2F78) -> 0x748200: Init 0x1E71B0, UpdateAndDraw 0x1E7350, Lifecycle 0x1E5490 |
 | Surface SEs | `StageSurfaceSE_Yozakura` 0x1E6D30 (via GetStageSurfaceType) |
-| Ambient | `env_NC`? (datahdd.afs `env_*.wva` entries 395-420; NC's not yet matched) |
+| Ambient | `env_NC.wva` (datahdd.afs entry 409, 154,444 bytes, 3 waves); stage SE records 247-248, emitters 472-474 |
 
 The `stage_SA.xpr` / `sSA_dat.bin` in datadvd.afs (and every other datadvd.afs
 `stage_*` named like a DOA3 stage) are 8 KB stubs: the real DOA2U stages are
@@ -225,7 +385,7 @@ targets (`StageSlot_CreatePostFxShaders` 0x273F80, `InitStageDownsampleTarget`
 0x274110, `InitStageFullResTarget` 0x274310, `StageSlot_InitDownsampleTarget`
 0x276180), `SetExtraEffectFunc` 0x286B40, `DrawStageObjects` 0x2878B0,
 `InitStageChainObjects` 0x263EC0, the matrix stack, fog (0x285DC0-0x286160),
-`PlayStageSE` 0x26A7B0.
+`StopStageSE` 0x26A7B0 (formerly misnamed `PlayStageSE`).
 
 ## DOA3's side
 
@@ -234,7 +394,7 @@ targets (`StageSlot_CreatePostFxShaders` 0x273F80, `InitStageDownsampleTarget`
 | Stage file tables | `g_awStageFileIDsLow` 0x3026E0 (ids < 0x32), `g_awStageFileIDsHigh` 0x3027F8 (ids >= 0x32), 6 bytes each `{tgx, xpr, dat}` (tgx is a 16-byte dmy.bin) |
 | Loader | `LoadStageFiles` 0x86120 (AL id, BL slot) -> `FileLoadFunction` xpr into bank `[0][slot*3+0x20]`, dat into `[1][slot*3]`; `ProcessStagePreloadStep` 0x840D0 preloads the next dat (0x48000 bytes max: sNC_dat.bin fits) |
 | XPR registration | `RegisterXprResources` 0x86F90 (kind 1 = stage) |
-| Per-stage code | **No function table.** If-chains on the stage id: `HandleStageDataLoaded` 0xE8A70 (after load), 0xE8C40 (unload), and more sites still to be listed (update, draw, collision, camera, SE, BGM) |
+| Per-stage code | **No function table.** If-chains on the stage id: `HandleStageDataLoaded` 0xE8A70 (after load), 0xE8C40 (unload), and more sites still to be listed (update, draw, collision, camera, SE, BGM); stage SE banks by `g_aiStageSoundBankFiles` 0x303B48 (see Sound) |
 | Loaded stage per slot | `g_awLoadedStageBySlot` 0x299D48 |
 | Stage Select | `g_abStageSelectTable` 0x29C960 (16 bytes a row, +1 stage id, +8 map x), carousel `g_abStageSelectOrder` 0x9B76C4, count 0x29CA5A, Random = row 0x0E |
 | File ids with bit 15 | `LoadFile` 0x85C40 opens `T:\<name>` from the name table (16 bytes a name; moved by the recomp to `g_tdata_names`, the last 2048 names DOA2U's) |

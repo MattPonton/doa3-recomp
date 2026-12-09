@@ -202,8 +202,22 @@ def generate(directory):
               '/* rollback.57: the round-start routines use the storage-costume table\n'
               ' * globals of the 0.1.20 hand edit (declared in recomp_0002.c) */\n'
               'extern uint32_t g_tdata_names, g_tdata_pairs, g_tdata_tmp, g_tdata_cap, g_tdata_max_files, g_tdata_pair_dwords;\n'
-              '/* rollback.480: the menu sprite table, relocatable (yozakura.c) */\n'
-              'extern uint32_t g_sprite_rects;\n')
+              '/* rollback.480: the menu sprite table, relocatable (d2s.c) */\n'
+              'extern uint32_t g_sprite_rects;\n'
+              '/* rollback.480: the stage sound bank table and its last stage (d2s.c) */\n'
+              'extern uint32_t g_stage_envs, g_stage_env_last;\n'
+              '/* rollback.480: the imported stages\' prop reaction (d2s.c) */\n'
+              'int d2s_prop_reaction(uint32_t f);\n'
+              '/* rollback.487: the relocated tier-partner and transition tables, the\n'
+              ' * per-area height scale and the multi-area hooks (d2s.c, d2s_tiers.c) */\n'
+              'extern uint32_t g_tier_partner, g_tier_partner_last, g_trans_defs;\n'
+              'extern float g_d2s_hscale;\n'
+              'int d2s_head_hit(int f); int d2s_tier_next(uint32_t f); int d2s_trans_index(int tier);\n'
+              'int d2s_fall_damage(uint32_t f); int d2s_immediate_switch(void); int d2s_stage_fall_throw_off(void);\n'
+              'uint32_t d2s_water_stage(uint32_t doa3_id); float d2s_water_crown_k(void); int d2s_variant(int s);\n'
+              'void d2s_before_load(uint32_t id);\n'
+              '/* rollback.488: the relocated stage file table (d2s.c) */\n'
+              'extern uint32_t g_file_ids_high;\n')
     result += "\n".join(transform(va, bodies[va]) for va in TASKS if va not in NESTED_ROOTS)
     manual_source=(directory.parent/"recomp_manual.c").read_text()
     overrides={int(x,16) for x in re.findall(r"^0x([0-9A-Fa-f]+)\b",

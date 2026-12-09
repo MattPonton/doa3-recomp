@@ -45,10 +45,10 @@ static const struct { const char *key, *label, *help; } k_dip[DIP_COUNT] = {
       "the legal text, and the TECMO logo, the Team NINJA movie and the opening movie are "
       "skipped (the opening silently, and only the first time; it still plays in the attract "
       "loop later). Always on in netplay." },
-    { "Yozakura2U", "Add DOA2U's Yozakura to the stage list",
-      "Adds THE YOZAKURA from DEAD OR ALIVE 2 ULTIMATE to the stage list of single fights "
-      "(Versus, Sparring, Watch). Needs the stage imported from the DOA2 Ultimate disc "
-      "(DEAD OR ALIVE 2 ULTIMATE, below). Offline only: always off in netplay." },
+    { "Stages2U", "Add DOA2U's stages to the stage lists",
+      "Adds the stages of DEAD OR ALIVE 2 ULTIMATE to the stage lists (single fights: Versus, Sparring, Watch; "
+      "and Tag Battles where DOA2U has them), finished ports and unfinished ones alike. Needs the stages imported "
+      "from the DOA2 Ultimate disc (DEAD OR ALIVE 2 ULTIMATE, below). Offline only: always off in netplay." },
 };
 
 /* 1.0.0: the ledge throw damage fix is to ship always on and out of the
@@ -72,6 +72,14 @@ static void dip_load(void)
     if (GetPrivateProfileIntA("DipSwitches", "UnlockAll", -1, doa3_settings_ini_path()) == -1)
         g_on[DIP_UNLOCK_ALL] = GetPrivateProfileIntA("Debug", "UnlockAll", 0,
                                                       doa3_settings_ini_path()) != 0;
+    /* rollback.489: an ini saved with the per-stage switches: Stages2U on
+     * when any of them was, until the switch is saved */
+    if (GetPrivateProfileIntA("DipSwitches", "Stages2U", -1, doa3_settings_ini_path()) == -1) {
+        static const char *const k_old[] = { "Yozakura2U", "KokuAn2U", "Aquarium2U", "Biolab2U", "BuraiZenin2U", "Cyclotron2U", "DangerZone2U", "Downtown2U", "Island2U", "Miyama2U", "RayHouse2U", "Shrine2U", "Safari2U", "Prairie2U", "GreatWall2U", "SuspensionBridge2U", "Crimson2U", "DemonsChurch2U", "DragonHill2U", "WhiteStorm2U", "Opera2U", "AerialGardens2U" };
+        unsigned k;
+        for (k = 0; k < sizeof k_old / sizeof k_old[0]; k++)
+            if (GetPrivateProfileIntA("DipSwitches", k_old[k], 0, doa3_settings_ini_path())) g_on[DIP_2U_STAGES] = 1;
+    }
     g_loaded = 1;
 }
 
@@ -102,7 +110,7 @@ static const unsigned char k_netplay[DIP_COUNT] = {
     /* rollback.150 (Matt): the boot skips are always on in netplay */
     [DIP_SKIP_BOOT]            = 1,
     /* rollback.480: offline only for now */
-    [DIP_YOZAKURA_STAGE]       = 0,
+    [DIP_2U_STAGES]            = 0,
 };
 
 int dip_netplay_fixed(void)

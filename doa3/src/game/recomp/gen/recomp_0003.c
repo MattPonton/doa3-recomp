@@ -5,6 +5,11 @@
 
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
+extern uint32_t g_tag_jumpins;   /* rollback.492: the Tag jump-in rows (0x21F9A0), relocated with DOA2U's (d2s.c) */
+int d2s_select_arrow(int pos, int dir);   /* rollback.491: d2s.c, an imported row's Stage Select up / down arrow (-1 a DOA3 row) */
+int d2s_tier_next(uint32_t f); uint32_t d2s_water_stage(uint32_t doa3_id); float d2s_water_crown_k(void);   /* rollback.487 (d2s_tiers.c, d2s.c) */
+extern float g_d2s_hscale;   /* rollback.487: d2s.c, the ground's height step (0x2511BC's 1/1024 for DOA3's grounds) */
+int d2s_head_hit(int f);   /* rollback.487: d2s.c, an imported stage's head-hit hook (DOA2U 0x14A490) */
 extern uint32_t g_sprite_rects;   /* rollback.480: g_awMenuSpriteRects (0x3049B8), relocatable (yozakura.c) */
 extern int g_doa3_plus;   /* doa3pp.c: rollback.441, DEAD OR ALIVE 3++ running (its code changes below) */
 #include "debug_settings.h"
@@ -14,6 +19,7 @@ extern uint8_t doa3_stage_initial_cursor(uint8_t cur);
 extern int g_stage_cursor_keep;
 extern uint8_t doa3_ein_grid_gate(uint8_t ein_unlocked);
 extern void doa3_ein_grid_restore(void);
+void d2s_stage_list(void);   /* rollback.486: d2s.c, the imported stages in the Tag list too */
 extern uint32_t g_stage_rows;   /* rollback.480: the Stage Select table (0x29C960), relocated with a 16th row */
 extern uint32_t g_stage_cams;   /* rollback.480: the Stage Select cameras of stages 0x32+ (0x3EC910), relocated with Yozakura's (yozakura.c) */
 
@@ -8857,7 +8863,7 @@ loc_000B2580: ;
     eax = ZX8(MEM8(0xC59865));
     fp_push(MEMF(0x250EEC)); /* fld float */
     edx = ZX8(MEM8(eax + 0x59D084));
-    ecx = 0x21F9A0;
+    ecx = g_tag_jumpins; /* rollback.492 */
     eax = 0x3B;
     edi = edi;
 
@@ -8940,7 +8946,7 @@ loc_000B25C0: ;
     edi = (uint32_t)((int32_t)edi * (int32_t)0x68);
     eax = 0; /* xor self */
     edi = edi + 0x59CF58;
-    esi = 0x21F9A0;
+    esi = g_tag_jumpins; /* rollback.492 */
     ecx = 0x3B;
 
 loc_000B25F3: ;
@@ -21903,6 +21909,7 @@ loc_000B7539: ;
     if (TEST_NZ(LO8(eax), LO8(eax))) goto loc_000B757A; /* jne: not equal / not zero */
 
 loc_000B7548: ;
+    if (d2s_head_hit(0)) goto loc_000B7570;   /* rollback.487: DOA2U's head-hit hook 0x14A490 (UpdateHitStates 0x116030's end = here): an imported stage's (Island, Crimson lower), DOA3's reaction 0xBADB0 (move 0x423B, DOA2U's common 0x20C) as Beach's */
     edx = ZX8(LO8(ebx));
     SET_LO8(eax, MEM8(edx + 0x59D084));
     if (CMP_EQ(LO8(eax), 0x38)) goto loc_000B7562; /* je: equal / zero */
@@ -21939,6 +21946,7 @@ loc_000B757A: ;
     if (TEST_NZ(LO8(eax), LO8(eax))) goto loc_000B75B5; /* jne: not equal / not zero */
 
 loc_000B7583: ;
+    if (d2s_head_hit(1)) goto loc_000B75AB;   /* rollback.487: as fighter 0's */
     eax = ZX8(LO8(ebx));
     SET_LO8(eax, MEM8(eax + 0x59D084));
     if (CMP_EQ(LO8(eax), 0x38)) goto loc_000B759D; /* je: equal / zero */
@@ -22193,6 +22201,7 @@ loc_000B7539: ;
     if (TEST_NZ(LO8(eax), LO8(eax))) goto loc_000B757A; /* jne: not equal / not zero */
 
 loc_000B7548: ;
+    if (d2s_head_hit(0)) goto loc_000B7570;   /* rollback.487: DOA2U's head-hit hook 0x14A490 (UpdateHitStates 0x116030's end = here): an imported stage's (Island, Crimson lower), DOA3's reaction 0xBADB0 (move 0x423B, DOA2U's common 0x20C) as Beach's */
     edx = ZX8(LO8(ebx));
     SET_LO8(eax, MEM8(edx + 0x59D084));
     if (CMP_EQ(LO8(eax), 0x38)) goto loc_000B7562; /* je: equal / zero */
@@ -22229,6 +22238,7 @@ loc_000B757A: ;
     if (TEST_NZ(LO8(eax), LO8(eax))) goto loc_000B75B5; /* jne: not equal / not zero */
 
 loc_000B7583: ;
+    if (d2s_head_hit(1)) goto loc_000B75AB;   /* rollback.487: as fighter 0's */
     eax = ZX8(LO8(ebx));
     SET_LO8(eax, MEM8(eax + 0x59D084));
     if (CMP_EQ(LO8(eax), 0x38)) goto loc_000B759D; /* je: equal / zero */
@@ -22319,6 +22329,7 @@ loc_000B7539: ;
     if (TEST_NZ(LO8(eax), LO8(eax))) goto loc_000B757A; /* jne: not equal / not zero */
 
 loc_000B7548: ;
+    if (d2s_head_hit(0)) goto loc_000B7570;   /* rollback.487: DOA2U's head-hit hook 0x14A490 (UpdateHitStates 0x116030's end = here): an imported stage's (Island, Crimson lower), DOA3's reaction 0xBADB0 (move 0x423B, DOA2U's common 0x20C) as Beach's */
     edx = ZX8(LO8(ebx));
     SET_LO8(eax, MEM8(edx + 0x59D084));
     if (CMP_EQ(LO8(eax), 0x38)) goto loc_000B7562; /* je: equal / zero */
@@ -22355,6 +22366,7 @@ loc_000B757A: ;
     if (TEST_NZ(LO8(eax), LO8(eax))) goto loc_000B75B5; /* jne: not equal / not zero */
 
 loc_000B7583: ;
+    if (d2s_head_hit(1)) goto loc_000B75AB;   /* rollback.487: as fighter 0's */
     eax = ZX8(LO8(ebx));
     SET_LO8(eax, MEM8(eax + 0x59D084));
     if (CMP_EQ(LO8(eax), 0x38)) goto loc_000B759D; /* je: equal / zero */
@@ -90534,7 +90546,7 @@ loc_000D265A: ;
 
 loc_000D267B: ;
     eax = SX8(LO8(ecx));
-    edx = (uint32_t)(int32_t)SMEM8(eax + ebp);
+    edx = (int32_t)eax >= 0x10 ? 0 : (uint32_t)(int32_t)SMEM8(eax + ebp); /* rollback.486: the variant array 0x9B79C0 holds 16 positions; imported rows past it have none */
     edi = edi & 0xFFF;
     edi = edi | 0x1155000;
     PUSH32(esp, edx);
@@ -90722,7 +90734,8 @@ loc_000D285F: ;
 loc_000D2862: ;
     SET_LO8(eax, MEM8(esi + 0x1EA));
     edx = SX8(LO8(eax));
-    SET_LO8(ecx, MEM8(edx + esi));
+    { int _a = d2s_select_arrow((int)edx, -1); if (_a >= 0) { if (_a) goto loc_000D2899; goto loc_000D28D2; } }   /* rollback.491: an imported row's up arrow from its host variants */
+    SET_LO8(ecx, (int32_t)edx >= 0x10 ? 0 : MEM8(edx + esi)); /* rollback.486: the variant array 0x9B79C0 holds 16 positions; imported rows past it have none */
     if (CMP_NE(LO8(ecx), 1)) goto loc_000D2894; /* jne: not equal / not zero */
 
 loc_000D2873: ;
@@ -90765,7 +90778,8 @@ loc_000D28CF: ;
 loc_000D28D2: ;
     SET_LO8(eax, MEM8(esi + 0x1EA));
     ecx = SX8(LO8(eax));
-    SET_LO8(ecx, MEM8(ecx + esi));
+    { int _a = d2s_select_arrow((int)ecx, 1); if (_a >= 0) { if (_a) goto loc_000D2908; goto loc_000D2941; } }   /* rollback.491: an imported row's down arrow from its host variants */
+    SET_LO8(ecx, (int32_t)ecx >= 0x10 ? 0 : MEM8(ecx + esi)); /* rollback.486: the variant array 0x9B79C0 holds 16 positions; imported rows past it have none */
     if (CMP_NE(LO8(ecx), 1)) goto loc_000D2904; /* jne: not equal / not zero */
 
 loc_000D28E3: ;
@@ -99960,7 +99974,7 @@ loc_000D586D: ;
     SET_LO8(eax, MEM8(edi + 0x1EA));
     /* test LO8(eax), LO8(eax) - flags set for next jcc */
     ecx = SX8(LO8(eax));
-    SET_LO8(ebx, MEM8(ecx + edi));
+    SET_LO8(ebx, (int32_t)ecx >= 0x10 ? 0 : MEM8(ecx + edi)); /* rollback.486: the variant array 0x9B79C0 holds 16 positions; imported rows past it have none */
     SET_LO8(ecx, MEM8(0x29CA5A));
     MEM8(0xC59865) = 0;
     if (TEST_S(LO8(eax), LO8(eax))) goto loc_000D5898; /* jl: less (signed <) */
@@ -104795,7 +104809,7 @@ loc_000D79C5: ;
     ebx = (uint32_t)(int32_t)SMEM8(ebx);
     edx = SX8(LO8(ebx));
     eax = 0; /* xor self */
-    SET_LO8(eax, MEM8(edx + edi));
+    SET_LO8(eax, (int32_t)edx >= 0x10 ? 0 : MEM8(edx + edi)); /* rollback.486: the variant array 0x9B79C0 holds 16 positions; imported rows past it have none */
     PUSH32(esp, eax);
     PUSH32(esp, ebx);
     _fs1 = (uint32_t)(eax); /* flag operand kept for a later jcc */
@@ -106585,6 +106599,7 @@ loc_000D84AF: ;
     MEM8(eax + 0x9B76C4) = 0xE;
     SET_LO8(eax, LO8(eax) + 1);
     MEM8(0x29CA5A) = LO8(eax);
+    d2s_stage_list();   /* rollback.486: the imported Tag stages before Random (the singles list's are added after 0xCD620) */
 
 loc_000D84BD: ;
     SET_LO8(ebx, MEM8(esp + 0xC));
@@ -106636,6 +106651,7 @@ loc_000D84AF: ;
     MEM8(eax + 0x9B76C4) = 0xE;
     SET_LO8(eax, LO8(eax) + 1);
     MEM8(0x29CA5A) = LO8(eax);
+    d2s_stage_list();   /* rollback.486: the imported Tag stages before Random (the singles list's are added after 0xCD620) */
     SET_LO8(ebx, MEM8(esp + 0xC));
     SET_LO8(ebx, doa3_stage_initial_cursor(LO8(ebx))); /* DOA3 0.1.31: Random default stage */
     SET_LO16(edx, ZX8(MEM8(0x29CA5A)));
@@ -114153,6 +114169,7 @@ void sub_000DBCC0(void)
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
 
 loc_000DBCC0: ;
+    if (d2s_tier_next(eax)) { esp += 4; return; }   /* rollback.487: an imported stage's next area, then 0xA8460 (d2s_tiers.c) */
     edx = 0; /* xor self */
     esp = esp - 8;
     if (CMP_EQ(eax, edx)) goto loc_000DBCE3; /* je: equal / zero */
@@ -114310,7 +114327,7 @@ loc_000DBDD9: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000DBE20(void)
+void sub_000DBE20_gen(void)   /* rollback.486: overridden (recomp_manual.c, d2s_height) */
 {
     uint32_t _fs0 = 0; /* flag operands kept for a later jcc */
     int _flags = 0; /* fallback flag var */
@@ -114444,7 +114461,7 @@ loc_000DBEDD: ;
     fp_top() = fp_top() * (double)MEMF(esp + 0x18); /* fmul mem */
     g_fp_stack[(g_fp_top + 2) & 7] = g_fp_stack[(g_fp_top + 2) & 7] + fp_top(); fp_pop(); /* faddp st(2) */
     { double _t = fp_top(); fp_top() = g_fp_stack[(g_fp_top + 1) & 7]; g_fp_stack[(g_fp_top + 1) & 7] = _t; } /* fxch st(1) */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     POP32(esp, esi);
     POP32(esp, edi);
@@ -114551,7 +114568,7 @@ loc_000DC099: ;
     eax = eax & 0xFFF;
     MEM32(esp) = eax;
     fp_push((double)SMEM32(esp)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     POP32(esp, ecx);
@@ -114642,7 +114659,7 @@ loc_000DC099: ;
     eax = eax & 0xFFF;
     MEM32(esp) = eax;
     fp_push((double)SMEM32(esp)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     POP32(esp, ecx);
@@ -114771,7 +114788,7 @@ loc_000DC1B4: ;
     fp_push((double)SMEM32(esp + 0x40)); /* fild */
     edi = 0; /* xor self */
     SET_LO16(edi, MEM16(edx));
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     edi = edi & 0xFFF;
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
@@ -114781,7 +114798,7 @@ loc_000DC1B4: ;
     MEMF(esp + 0x18) = (float)fp_top(); fp_popp(); /* fstp */
     edx = ZX16(MEM16(edx + ecx * 2));
     fp_push((double)SMEM32(esp + 0x40)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     edi = edi & 0xFFF;
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     MEM32(esp + 0x40) = edi;
@@ -114791,12 +114808,12 @@ loc_000DC1B4: ;
     fp_push((double)SMEM32(esp + 0x40)); /* fild */
     MEM32(esp + 0x40) = edx;
     edx = MEM32(esp + 0x28);
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     MEMF(esp + 0x10) = (float)fp_top(); fp_popp(); /* fstp */
     fp_push((double)SMEM32(esp + 0x40)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     MEMF(esp + 0x40) = (float)fp_top(); fp_popp(); /* fstp */
@@ -114863,7 +114880,7 @@ loc_000DC328: ;
     edx = MEM32(esp + 0x24);
     edx = ZX16(MEM16(edx + 2));
     edx = edx & 0xFFF;
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     MEM32(esp + 0x2C) = edx;
     edx = 0; /* xor self */
     SET_LO16(edx, MEM16(edi));
@@ -114879,7 +114896,7 @@ loc_000DC328: ;
     MEM32(esp + 0x2C) = edx;
     edx = MEM32(esp + 0x24);
     edx = ZX16(MEM16(edx));
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     edx = edx & 0xFFF;
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
@@ -114892,7 +114909,7 @@ loc_000DC328: ;
     fp_top() = fp_top() * g_fp_stack[(g_fp_top + 2) & 7]; /* fmul st(2) */
     fp_push((double)SMEM32(esp + 0x2C)); /* fild */
     MEM32(esp + 0x2C) = edx;
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     fp_top() = (double)MEMF(esp + 0x10) - fp_top(); /* fsubr mem */
@@ -114901,7 +114918,7 @@ loc_000DC328: ;
     fp_top() = fp_top() * (double)MEMF(0x250ED0); /* fmul mem */
     fp_top() = fp_top() * (double)MEMF(esp + 0x1C); /* fmul mem */
     fp_push((double)SMEM32(esp + 0x2C)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     fp_top() = fp_top() - (double)MEMF(esp + 0x18); /* fsub mem */
@@ -114927,7 +114944,7 @@ loc_000DC328: ;
     edx = edx & 0xFFF;
     MEM32(esp + 0x2C) = edx;
     ecx = 0; /* xor self */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     SET_LO16(ecx, MEM16(esi + eax * 2 + 4));
     edx = MEM32(esp + 0x28);
     eax = 0; /* xor self */
@@ -114944,7 +114961,7 @@ loc_000DC328: ;
     fp_top() = fp_top() * (double)MEMF(0x250ED0); /* fmul mem */
     fp_top() = fp_top() * g_fp_stack[(g_fp_top + 2) & 7]; /* fmul st(2) */
     fp_push((double)SMEM32(esp + 0x2C)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     fp_top() = fp_top() - (double)MEMF(esp + 0x10); /* fsub mem */
@@ -114956,7 +114973,7 @@ loc_000DC328: ;
     fp_top() = fp_top() * (double)MEMF(esp + 0x1C); /* fmul mem */
     fp_push((double)SMEM32(esp + 0x30)); /* fild */
     MEM32(esp + 0x30) = eax;
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     fp_top() = (double)MEMF(esp + 0x14) - fp_top(); /* fsubr mem */
@@ -114965,7 +114982,7 @@ loc_000DC328: ;
     fp_top() = fp_top() * (double)MEMF(0x250ED0); /* fmul mem */
     fp_top() = fp_top() * g_fp_stack[(g_fp_top + 3) & 7]; /* fmul st(3) */
     fp_push((double)SMEM32(esp + 0x30)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     fp_top() = fp_top() - (double)MEMF(esp + 0x18); /* fsub mem */
@@ -115120,7 +115137,7 @@ loc_000DC1B4: ;
     fp_push((double)SMEM32(esp + 0x40)); /* fild */
     edi = 0; /* xor self */
     SET_LO16(edi, MEM16(edx));
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     edi = edi & 0xFFF;
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
@@ -115130,7 +115147,7 @@ loc_000DC1B4: ;
     MEMF(esp + 0x18) = (float)fp_top(); fp_popp(); /* fstp */
     edx = ZX16(MEM16(edx + ecx * 2));
     fp_push((double)SMEM32(esp + 0x40)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     edi = edi & 0xFFF;
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     MEM32(esp + 0x40) = edi;
@@ -115140,12 +115157,12 @@ loc_000DC1B4: ;
     fp_push((double)SMEM32(esp + 0x40)); /* fild */
     MEM32(esp + 0x40) = edx;
     edx = MEM32(esp + 0x28);
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     MEMF(esp + 0x10) = (float)fp_top(); fp_popp(); /* fstp */
     fp_push((double)SMEM32(esp + 0x40)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     MEMF(esp + 0x40) = (float)fp_top(); fp_popp(); /* fstp */
@@ -115212,7 +115229,7 @@ loc_000DC328: ;
     edx = MEM32(esp + 0x24);
     edx = ZX16(MEM16(edx + 2));
     edx = edx & 0xFFF;
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     MEM32(esp + 0x2C) = edx;
     edx = 0; /* xor self */
     SET_LO16(edx, MEM16(edi));
@@ -115228,7 +115245,7 @@ loc_000DC328: ;
     MEM32(esp + 0x2C) = edx;
     edx = MEM32(esp + 0x24);
     edx = ZX16(MEM16(edx));
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     edx = edx & 0xFFF;
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
@@ -115241,7 +115258,7 @@ loc_000DC328: ;
     fp_top() = fp_top() * g_fp_stack[(g_fp_top + 2) & 7]; /* fmul st(2) */
     fp_push((double)SMEM32(esp + 0x2C)); /* fild */
     MEM32(esp + 0x2C) = edx;
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     fp_top() = (double)MEMF(esp + 0x10) - fp_top(); /* fsubr mem */
@@ -115250,7 +115267,7 @@ loc_000DC328: ;
     fp_top() = fp_top() * (double)MEMF(0x250ED0); /* fmul mem */
     fp_top() = fp_top() * (double)MEMF(esp + 0x1C); /* fmul mem */
     fp_push((double)SMEM32(esp + 0x2C)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     fp_top() = fp_top() - (double)MEMF(esp + 0x18); /* fsub mem */
@@ -115276,7 +115293,7 @@ loc_000DC328: ;
     edx = edx & 0xFFF;
     MEM32(esp + 0x2C) = edx;
     ecx = 0; /* xor self */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     SET_LO16(ecx, MEM16(esi + eax * 2 + 4));
     edx = MEM32(esp + 0x28);
     eax = 0; /* xor self */
@@ -115293,7 +115310,7 @@ loc_000DC328: ;
     fp_top() = fp_top() * (double)MEMF(0x250ED0); /* fmul mem */
     fp_top() = fp_top() * g_fp_stack[(g_fp_top + 2) & 7]; /* fmul st(2) */
     fp_push((double)SMEM32(esp + 0x2C)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     fp_top() = fp_top() - (double)MEMF(esp + 0x10); /* fsub mem */
@@ -115305,7 +115322,7 @@ loc_000DC328: ;
     fp_top() = fp_top() * (double)MEMF(esp + 0x1C); /* fmul mem */
     fp_push((double)SMEM32(esp + 0x30)); /* fild */
     MEM32(esp + 0x30) = eax;
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     fp_top() = (double)MEMF(esp + 0x14) - fp_top(); /* fsubr mem */
@@ -115314,7 +115331,7 @@ loc_000DC328: ;
     fp_top() = fp_top() * (double)MEMF(0x250ED0); /* fmul mem */
     fp_top() = fp_top() * g_fp_stack[(g_fp_top + 3) & 7]; /* fmul st(3) */
     fp_push((double)SMEM32(esp + 0x30)); /* fild */
-    fp_top() = fp_top() * (double)MEMF(0x2511BC); /* fmul mem */
+    fp_top() = fp_top() * (double)g_d2s_hscale; /* fmul mem: rollback.487, 0x2511BC (1/1024) per ground (d2s.c) */
     fp_top() = fp_top() + (double)MEMF(0x9B80EC); /* fadd mem */
     fp_top() = fp_top() + (double)MEMF(0x250EF4); /* fadd mem */
     fp_top() = fp_top() - (double)MEMF(esp + 0x18); /* fsub mem */
@@ -134307,7 +134324,7 @@ loc_000E5764: ;
 
 loc_000E577B: ;
     eax = ZX8(MEM8(0xC59865));
-    eax = ZX8(MEM8(eax + 0x59D084));
+    eax = d2s_water_stage(ZX8(MEM8(eax + 0x59D084)));   /* rollback.487: an imported stage's water style (d2s.c) */
     eax = eax + 0xFFFFFFC6u;
     /* cmp eax, 0xA - flags set for next jcc */
     MEM32(0x1EB06C) = esi;
@@ -135027,7 +135044,7 @@ loc_000E5EFC: ;
     fp_push(MEMF(eax + 0x299E0C)); /* fld float */
     PUSH32(esp, 0x3F28F5C3);
     PUSH32(esp, 0x3F28F5C3);
-    fp_top() = fp_top() * (double)MEMF(edx + 0x1C); /* fmul mem */
+    fp_top() = fp_top() * (double)MEMF(edx + 0x1C) * (double)d2s_water_crown_k(); /* fmul mem; rollback.487: the stage's crown factor */
     PUSH32(esp, 0x3F28F5C3);
     MEMF(esp + 0x30) = (float)fp_top(); fp_popp(); /* fstp */
     _fs32 = (uint32_t)(eax); /* flag operand kept for a later jcc */
@@ -136308,7 +136325,7 @@ loc_000E676C: ;
 
 loc_000E6776: ;
     eax = ZX8(MEM8(0xC59865));
-    SET_LO8(eax, MEM8(eax + 0x59D084));
+    SET_LO8(eax, (uint8_t)d2s_water_stage(MEM8(eax + 0x59D084)));   /* rollback.487 */
     ecx = MEM32(0x599078);
     edx = MEM32(0x59907C);
     esp = esp + 0xC;

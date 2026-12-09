@@ -1881,7 +1881,7 @@ static void nv_build_array_vertex(uint32_t index, OutputVertex *v,
              * taking s and t raw stretched the reflection into a shifted
              * second picture. Plain textures carry q = 1 and are unchanged.
              * The divide is per vertex: the floors are finely tessellated. */
-            if ((g_pg.shader_prog & 0x1Fu) == 1u) {
+            if ((g_pg.shader_prog & 0x1Fu) == 1u || g_pg.t0_screen) {
                 float q = out[NV2A_VP_OUT_T0][3];
                 
                 if (q == q && (q > 1e-6f || q < -1e-6f) && q != 1.0f) { v->u /= q; v->v /= q; }
@@ -2951,6 +2951,32 @@ static int nv_fit_to_backbuffer(OutputVertex *out, uint32_t n, int screen_space)
     return hud;
 }
 
+/* rollback.480: guest render targets the Reflection resolution setting
+ * scales whatever their width: the DOA2U stages' mirrors (d2s_mirror.c),
+ * DOA2U's floor target being 512 x 256, which the width rule below would
+ * take for a full-size one. Keyed by the colour surface's offset. */
+/* rollback.490: the mirrors are bound per load in a stage slot's xpr tail
+ * (d2s_slot_scratch), so their offsets come and go: more room, the oldest
+ * replaced when full. */
+static uint32_t s_scaled_rt[32];
+static int s_scaled_rt_n, s_scaled_rt_next;
+void nv2a_scaled_target(uint32_t coff)
+{
+    int k;
+    coff &= 0x07FFFFFFu;
+    for (k = 0; k < s_scaled_rt_n; k++) if (s_scaled_rt[k] == coff) return;
+    if (s_scaled_rt_n < (int)(sizeof s_scaled_rt / sizeof s_scaled_rt[0])) { s_scaled_rt[s_scaled_rt_n++] = coff; return; }
+    s_scaled_rt[s_scaled_rt_next] = coff;
+    s_scaled_rt_next = (s_scaled_rt_next + 1) % (int)(sizeof s_scaled_rt / sizeof s_scaled_rt[0]);
+}
+static int nv_scaled_target(uint32_t coff)
+{
+    int k;
+    coff &= 0x07FFFFFFu;
+    for (k = 0; k < s_scaled_rt_n; k++) if (s_scaled_rt[k] == coff) return 1;
+    return 0;
+}
+
 static void nv_sync_render_target(void)
 {
     extern int  d3d8_SetOffscreenTarget(uint32_t key, unsigned w, unsigned h);
@@ -3005,7 +3031,7 @@ static void nv_sync_render_target(void)
                     s_bound_key = g_pg_surf_coff;
                 }
             }
-            if (w >= 512) { w = d3d8_GetBackbufferWidth(); h = d3d8_GetBackbufferHeight(); }
+            if (w >= 512 && !nv_scaled_target(g_pg_surf_coff)) { w = d3d8_GetBackbufferWidth(); h = d3d8_GetBackbufferHeight(); }
             else {
                 /* rollback.188: Reflection resolution (Display menu). The
                  * smaller render-to-texture passes (the 256x256 stage
@@ -3310,6 +3336,167 @@ static int submit_inline_points(IDirect3DDevice8 *dev, const uint32_t *src, uint
     return 1;
 }
 
+/* rollback.491: inline (DrawVerticesUP) LINES / LINE_STRIP through the
+ * fixed-function pipeline -- Burai Zenin's rain (DOA2U 0x254DD0): 2,750
+ * world-space XYZ|DIFFUSE segments, vertex shader 0x42, LineWidth 0.3 /
+ * 0.6 / 0.9 / 1.2 with EdgeAntiAlias on. The inline path below takes every
+ * position as XYZRHW, so the drops were drawn as a smear of 2 px dashes in
+ * the screen's top-left corner. Each end is transformed like a point
+ * (nv_transform_position), and each segment becomes a quad SET_LINE_WIDTH
+ * surface pixels wide in host pixels (the same width the wide-line path
+ * gives a 2D line). Thinner than one host pixel, the quad is one pixel wide
+ * and its alpha takes the rest, as an antialiased line's coverage does. A
+ * segment with an end behind the eye or outside the depth range is dropped,
+ * as points are. Returns 0 when the draw is not a fixed-function 3D one. */
+static int submit_inline_lines(IDirect3DDevice8 *dev, const uint32_t *src, uint32_t num_verts,
+                               uint32_t stride, int lay_pos, int lay_col)
+{
+    OutputVertex *ends, *q;
+    uint32_t i, nseg, m = 0;
+    float lw, wx, wy, cov;
+    int strip = g_pg.draw_mode == 4;
+    if ((g_pg.draw_mode != 2 && !strip) || lay_pos < 3 || (g_pg.xform_mode & 3) == 2 || !nv_composite_usable())
+        return 0;
+    nseg = strip ? (num_verts ? num_verts - 1 : 0) : num_verts / 2;
+    ends = nv_scratch_verts(0, num_verts);
+    q = nv_scratch_verts(1, nseg * 6);
+    if (!nseg || !ends || !q) return 1;
+    for (i = 0; i < num_verts; i++) {
+        const uint32_t *p = src + i * stride;
+        float pos[4];
+        pos[0] = u2f(p[0]); pos[1] = u2f(p[1]); pos[2] = u2f(p[2]); pos[3] = 1.0f;
+        memset(&ends[i], 0, sizeof ends[i]);
+        ends[i].rhw = 1.0f;
+        ends[i].color = (lay_col >= 0) ? p[lay_col] : 0xFFFFFFFFu;
+        nv_transform_position(pos, &ends[i]);
+    }
+    g_nv_draw_has_uv = 0;
+    g_nv_draw_inline = 0;
+    nv_apply_draw_state_cpu(dev, ends, num_verts, 0);
+    g_pg.gtss_valid = 0; g_pg.tss3_valid = 0; g_pg.tss1_valid = 0; g_pg.tss0_alpha_valid = 0;
+    nv_fit_to_backbuffer(ends, num_verts, 0);
+    lw = g_pg.line_width ? (float)g_pg.line_width / 8.0f : 1.0f;
+    wx = lw * g_fit_surface_px[0]; wy = lw * g_fit_surface_px[1];
+    cov = 0.5f * (wx + wy);
+    if (wx < 1.0f) wx = 1.0f;
+    if (wy < 1.0f) wy = 1.0f;
+    for (i = 0; i < nseg; i++) {
+        const OutputVertex *a = strip ? &ends[i] : &ends[2 * i], *b = a + 1;
+        float dx, dy, len, nx, ny;
+        uint32_t col_a = a->color, col_b = b->color;
+        OutputVertex c[4];
+        if (!(a->rhw > 1e-6f) || !(b->rhw > 1e-6f) || !(a->z >= 0.0f) || !(b->z >= 0.0f) ||
+            a->z > 1.0f || b->z > 1.0f || !(a->x == a->x) || !(b->x == b->x))
+            continue;
+        dx = b->x - a->x; dy = b->y - a->y; len = sqrtf(dx * dx + dy * dy);
+        if (len < 1e-4f) continue;
+        if (cov < 1.0f) {
+            col_a = (col_a & 0xFFFFFFu) | ((uint32_t)((float)(col_a >> 24) * cov + 0.5f) << 24);
+            col_b = (col_b & 0xFFFFFFu) | ((uint32_t)((float)(col_b >> 24) * cov + 0.5f) << 24);
+        }
+        nx = -dy / len * wx * 0.5f; ny = dx / len * wy * 0.5f;
+        c[0] = *a; c[0].x = a->x + nx; c[0].y = a->y + ny; c[0].color = col_a;
+        c[1] = *a; c[1].x = a->x - nx; c[1].y = a->y - ny; c[1].color = col_a;
+        c[2] = *b; c[2].x = b->x + nx; c[2].y = b->y + ny; c[2].color = col_b;
+        c[3] = *b; c[3].x = b->x - nx; c[3].y = b->y - ny; c[3].color = col_b;
+        q[m++] = c[0]; q[m++] = c[2]; q[m++] = c[3];
+        q[m++] = c[0]; q[m++] = c[3]; q[m++] = c[1];
+    }
+    if (m) {
+        DWORD prev_vs = 0;
+        int clipped = nv_apply_window_clip(0);
+        HRESULT got = dev->lpVtbl->GetVertexShader(dev, &prev_vs);
+        dev->lpVtbl->BeginScene(dev);
+        dev->lpVtbl->SetVertexShader(dev, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+        nv_mtrace_draw("inline-lines-3d", q, m);
+        dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, m / 3, q, sizeof(OutputVertex));
+        if (clipped) { extern void d3d8_ResetScissorRect(void); d3d8_ResetScissorRect(); }
+        if (got == 0) dev->lpVtbl->SetVertexShader(dev, prev_vs);
+    }
+    g_pg_host.stats.draw_calls++;
+    g_pg_host.stats.vertices_submitted += num_verts;
+    return 1;
+}
+
+/* rollback.493: inline (DrawVerticesUP) TRIANGLES / TRIANGLE_STRIP /
+ * TRIANGLE_FAN / QUADS / QUAD_STRIP through the fixed-function pipeline --
+ * DOA2U Cyclotron's wall lightning and sparks (0x23C470 / 0x23D2A0):
+ * world-space XYZ|DIFFUSE|TEX1 strips and quads. The inline path below
+ * takes every vertex as a screen position (x and y in pixels, z clamped),
+ * so a world-space strip at x = 5 became a few pixels in the corner and
+ * was never seen. Transformed by the composite as the points and lines
+ * above are; a triangle with a vertex behind the eye or outside the depth
+ * range is left out, as the lines leave a segment. Returns 0 when the draw
+ * is not a fixed-function 3D one. */
+static float nv_sane_uv(float f);
+static int submit_inline_tris(IDirect3DDevice8 *dev, const uint32_t *src, uint32_t num_verts,
+                              uint32_t stride, int lay_pos, int lay_uv, int lay_col)
+{
+    OutputVertex *v, *q;
+    uint32_t i, ntri = 0, m = 0;
+    int mode = (int)g_pg.draw_mode;
+    if (mode < 5 || mode > 9 || lay_pos < 3 || (g_pg.xform_mode & 3) == 2 || !nv_composite_usable())
+        return 0;
+    switch (mode) {
+    case 5:  ntri = num_verts / 3; break;                          /* TRIANGLES      */
+    case 6:                                                        /* TRIANGLE_STRIP */
+    case 7:  ntri = num_verts >= 3 ? num_verts - 2 : 0; break;     /* TRIANGLE_FAN   */
+    case 8:  ntri = (num_verts / 4) * 2; break;                    /* QUADS          */
+    default: ntri = num_verts >= 4 ? ((num_verts - 2) / 2) * 2 : 0; break;   /* QUAD_STRIP */
+    }
+    v = nv_scratch_verts(0, num_verts);
+    q = nv_scratch_verts(1, ntri * 3);
+    if (!ntri || !v || !q) return 1;
+    for (i = 0; i < num_verts; i++) {
+        const uint32_t *p = src + i * stride;
+        float pos[4];
+        pos[0] = u2f(p[0]); pos[1] = u2f(p[1]); pos[2] = u2f(p[2]); pos[3] = 1.0f;
+        memset(&v[i], 0, sizeof v[i]);
+        v[i].rhw = 1.0f;
+        v[i].color = (lay_col >= 0) ? p[lay_col] : 0xFFFFFFFFu;
+        if (lay_uv >= 0 && g_pg.tex[0].enabled) {
+            v[i].u = nv_sane_uv(u2f(p[lay_uv]));
+            v[i].v = nv_sane_uv(u2f(p[lay_uv + 1]));
+        }
+        nv_transform_position(pos, &v[i]);
+    }
+    for (i = 0; i < ntri; i++) {
+        uint32_t a, b, c;
+        switch (mode) {
+        case 5:  a = 3 * i; b = a + 1; c = a + 2; break;
+        case 6:  a = i; b = (i & 1) ? i + 2 : i + 1; c = (i & 1) ? i + 1 : i + 2; break;
+        case 7:  a = 0; b = i + 1; c = i + 2; break;
+        case 8:  a = (i / 2) * 4; b = a + 1 + (i & 1); c = a + 2 + (i & 1); break;
+        default: a = (i / 2) * 2; if (i & 1) { b = a + 3; c = a + 2; } else { b = a + 1; c = a + 3; } break;
+        }
+        if (!(v[a].rhw > 1e-6f) || !(v[b].rhw > 1e-6f) || !(v[c].rhw > 1e-6f) ||
+            !(v[a].z >= 0.0f) || !(v[b].z >= 0.0f) || !(v[c].z >= 0.0f) ||
+            v[a].z > 1.0f || v[b].z > 1.0f || v[c].z > 1.0f ||
+            !(v[a].x == v[a].x) || !(v[b].x == v[b].x) || !(v[c].x == v[c].x))
+            continue;
+        q[m++] = v[a]; q[m++] = v[b]; q[m++] = v[c];
+    }
+    g_nv_draw_has_uv = (lay_uv >= 0);
+    g_nv_draw_inline = 0;
+    if (!m) { g_pg.gtss_valid = 0; g_pg.tss3_valid = 0; g_pg.tss1_valid = 0; g_pg.tss0_alpha_valid = 0; return 1; }
+    nv_apply_draw_state_cpu(dev, q, m, 0);
+    g_pg.gtss_valid = 0; g_pg.tss3_valid = 0; g_pg.tss1_valid = 0; g_pg.tss0_alpha_valid = 0;
+    nv_fit_to_backbuffer(q, m, 0);
+    {   DWORD prev_vs = 0;
+        int clipped = nv_apply_window_clip(0);
+        HRESULT got = dev->lpVtbl->GetVertexShader(dev, &prev_vs);
+        dev->lpVtbl->BeginScene(dev);
+        dev->lpVtbl->SetVertexShader(dev, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+        nv_mtrace_draw("inline-tris-3d", q, m);
+        dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, m / 3, q, sizeof(OutputVertex));
+        if (clipped) { extern void d3d8_ResetScissorRect(void); d3d8_ResetScissorRect(); }
+        if (got == 0) dev->lpVtbl->SetVertexShader(dev, prev_vs);
+    }
+    g_pg_host.stats.draw_calls++;
+    g_pg_host.stats.vertices_submitted += num_verts;
+    return 1;
+}
+
 /* Vertex reuse within one batch.
  *
  * Indexed batches repeat most of their indices -- only 50-65% of the indices
@@ -3426,6 +3613,8 @@ static void nv_build_combiner_state(NV2ACombinerState *cs)
     for (i = 0; i < 4; i++) {
         uint32_t m = (g_pg.shader_prog >> (5 * i)) & 0x1Fu;
         cs->tex_mode[i] = (g_pg.tex[i].enabled && m == 1u) ? NV2A_TEXMODE_2D : NV2A_TEXMODE_NONE;
+        /* rollback.494: TEXCTL0 bit 2, ALPHAKILLEN (D3DTSS_ALPHAKILL) */
+        if (cs->tex_mode[i] != NV2A_TEXMODE_NONE && (g_pg.tex[i].control0 & 4u)) cs->alpha_kill |= 1u << i;
     }
 }
 
@@ -4099,6 +4288,12 @@ static void submit_array_draw(void)
     program_combiners = ctx.run_program && !is_points &&
         g_pg.tex[0].enabled && g_pg.tex[1].enabled &&
         g_pg.shader_prog == 0x21u;
+    /* Marker 0xAF (Koku An's floor reflection, d2s_mirror.c): stage 0 alone,
+     * colour T0, alpha T0.a * TFACTOR (DOA2U 0x27A760, TFACTOR 0.275). The
+     * texture-stage approximation below takes a sampled render target's alpha
+     * as is, without the factor, which drew the reflection at full strength. */
+    if (ctx.run_program && !is_points && g_pg.t0_screen && g_pg.tex[0].enabled)
+        program_combiners = 1;
 
     {   extern FILE *g_doa3_mtrace;
         g_d3d8_draw_probe = g_doa3_mtrace != NULL || s_rtpass.active;
@@ -4232,14 +4427,19 @@ static void submit_array_draw(void)
         if (cn < 3) { g_doa3_drop[1]++; g_pg.idx_count = 0; return; }
         out = cl; out_n = cn; prim = D3DPT_TRIANGLELIST; prim_count = cn / 3;
     }
+    if (g_pg.t0_screen && !is_points) {   /* marker 0xAF: screen-linear T0 */
+        uint32_t k;
+        for (k = 0; k < out_n; k++) out[k].rhw = 1.0f;
+    }
 
     {   DWORD prev_vs = 0;
         int clipped = nv_apply_window_clip(0);
         HRESULT got = dev->lpVtbl->GetVertexShader(dev, &prev_vs);
         if (program_combiners) {
             NV2ACombinerState cs;
-            IDirect3DTexture8 *mask = nv_stage_texture(dev, 1);
+            IDirect3DTexture8 *mask;
             nv_build_combiner_state(&cs);
+            mask = cs.tex_mode[1] != NV2A_TEXMODE_NONE ? nv_stage_texture(dev, 1) : NULL;
             if (!mask) cs.tex_mode[1] = NV2A_TEXMODE_NONE;
             dev->lpVtbl->SetTexture(dev, 1, (IDirect3DBaseTexture8 *)mask);
             nv_apply_tex_address(dev, 1);
@@ -4487,6 +4687,10 @@ static void submit_draw_inner(void)
 
     {   IDirect3DDevice8 *pdev = xbox_GetD3DDevice();
         if (pdev && submit_inline_points(pdev, src, num_verts, stride, lay_pos, lay_col))
+            return;
+        if (pdev && submit_inline_lines(pdev, src, num_verts, stride, lay_pos, lay_col))
+            return;
+        if (pdev && submit_inline_tris(pdev, src, num_verts, stride, lay_pos, lay_uv, lay_col))
             return;
     }
 
@@ -5831,6 +6035,7 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
             }
             case 0xADu: pgraph_d3d11_set_inline_hint((param >> 8) & 0xFFFFu, param & 0xFFu); return 1;
             case 0xAAu: g_pg.tfactor_hi = param & 0xFF; return 1;
+            case 0xAFu: g_pg.t0_screen = (int)(param & 1u); return 1;   /* see nv2a_pgraph_state.h */
             /* DOA2U's stage glow, which the Yozakura port asks for once the
              * scene is down (yozakura.c): its bright-pass threshold and
              * TFACTOR, 8 bits each as on the NV2A. A hidden replay frame
@@ -5838,8 +6043,52 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
             case 0xAEu:
                 if (g_pg_host.initialized && !skip_replay_preparation) {
                     nv_sync_render_target();
-                    d3d8_post_glow((float)(param & 0xFFu) * (1.0f / 255.0f),
-                                   (float)((param >> 8) & 0xFFu) * (2.0f / 255.0f));
+                    /* bits 16-23: the target's divisor (0: 3, Yozakura's) */
+                    d3d8_post_glow_div((float)(param & 0xFFu) * (1.0f / 255.0f),
+                                       (float)((param >> 8) & 0xFFu) * (2.0f / 255.0f),
+                                       ((param >> 16) & 0xFFu) ? (param >> 16) & 0xFFu : 3u);
+                }
+                return 1;
+            /* DOA2U's visibility tests (its lens flare, d2s_fx_lensflare.c):
+             * an occlusion query around the draws between them, the test's
+             * id in bits 0-7 (d3d8_post_glow.c). A hidden replay frame skips
+             * them with its draws. */
+            case 0xB0u:
+                if (g_pg_host.initialized && !skip_replay_preparation) d3d8_occlusion_begin(param & 0xFFu);
+                return 1;
+            case 0xB1u:
+                if (g_pg_host.initialized && !skip_replay_preparation) d3d8_occlusion_end(param & 0xFFu);
+                return 1;
+            /* DOA2U's shimmer (d2s_fx_shimmer.c, d3d8_post_glow.c): 0xB2 the
+             * frame through the noise into the shimmer's target (id in bits
+             * 0-3), 0xB3 the target over the frame (alpha in bits 8-15). */
+            case 0xB2u:
+                if (g_pg_host.initialized && !skip_replay_preparation) {
+                    nv_sync_render_target();
+                    d3d8_shimmer_capture(param & 0xFu);
+                }
+                return 1;
+            case 0xB3u:
+                if (g_pg_host.initialized && !skip_replay_preparation) {
+                    nv_sync_render_target();
+                    /* rollback.491: stage 1's texture, the guest's mask (0x27C400) */
+                    extern void *d3d8_TextureSRV(IDirect3DTexture8 *iface);
+                    IDirect3DDevice8 *mdev = xbox_GetD3DDevice();
+                    IDirect3DTexture8 *mt = (mdev && g_pg.tex[1].offset) ? nv_stage_texture(mdev, 1) : NULL;
+                    d3d8_shimmer_overlay(param & 0xFu, (float)((param >> 8) & 0xFFu) * (1.0f / 255.0f),
+                                         (struct ID3D11ShaderResourceView *)d3d8_TextureSRV(mt));
+                }
+                return 1;
+            /* DOA2U's glow limited to a screen rect (0x275E70 / 0x275D20,
+             * d2s_fx_glow_rect): 0xB4 the rect's left / top, 0xB5 its right /
+             * bottom, 12-bit signed pixels of the 640 x 480 screen each (bits
+             * 0-11 x, 12-23 y), for the next 0xAE. */
+            case 0xB4u: case 0xB5u:
+                if (g_pg_host.initialized && !skip_replay_preparation) {
+                    int x = (int)(param & 0xFFFu), y = (int)((param >> 12) & 0xFFFu);
+                    if (x & 0x800) x -= 0x1000;
+                    if (y & 0x800) y -= 0x1000;
+                    d3d8_post_glow_rect(((param >> 24) & 0xFFu) == 0xB5u, x, y);
                 }
                 return 1;
             default: break;

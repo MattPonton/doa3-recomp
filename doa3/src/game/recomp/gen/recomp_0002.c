@@ -5,11 +5,24 @@
 
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
+extern uint32_t g_file_ids_high;   /* rollback.488: g_awStageFileIDsHigh 0x3027F8, relocated with a row for every id to 0x7F (d2s.c) */
+extern uint32_t g_trans_defs;   /* rollback.487: TransitionDefinitions 0x21FC58, relocated with the imported stages' rows (d2s_tiers.c) */
+void d2s_before_load(uint32_t id); int d2s_trans_index(int tier); int d2s_fall_damage(uint32_t f); int d2s_immediate_switch(void); int d2s_stage_fall_throw_off(void);   /* rollback.487 */
+extern uint32_t g_tier_partner, g_tier_partner_last;   /* rollback.487: g_abStageTierPartner (0x2FF818), relocated with a byte for every id (d2s.c) */
 extern int g_doa3_plus;   /* doa3pp.c: rollback.441, DEAD OR ALIVE 3++ running (its code changes below) */
 #include <math.h>
 extern uint32_t g_i3dl2_rooms;   /* rollback.480: the I3DL2 room presets (0x2D3EB8, 0x30 bytes each), relocated with Yozakura's DOA2U rooms (yozakura.c) */
 int doa3_ledge_throw_keep(uint32_t side);   /* recomp_manual.c, 0.2.19 */
 int doa3_ledge_impact_move(uint32_t move);  /* recomp_manual.c, 0.2.27 */
+int d2s_prop_reaction(uint32_t f);   /* rollback.480: d2s.c, an imported stage's prop hit takes Lost World's prop reaction */
+int d2s_move_bounds(uint32_t *begin, uint32_t *end);   /* rollback.484: d2s.c, the current imported stage's move-dependent boundary sets (DOA2U 0x105380) for DOA3's rule 0xAA8C0 */
+int d2s_secondary(void);             /* rollback.480: d2s.c, DOA2U's CheckSecondaryFallOverStage 0x101C00 for an imported stage (DOA3's 0x37 / 0x40 / 0x43 / 0x4C group) */
+int nk_fall_band(uint32_t f);       /* rollback.480: kokuan.c, DOA2U Koku An's near-wall band (0x1019F0) holds the stage fall back */
+int nk_fall_kept(uint32_t f);        /* rollback.480: kokuan.c, DOA2U Koku An's conditions for keeping the over-the-wall fall (0x107B60) */
+int d2s_fall_kept(uint32_t f);       /* rollback.495: d2s.c, the same rule for the other imported stages DOA2U's 0x101B80 approves */
+int nk_stage_fall_throw_off(void);   /* rollback.480: kokuan.c, DOA2U has no stage-fall throws on Koku An's walkway (0x104310) */
+void d2s_slam_wall_seen(uint32_t player);   /* rollback.488: d2s.c, a slam into a wall (+0x62 == 2) seen before 0xA8B10 clears it */
+int d2s_danger_stage(void);          /* rollback.486: d2s.c, DOA2U's danger-wall group 0x101B10 for the current imported stage */
 /* DOA3 0.1.20: TDATA storage-costume tables (recomp_manual.c). */
 extern uint32_t g_tdata_names, g_tdata_pairs, g_tdata_tmp, g_tdata_cap, g_tdata_max_files, g_tdata_pair_dwords;
 void doa3_tdata_alloc(void);
@@ -3824,7 +3837,7 @@ loc_00084227: ;
     eax = eax - 0x32;
     _fs3 = (uint32_t)(eax); /* flag operand kept for a later jcc */
     eax = eax + eax * 2;
-    eax = eax * 2 + 0x3027F8;
+    eax = eax * 2 + g_file_ids_high;   /* rollback.488: was 0x3027F8 */
 
 loc_00084234: ;
     ecx = ZX8(MEM8(0xC59865));
@@ -3835,7 +3848,7 @@ loc_00084234: ;
     ecx = MEM32(edx * 4 + 0x5A0D74);
     MEM32(edi) = ecx;
     MEM32(edi + 4) = ebp;
-    MEM32(edi + 8) = 0x48000;
+    MEM32(edi + 8) = 0x100000;   /* rollback.485: the preload's cap is the slot's dat region (was 0x48000) */
 
 loc_00084258: ;
     if (CMP_EQ(LO16(eax), 0xFFFF)) goto loc_00084278; /* je: equal / zero */
@@ -9294,6 +9307,7 @@ void sub_00086120_gen(void)
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
 
 loc_00086120: ;
+    { uint32_t _r[3] = { eax, ecx, edx }; d2s_before_load(LO8(eax)); eax = _r[0]; ecx = _r[1]; edx = _r[2]; }   /* rollback.487: a stage with looks gets its look first (Miyama's season; d2s.c) */
     /* cmp LO8(eax), 0x32 - flags set for next jcc */
     PUSH32(esp, ebp);
     PUSH32(esp, esi);
@@ -9310,7 +9324,7 @@ loc_00086130: ;
 
 loc_0008613C: ;
     ebp = edi + edi * 2 + -150;
-    ebp = ebp * 2 + 0x3027F8;
+    ebp = ebp * 2 + g_file_ids_high;   /* rollback.488: was 0x3027F8 */
 
 loc_0008614A: ;
     eax = MEM32(esi * 4 + 0x5A0D70);
@@ -9397,7 +9411,7 @@ void sub_0008613C(void)
 
 loc_0008613C: ;
     ebp = edi + edi * 2 + -150;
-    ebp = ebp * 2 + 0x3027F8;
+    ebp = ebp * 2 + g_file_ids_high;   /* rollback.488: was 0x3027F8 */
     eax = MEM32(esi * 4 + 0x5A0D70);
     ecx = 0; /* xor self */
     SET_LO16(ecx, MEM16(ebp + 2));
@@ -20038,7 +20052,7 @@ loc_0008AA96: ;
 loc_0008AAA0: ;
     PUSH32(esp, 4);
     PUSH32(esp, 0x1000);
-    PUSH32(esp, 0x88000);
+    PUSH32(esp, 0x140000);   /* rollback.485: a stage slot's block 0x88000 -> 0x140000: the dat region 0x48000 -> 0x100000 (DOA2U stages' dats are larger), DOA3's 0x40000 work area after it */
     PUSH32(esp, ebx);
     PUSH32(esp, 0); sub_0018A67B(); /* call 0x0018A67B */
 
@@ -20046,7 +20060,7 @@ loc_0008AAB2: ;
     eax = eax + 0x7FF;
     eax = eax & 0xFFFFF800u;
     MEM32(esi + -4) = eax;
-    eax = eax + 0x48000;
+    eax = eax + 0x100000;   /* rollback.485: the work area after the larger dat region (was + 0x48000) */
     MEM32(esi) = eax;
     esi = esi + 0xC;
     if (CMP_L(esi, 0x5A0D90)) goto loc_0008AAA0; /* jl: less (signed <) */
@@ -98875,7 +98889,7 @@ loc_000A1EF3: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000A1F00(void)
+void sub_000A1F00_gen(void)   /* rollback.487: overridden (recomp_manual.c, d2s_landing) */
 {
     uint32_t _fs0 = 0, _fs1 = 0, _fs2 = 0, _fs3 = 0, _fs4 = 0, _fs5 = 0, _fs6 = 0, _fs7 = 0, _fs8 = 0, _fs9 = 0, _fs10 = 0, _fs11 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;
@@ -100860,7 +100874,7 @@ loc_000A2AEB: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000A2AF0(void)
+void sub_000A2AF0_gen(void)
 {
     uint32_t _fs0 = 0, _fs1 = 0, _fs2 = 0, _fs3 = 0, _fs4 = 0, _fs5 = 0, _fs6 = 0, _fs7 = 0, _fs8 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;
@@ -112373,6 +112387,7 @@ void sub_000A68C0_gen(void)
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
 
 loc_000A68C0: ;
+    { int _d = d2s_fall_damage(ecx); if (_d >= 0) { SET_LO8(eax, (uint8_t)_d); esp += 4; return; } }   /* rollback.487: DOA2U's fall damage by TID (d2s_tiers.c) */
     eax = ZX8(MEM8(0xC59865));
     eax = ZX8(MEM8(eax + 0x59D084));
     eax = eax + 0xFFFFFFCCu;
@@ -113658,7 +113673,7 @@ loc_000A73C1: ;
     if (CMP_EQ(LO8(eax), 0xC)) goto loc_000A740A; /* je: equal / zero */
 
 loc_000A73D2: ;
-    if (CMP_EQ(LO8(eax), 0x29)) goto loc_000A740A; /* je: equal / zero */
+    if (CMP_EQ(LO8(eax), 0x29) || d2s_immediate_switch()) goto loc_000A740A; /* je: equal / zero; rollback.487: DOA2U's immediate switch (d2s_tiers.c) */
 
 loc_000A73D6: ;
     if (CMP_EQ(MEM8(0x9B273A), 2)) goto loc_000A740A; /* je: equal / zero */
@@ -114093,7 +114108,7 @@ loc_000A781B: ;
     goto loc_000A78BB;
 
 loc_000A7820: ;
-    if (CMP_EQ(MEM8(ebp + 1), 0xF)) goto loc_000A78B2; /* je: equal / zero */
+    if (CMP_EQ(MEM8(ebp + 1), 0xF) && !nk_fall_band(edi)) goto loc_000A78B2; /* je: equal / zero; rollback.480: DOA2U Koku An's 0x1019F0 (kokuan.c) */
 
 loc_000A782A: ;
     ecx = edi;
@@ -114305,6 +114320,7 @@ loc_000A79BB: ;
 loc_000A79C4: ;
     ecx = ZX8(MEM8(0xC59865));
     SET_LO8(eax, MEM8(ecx + 0x59D084));
+    if (d2s_prop_reaction(ebx) || d2s_secondary()) goto loc_000A79EE;   /* rollback.480: an imported stage's prop, or DOA2U's 0x101C00 group: Lost World's case (d2s.c) */
     ecx = ZX8(LO8(eax));
     ecx = ecx + 0xFFFFFFC9u;
     if (CMP_A(ecx, 0x15)) goto loc_000A7ADE; /* ja: above (unsigned >) */
@@ -114569,6 +114585,7 @@ loc_000A7BDD: ;
     if ((eax == 0)) goto loc_000A7C08; /* je: equal / zero */
 
 loc_000A7BE2: ;
+    if (d2s_prop_reaction(ebx)) goto loc_000A7DF0;   /* rollback.480: an imported stage's prop, Lost World's case (d2s.c) */
     eax = ZX8(LO8(ecx));
     eax = eax + 0xFFFFFFC9u;
     if (CMP_A(eax, 0x15)) goto loc_000A7E5D; /* ja: above (unsigned >) */
@@ -115504,7 +115521,7 @@ loc_000A8370: ;
     PUSH32(esp, ebp);
     ebp = MEM32(esp + 0x20);
     SET_LO8(eax, LO8(eax) | 0xFF);
-    ecx = 0x21FC58;
+    ecx = g_trans_defs; /* rollback.487 */
     SET_LO8(edx, 0x34);
     /* nop */
 
@@ -115527,7 +115544,7 @@ loc_000A83A5: ;
     if (CMP_EQ(LO8(ebx), 2)) goto loc_000A8411; /* je: equal / zero */
 
 loc_000A83AD: ;
-    eax = ZX8(MEM8(0xC59863));
+    eax = (uint32_t)d2s_trans_index(MEM8(0xC59863));   /* rollback.487: the ExtraInfo row of the imported stage's area (d2s_tiers.c) */
     PUSH32(esp, esi);
     edx = eax + eax * 4;
     eax = MEM32(ecx + 4);
@@ -115600,7 +115617,7 @@ loc_000A83A5: ;
     if (CMP_EQ(LO8(ebx), 2)) goto loc_000A8411; /* je: equal / zero */
 
 loc_000A83AD: ;
-    eax = ZX8(MEM8(0xC59863));
+    eax = (uint32_t)d2s_trans_index(MEM8(0xC59863));   /* rollback.487: the ExtraInfo row of the imported stage's area (d2s_tiers.c) */
     PUSH32(esp, esi);
     edx = eax + eax * 4;
     eax = MEM32(ecx + 4);
@@ -115674,7 +115691,7 @@ loc_000A8420: ;
     eax = ZX8(MEM8(0xC59865));
     fp_push(MEMF(0x250EF8)); /* fld float */
     SET_LO8(edx, MEM8(eax + 0x59D084));
-    ecx = 0x21FC58;
+    ecx = g_trans_defs; /* rollback.487 */
     SET_LO8(eax, 0x34);
     /* nop */
 
@@ -116417,6 +116434,8 @@ loc_000A8B27: ;
 loc_000A8B39: ;
     esi = ZX8(MEM8(0xC59865));
     SET_LO8(eax, MEM8(esi + 0x59D084));
+    d2s_slam_wall_seen(edi);   /* rollback.488: the imported stage's slam event (d2s.c events_frame) */
+    if (d2s_danger_stage()) goto loc_000A8B67;   /* rollback.486: an imported stage in DOA2U's danger group (0x101B10) keeps a slam as DOA3's danger stages do */
     ecx = ZX8(LO8(eax));
     ecx = ecx + 0xFFFFFFCBu;
     if (CMP_A(ecx, ebp)) goto loc_000A8BB5; /* ja: above (unsigned >) */
@@ -116562,6 +116581,7 @@ loc_000A8C41: ;
     SET_LO8(ebx, MEM8(eax + 0x59D084));
     esi = ZX8(LO8(ebx));
     eax = esi + -55;
+    if (d2s_secondary()) goto loc_000A8C67;   /* rollback.480: DOA2U's CheckSecondaryFallOverStage 0x101C00 group (d2s.c) */
     if (CMP_A(eax, 0x15)) goto loc_000A8C8D; /* ja: above (unsigned >) */
 
 loc_000A8C59: ;
@@ -116595,10 +116615,21 @@ loc_000A8C8D: ;
     PUSH32(esp, eax);
     SET_LO8(eax, LO8(ebx));
     _fs2 = (uint32_t)(eax); /* flag operand kept for a later jcc */
-    PUSH32(esp, 0); sub_000ABAE0(); /* call 0x000ABAE0 */
+    /* rollback.487: an imported stage in DOA2U's danger group (0x101B10)
+     * keeps state 4 here, as DOA2U does for that group; only this caller
+     * (0xA8EC0's 0xC / 0x18 walls still ask 0xABAE0: no over-the-wall
+     * fall on a danger stage unless 0x101B80 approves it too) */
+    if (d2s_danger_stage()) SET_LO8(eax, 1);
+    else { PUSH32(esp, 0); sub_000ABAE0(); } /* call 0x000ABAE0 */
 
 loc_000A8C9C: ;
     esp = esp + 4;
+    {   /* rollback.480: DOA2U Koku An's walkway keeps the fall only on 0x107B60's terms (kokuan.c) */
+        int _nk = nk_fall_kept(MEM32(esp + 0x14));
+        if (_nk < 0) _nk = d2s_fall_kept(MEM32(esp + 0x14));   /* rollback.495 */
+        if (_nk > 0) goto loc_000A8DB8;
+        if (_nk == 0) goto loc_000A8DB4;
+    }
     if (TEST_Z(LO8(eax), LO8(eax))) goto loc_000A8CB9; /* je: equal / zero */
 
 loc_000A8CA3: ;
@@ -116660,7 +116691,7 @@ loc_000A8D2F: ;
     if (CMP_EQ(MEM8(0x5C93AA), 1)) goto loc_000A8D53; /* je: equal / zero */
 
 loc_000A8D38: ;
-    SET_LO8(eax, MEM8(esi + 0x2FF818));
+    SET_LO8(eax, MEM8(esi + g_tier_partner /* rollback.487 */));
     if (TEST_S(LO8(eax), LO8(eax))) goto loc_000A8D53; /* jl: less (signed <) */
 
 loc_000A8D42: ;
@@ -118926,6 +118957,7 @@ loc_000A96DF: ;
     if (CMP_EQ(LO8(eax), 0x28)) goto loc_000A9812; /* je: equal / zero */
 
 loc_000A96F8: ;
+    if (nk_stage_fall_throw_off() || d2s_stage_fall_throw_off() /* rollback.487 */) goto loc_000A9812;   /* rollback.480: DOA2U Koku An's walkway, as stage 0x13 / StageMode 0 here (kokuan.c) */
     if (CMP_NE(LO8(eax), 0x13)) goto loc_000A9709; /* jne: not equal / not zero */
 
 loc_000A96FC: ;
@@ -121944,6 +121976,11 @@ loc_000AAA1C: ;
 loc_000AAA29: ;
     eax = ZX8(MEM8(0xC59865));
     eax = ZX8(MEM8(eax + 0x59D084));
+    { uint32_t _mb_b, _mb_e;   /* rollback.484: an imported 2U stage's move-dependent boundaries (DOA2U 0x105380, d2s_move_bounds) through DOA3's own rule, as its Tao case: DOA3's move lists 0x2D2F40 / 0x2D2F90 for the opponent (ECX) against this fighter, then 0xAA6A0 on the stage's sets: type 9, both fighters held */
+      if (d2s_move_bounds(&_mb_b, &_mb_e)) {
+        ecx = (uint32_t)((int32_t)ecx * (int32_t)0x68); edi = ecx + 0x59CF58; ecx = 0x2D2F40; PUSH32(esp, 0); sub_000AC950();
+        if (CMP_NE(LO8(eax), 1)) { ecx = 0x2D2F90; PUSH32(esp, 0); sub_000AC950(); if (CMP_NE(LO8(eax), 1)) goto loc_000AACA9; }
+        PUSH32(esp, _mb_e); PUSH32(esp, _mb_b); goto loc_000AAE0A; } }
     eax = eax + 0xFFFFFFCCu;
     if (CMP_A(eax, 0x18)) goto loc_000AACA9; /* ja: above (unsigned >) */
 
@@ -124189,6 +124226,7 @@ void sub_000ABA50(void)
 loc_000ABA50: ;
     eax = ZX8(MEM8(0xC59865));
     SET_LO8(ecx, MEM8(eax + 0x59D084));
+    if (d2s_secondary()) goto loc_000ABA76;   /* rollback.480: DOA2U's 0x106A70 group (d2s.c) */
     eax = ZX8(LO8(ecx));
     eax = eax + 0xFFFFFFC9u;
     if (CMP_A(eax, 0x15)) goto loc_000ABA8B; /* ja: above (unsigned >) */

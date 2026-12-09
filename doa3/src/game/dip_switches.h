@@ -26,8 +26,10 @@ typedef enum {             /* in General tab display order (1.0.0) */
     DIP_SKIP_BOOT,          /* rollback.155: straight to PRESS START at boot (the legal
                              * text, TECMO logo, Team NINJA and first opening movie;
                              * rb149-154 had a switch for each); always on in netplay */
-    DIP_YOZAKURA_STAGE,     /* rollback.480: DOA2U's Yozakura in the singles stage list (needs
-                             * datahdd.afs imported); always off in netplay */
+    DIP_2U_STAGES,          /* rollback.489: every DOA2U stage in the stage lists (DOA2U's
+                             * spans; finished or not), one switch for all (it replaces
+                             * the per-stage switches of rollback.480-488); needs
+                             * datahdd.afs imported; always off in netplay */
     DIP_COUNT
 } dip_switch;
 

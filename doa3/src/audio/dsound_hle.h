@@ -88,6 +88,14 @@ void     ds_listener_set_position(float x, float y, float z);
 void     ds_listener_set_velocity(float x, float y, float z);
 /* The twelve DSI3DL2LISTENER words, as the guest stores them. */
 void     ds_set_i3dl2(const uint32_t raw[12]);
+/* The corrections ds_set_i3dl2 applies so that DOA3's rooms sound as on the
+ * console with DOA3's effects image (dsstdfx.bin, XDK 4134), fitted to the
+ * hardware recordings (dsound_hle.c i3dl2_apply). They belong to that image:
+ * a room written for another one (DOA2U's, d2s.c) is translated by them
+ * before it is handed over, so that it plays at its own values. */
+#define DS_I3DL2_DECAY_SCALE    4.3f    /* flDecayTime x */
+#define DS_I3DL2_LATE_MB        620     /* lReverb + (mB) */
+#define DS_I3DL2_REFLECTIONS_MB (-1100) /* lReflections + (mB) */
 
 /* The lockstep clock (online sessions, rollback, DOA3_DET_BOOT): what the
  * game sees of its buffers (status, play cursor) then advances by exactly

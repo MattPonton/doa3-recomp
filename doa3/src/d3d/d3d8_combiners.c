@@ -574,6 +574,12 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
         }
     }
 
+    /* Alpha kill (rollback.494): the stage's texel alpha 0 discards the
+     * pixel (NV2A TEXCTL0 ALPHAKILLEN; xemu psh.c) */
+    for (i = 0; i < NV2A_MAX_TEXTURES; i++)
+        if ((state->alpha_kill >> i) & 1u && state->tex_mode[i] != NV2A_TEXMODE_NONE)
+            EMIT("    if (r_t%d.a <= 0.0) discard;\n", i);
+
     /* Temporary registers: R0 initialized to T0 (NV2A convention),
      * R1 initialized to zero */
     EMIT("    float4 r_r0 = r_t0;\n");

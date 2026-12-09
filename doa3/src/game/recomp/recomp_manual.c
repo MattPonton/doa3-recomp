@@ -39,7 +39,9 @@
 #include "../doa2u_convert.h"    /* rb305: doa2u_limb_frame */
 #include "../doa3pp.h"            /* rollback.474: doa3_version_running */
 #include "../doa3pp_costumes.h"   /* rollback.474 */
+#include "d2s.h"                   /* rollback.480 */
 #include "yozakura.h"              /* rollback.480 */
+#include "kokuan.h"
 #include "../game_audio.h"
 #include "audio/dsound_hle.h"
 
@@ -1035,14 +1037,15 @@ void sub_000E8F60_gen(void);
 void sub_000E8E60(void)
 {
     unsigned index = ecx, output = eax;
-    if (yoz_prop_collider(index, output)) {   /* rollback.480: Yozakura's trees; the default axis as the original */
+    if (d2s_prop_collider(index, output)) {   /* rollback.480: an imported stage's props (d2s.c); the default axis as the original */
         MEM32(output + 0x28) = 0; MEM32(output + 0x2C) = MEM32(output + 0x14); MEM32(output + 0x30) = 0;
         esp += 4;
     } else sub_000E8E60_gen();
     combat_debug_hazard_object(index, output, eax != 0);
 }
-/* rollback.480: DOA3's stage props for Yozakura (yozakura.c): the count
- * (0xE8DC0) and the impact (0xE8FD0, EAX the prop, ECX the fighter); a hit
+/* rollback.480: DOA3's stage props for the imported stages (d2s.c, each
+ * stage's D2SProps): the count (0xE8DC0), the inactive test (0xE8F60, EAX
+ * the prop) and the impact (0xE8FD0, EAX the prop, ECX the fighter); a hit
  * prop's wall type (0xDCED0, 0xDDDF0: 0x18 for the prop stages, 0xB for the
  * others) as Forest's trees. Once probed (recomp_probes.c): the scheduling
  * point kept. */
@@ -1052,33 +1055,307 @@ void sub_000DCED0_gen(void);
 void sub_000DDDF0_gen(void);
 void sub_000E8DC0(void)
 {
-    int n = yoz_prop_count();
+    int n = d2s_prop_count();
     if (n >= 0) { eax = (uint32_t)n; esp += 4; return; }
     sub_000E8DC0_gen();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000E8FD0(void)
 {
-    if (yoz_prop_impact(eax)) { eax = 0; esp += 4; return; }
+    if (d2s_prop_impact(eax, ecx)) { eax = 0; esp += 4; return; }
     sub_000E8FD0_gen();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000DCED0(void)
 {
     sub_000DCED0_gen();
-    if (eax == 0xBu && yoz_props_on()) eax = 0x18u;
+    if (eax == 0xBu && d2s_props_on()) eax = 0x18u;
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000DDDF0(void)
 {
     sub_000DDDF0_gen();
-    if (eax == 0xBu && yoz_props_on()) eax = 0x18u;
+    if (eax == 0xBu && d2s_props_on()) eax = 0x18u;
     if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* rollback.480: a fighter's shadow volume put onto its plane (0x51790, the
+ * default projection of 0x513A0: x / z along the light to the plane
+ * 0x587E8C = ground + 0.2, y 0x587E64 = plane - 0.01; EDI the fighter's
+ * skeleton, +0xB0 / +0xB8 bone 2's x / z). Over an imported stage's
+ * deformable snow, the plane is the snow's (d2s_deform_surface), not the
+ * ground the fighters stand on 0.14-0.2 below it. */
+void sub_00051790_gen(void);
+void sub_00051790(void)
+{
+    float y;
+    if (d2s_deform_surface(MEMF(edi + 0xB0u), MEMF(edi + 0xB8u), &y)) {
+        uint32_t p = MEM32(0x587E8Cu), q = MEM32(0x587E64u);
+        MEMF(0x587E8Cu) = y + 0.2f;
+        MEMF(0x587E64u) = y + 0.2f - 0.01f;
+        sub_00051790_gen();
+        MEM32(0x587E8Cu) = p; MEM32(0x587E64u) = q;
+    } else sub_00051790_gen();
+}
+/* Koku An's fall from the walkway (kokuan.c nk_fall_*): the walkway's
+ * paper panels are DOA3 wall type 0x18, which DOA3 turns into the
+ * over-the-wall fall (splat state 4, ClassifyWallSplatOnWallHit 0xA8EC0)
+ * only where 0xABAE0 / 0xABB80 approve the stage (AL / CL the stage id):
+ * Koku An's area 0 is approved here. StartWallSplatReactions (0xA7990)
+ * handles state 4 only for DOA3's own tiers: while a Koku An fighter is in
+ * it, the call runs as Lorelei's (stage bank 0x34, StageMode 0), whose
+ * branch starts the fall (0x9B26BC, DOA2U's FallingState FALLING), turns
+ * the fighter within 30 degrees of the wall and plays row 1 of the splat
+ * moves (0x2D3C50, Lorelei's flip over the rail). DOA2U's Koku An plays
+ * row 2 there (StartWallSplatReactions 0x107550: the knock goes on, the
+ * fighter carried through the paper by it), so row 1 holds row 2's moves
+ * (0x2D3C58) during the call. DOA2U's Koku An case first gives a fighter
+ * thrown toward a wall at its side (0x9B2568 with 0x9B2890 set) row 5 and
+ * no fall; DOA3 kept that case under DOA2U's stage id (0x13, StageMode 0),
+ * so such a call runs as stage 0x13. The ground switch is the host's
+ * (nk_fall_frame). */
+void sub_000ABAE0_gen(void);
+void sub_000ABAE0(void)
+{
+    if (LO8(eax) == 0x57u && nk_fall_allowed()) { SET_LO8(eax, 1); esp += 4; return; }
+    /* rollback.486: the other imported stages by DOA2U's own group (0x101B80) */
+    if (d2s_fall_over_stage(LO8(eax))) { SET_LO8(eax, 1); esp += 4; return; }
+    /* rollback.492: and DOA2U's danger-wall group (0x101B10): DOA2U gives
+     * state 4 for a triggered splat on a fall-over wall (0x103E30) and keeps
+     * it on that group (0x107B60); DOA3 gives it on 0xC / 0xD / 0x18 walls of
+     * the stages approved here (its own Danger Zone 0x3D). Off 0xA7990's fall
+     * cases (Lorelei, DOATEC inside, Azuchi castle, 0x13) state 4 is DOA3's
+     * danger-wall hit: the splat and 0x2D3B60's extra damage, no fall. The
+     * stages' wall events (Cyclotron's, Danger Zone's explosions) poll it. */
+    if (d2s_danger_stage_id(LO8(eax))) { SET_LO8(eax, 1); esp += 4; return; }
+    sub_000ABAE0_gen();
+}
+/* rollback.486, the imported stages' shared hooks (d2s.c):
+ * 0xD83B0, the Stage Select variant arrows (the arg the Stage Select state
+ * 0x9B79C0, its cursor at +0x1EA): the variant of position p is state + p,
+ * 16 bytes before the players' blocks at +0x10; past them (imported rows,
+ * which have no variants) nothing changes (EAX 0). The readers of the
+ * array take variant 0 there (gen hand edits at 0xD267B, 0xD2862, 0xD28D2,
+ * 0xD586D, 0xD79C5). */
+void sub_000D83B0_gen(void);
+void sub_000D83B0(void)
+{
+    /* rollback.487: an imported row's variants are the host's (d2s.c: Miyama's
+     * seasons), whatever its list position; DOA3's rows as before */
+    int pos = (int8_t)MEM8(MEM32(esp + 4) + 0x1EA), s = d2s_select_stage_at(pos);
+    if (s != -2) {
+        int moved = d2s_select_variant_arrows(s, MEM8(eax * 8u + 0x9B7C10u));
+        if (moved) { MEM8(0x9B78F0u) = 1; MEM32(0x9B78D8u) = 0; }
+        eax = (uint32_t)moved; esp += 4; return;
+    }
+    d2s_select_row_seen(pos);
+    if (pos >= 0x10) { eax = 0; esp += 4; return; }
+    sub_000D83B0_gen();
+}
+/* rollback.491: 0xD3590, Stage Select's preview switch, runs once the
+ * requested id (0x9B78A6) is loaded in a slot and switches to it only when
+ * the id differs from g_bSelectedStage (0x5A2608): a new look of the same
+ * id (Miyama's seasons) was loaded and never shown. After a variant move
+ * the shown id is forgotten once, so the switch happens. */
+void sub_000D3590_gen(void);
+void sub_000D3590(void)
+{
+    if (d2s_select_variant_take_pending(MEM8(0x9B78A6u))) MEM8(0x5A2608u) = 0xFFu;
+    sub_000D3590_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* rollback.495: 0x51150 (cdecl, the light vector 0x587E7C), the shadow
+ * pass's opacity (0x587E68, returned in EAX; the pass draws below 0xFD) and
+ * light: for imported ids DOA3's switch has no case and eases to 200, near
+ * solid; d2s_shadow puts DOA2U's stage row in (0x6E29E8). */
+void sub_00051150_gen(void);
+void sub_00051150(void)
+{
+    int a;
+    sub_00051150_gen();
+    if ((a = d2s_shadow()) >= 0) eax = (uint32_t)a;
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* rollback.495: 0xE8290, DOA3's StageWorkReset (the stage task 0xE8030 on
+ * a stage / slot change or 0x599878). Outside a fight it runs only its
+ * per-stage init switch, which has no case for the imported stages: they
+ * restart here as DOA2U's scroll restarts each stage it shows
+ * (d2s_stage_work_reset). */
+void sub_000E8290_gen(void);
+void sub_000E8290(void)
+{
+    sub_000E8290_gen();
+    d2s_stage_work_reset();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* rollback.487: 0xCD760 / 0xCD790 (AL the list position): can the variant
+ * move left / right; an imported row's from its host variants (they were
+ * DOA3's rows +1 / +3 against +2: never for an imported row) */
+void sub_000CD760_gen(void);
+void sub_000CD760(void)
+{
+    int s = d2s_select_stage_at(LO8(eax));
+    if (s != -2) { eax = s >= 0 && d2s_variant_can_step(s, -1); esp += 4; }
+    else sub_000CD760_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+void sub_000CD790_gen(void);
+void sub_000CD790(void)
+{
+    int s = d2s_select_stage_at(LO8(eax));
+    if (s != -2) { eax = s >= 0 && d2s_variant_can_step(s, 1); esp += 4; }
+    else sub_000CD790_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+
+/* 0x104090 writes DOA3's stage state into the frame being recorded: the
+ * imported stage's own after it (GuestStage.replay) */
+void sub_00104090_gen(void);
+void sub_00104090(void)
+{
+    sub_00104090_gen();
+    d2s_replay_save();
+}
+/* ReplayPlayFrame 0x99D00: the played frame's stage state back */
+void sub_00099D00_gen(void);
+void sub_00099D00(void)
+{
+    sub_00099D00_gen();
+    d2s_replay_load();
+}
+/* Ground::SampleHeight 0xDBE20 (cdecl x, z; ST0): the stage's own when it
+ * has one (GuestStage.height; it must not call d2s_ground_height) */
+void sub_000DBE20_gen(void);
+void sub_000DBE20(void)
+{
+    float y;
+    if (d2s_height(MEMF(esp + 4), MEMF(esp + 8), &y)) {
+        g_fp_stack[--g_fp_top & 7] = (double)y;
+        esp += 4;
+        return;
+    }
+    sub_000DBE20_gen();
+}
+/* 0xABB40 (AL the stage id), from FUN_000AAF10: a wall throw into a 0xC /
+ * 0xD / 0x18 wall (the wall-throw table 0x21E3F8, FUN_000AD790) gets the
+ * splat trigger 0x9B2898, and then the fall (0xA6D90 sets 0x9B26F0,
+ * 0xA8EC0 state 4), only on the stages it approves. DOA2U's 0x106050 asks
+ * IsStageFallOverWallAllowed (0x101B80), which approves Koku An's
+ * SubStageID 0: so is stage 0x57's area 0 here. 0x106050 also asks
+ * CheckSecondaryFallOverStage (0x101C00), whose group is this function's own
+ * (DOA3's 0x37 / 0x40 / 0x43 / 0x4C): an imported stage in it (Yozakura,
+ * Koku An's courtyard: d2s_secondary) is approved as well. */
+void sub_000ABB40_gen(void);
+void sub_000ABB40(void)
+{
+    if ((LO8(eax) == 0x57u && nk_fall_allowed()) || d2s_secondary()) { SET_LO8(eax, 1); esp += 4; return; }
+    sub_000ABB40_gen();
+}
+void sub_000A7990_gen(void);
+void sub_000A7990(void)
+{
+    uint32_t bank = 0x59D084u + MEM8(0xC59865u), id = MEM8(bank), mode = MEM8(0x591F50u);
+    uint32_t row1[2], f;
+    int row;
+    if (!nk_fall_reactions()) {
+        /* rollback.495: the other imported stages DOA2U's 0x101B80 approves
+         * (Aerial Gardens' ring railing, ...): the same Lorelei branch with
+         * DOA2U's row for the stage in row 1's place (d2s.c) */
+        row = d2s_fall_reaction_row();
+        if (!row) { sub_000A7990_gen(); return; }
+        MEM8(bank) = 0x34u; MEM8(0x591F50u) = 0;
+        row1[0] = MEM32(0x2D3C50u); row1[1] = MEM32(0x2D3C54u);
+        if (row != 1) { MEM32(0x2D3C50u) = MEM32(0x2D3C48u + (uint32_t)row * 8u); MEM32(0x2D3C54u) = MEM32(0x2D3C4Cu + (uint32_t)row * 8u); }
+        sub_000A7990_gen();
+        MEM32(0x2D3C50u) = row1[0]; MEM32(0x2D3C54u) = row1[1];
+        MEM8(bank) = (uint8_t)id; MEM8(0x591F50u) = (uint8_t)mode;
+        return;
+    }
+    for (f = 0; f < 2; f++)
+        if (MEM8(0x59CF98u + f * 0x68u) == 4u && MEM8(0x9B2568u + f) == 1u && MEM8(0x9B2890u + f) != 0u) {
+            MEM8(bank) = 0x13u; MEM8(0x591F50u) = 0;
+            sub_000A7990_gen();
+            MEM8(bank) = (uint8_t)id; MEM8(0x591F50u) = (uint8_t)mode;
+            return;
+        }
+    MEM8(bank) = 0x34u; MEM8(0x591F50u) = 0;
+    row1[0] = MEM32(0x2D3C50u); row1[1] = MEM32(0x2D3C54u);
+    MEM32(0x2D3C50u) = MEM32(0x2D3C58u); MEM32(0x2D3C54u) = MEM32(0x2D3C5Cu);
+    sub_000A7990_gen();
+    MEM32(0x2D3C50u) = row1[0]; MEM32(0x2D3C54u) = row1[1];
+    MEM8(bank) = (uint8_t)id; MEM8(0x591F50u) = (uint8_t)mode;
+}
+/* The other fighter's jump down. FUN_000A6F80 (DOA2U 0x1027B0, both called
+ * each frame once the tier is switched) starts move 0x39 and first puts the
+ * jumper at the point 0x9B26C4 (DOA2U 0xDF3BF8) when 0x9B2832 (0xDF3DBA) is
+ * set; DOA3 knows that point only for its own stages. DOA2U's Koku An takes
+ * it from its jump anchors (0x1E92C0: the one of the side's table nearest
+ * the fall's start): kokuan.c nk_jump_anchor. Then FUN_000A2AF0 (DOA2U's
+ * InitStageTransitionJump 0xF39E0, the same code) aims the jump at the
+ * faller's landing 0x5CE8CC (AirTargetPositions 0x8A98DC), which DOA3's
+ * transition phase 2 predicts (0xA1F00, DOA2U 0xF63F0) after the switch
+ * (0xA8510 below). Its wall rule for Koku An (QueryNearestWall,
+ * the jump turned off the wall within 60 degrees) tests DOA2U's stage id
+ * 0x13 in DOA3 too, so the bank holds 0x13 for the call. */
+void sub_000A6F80_gen(void);
+void sub_000A6F80(void)
+{
+    if (nk_transition_active()) nk_jump_anchor();
+    else if (d2s_transition_active()) d2s_jump_anchor();   /* rollback.487: an imported stage's anchors (d2s_tiers.c) */
+    sub_000A6F80_gen();
+}
+/* rollback.487: PredictStageFallLanding (0xA1F00, EAX the faller): then the
+ * imported stage's landing point (DOA2U FUN_0014AF60; d2s_tiers.c) */
+void sub_000A1F00_gen(void);
+void sub_000A1F00(void)
+{
+    uint32_t f = eax;
+    sub_000A1F00_gen();
+    { uint32_t r[3] = { eax, ecx, edx }; d2s_landing(f); eax = r[0]; ecx = r[1]; edx = r[2]; }
+}
+void sub_000A2AF0_gen(void);
+void sub_000A2AF0(void)
+{
+    uint32_t f = MEM32(esp + 4u) & 1u, bank = 0x59D084u + MEM8(0xC59865u), id = MEM8(bank);
+    if (!nk_transition_active()) { sub_000A2AF0_gen(); return; }
+    if (d2s_test() && MEM8(0x59CF58u + f * 0x68u + 0x33u) == 1u && MEM16(0x59CF58u + f * 0x68u + 0x2Eu) == 0x39u) {
+        static uint32_t s_logged_for;   /* once a jump */
+        uint32_t t = 0x5CE8CCu + (f ^ 1u) * 0x10u, key = MEM32(t) ^ MEM32(t + 8u);
+        if (key != s_logged_for) {
+            s_logged_for = key;
+            fprintf(stderr, "[KOKUAN] jump: fighter %u aims at fighter %u's landing %.2f %.2f %.2f (0x5CE8CC)\n",
+                    f, f ^ 1u, MEMF(t), MEMF(t + 4u), MEMF(t + 8u));
+            fflush(stderr);
+        }
+    }
+    MEM8(bank) = 0x13u;
+    sub_000A2AF0_gen();
+    MEM8(bank) = (uint8_t)id;
+}
+/* ApplyStageTierSwitch (0xA8510, from ProcessStageTransition 0xA72A0 once the
+ * faller found by DetectStageFall 0xA77B0 is down to its ground: DOA2U's
+ * FUN_00102DC0 from 0x108200): on Koku An's walkway the switch to the
+ * courtyard (kokuan.c nk_tier_switch); DOA3's own has no row for the stage. */
+void sub_000A8510_gen(void);
+void sub_000A8510(void)
+{
+    if (nk_tier_switch()) { esp += 4; return; }
+    sub_000A8510_gen();
+}
+/* The stage transition camera (state 6, EAX the camera), entered at the tier
+ * switch: on DOA2U Koku An DOA2U's scripted fall shots (its state 0x1B,
+ * ProcessScriptedStageCamera 0x32A90) instead of DOA3's (kokuan.c). */
+void sub_00021DD0_gen(void);
+void sub_00021DD0(void)
+{
+    if (nk_fall_camera(eax) || d2s_fall_camera(eax) /* rollback.487 */) { esp += 4; return; }
+    sub_00021DD0_gen();
 }
 void sub_000E8F60(void)
 {
     unsigned index = eax;
-    sub_000E8F60_gen();
+    uint32_t r;
+    if (d2s_prop_disabled(index, &r)) { eax = r; esp += 4; }
+    else sub_000E8F60_gen();
     combat_debug_hazard_disabled(index, eax != 0);
 }
 
@@ -1710,7 +1987,22 @@ void sub_00029E30(void)
     int override_pose = free_camera_view(ebx, eye, target, override_eye, override_target);
     float original_fov = MEMF(camera + 0xD8);
     float fov = free_camera_projection_fov(ebx, original_fov);
-    if (!override_pose && memcmp(&fov, &original_fov, sizeof(fov)) == 0) {
+    /* rollback.488: an imported stage's camera shake (d2s_fx_shake.c: DOA2U's
+     * ApplyCameraShakeChannels on this activation's pose, put back at the
+     * present like the free camera's); not while the free camera flies */
+    int shake_pose = 0;
+    float shake_roll = MEMF(camera + 0xDC), shake_fov = 0.0f;
+    if (!override_pose) {
+        int d2s_current(void); int d2s_fx_shake_active(void);
+        int d2s_fx_shake_pose(float eye[3], float target[3], float *roll, float *fov);
+        if (d2s_current() >= 0 && d2s_fx_shake_active()) {
+            memcpy(override_eye, eye, sizeof override_eye);
+            memcpy(override_target, target, sizeof override_target);
+            shake_pose = d2s_fx_shake_pose(override_eye, override_target, &shake_roll, &shake_fov);
+        }
+    }
+    fov += shake_fov;
+    if (!override_pose && !shake_pose && memcmp(&fov, &original_fov, sizeof(fov)) == 0) {
         sub_00029E30_gen();
         if (!s_draw_swapped) vp169_build(camera);   /* rollback.202: the game's (16:9) camera only */
         return;
@@ -1722,6 +2014,12 @@ void sub_00029E30(void)
             MEMF(camera + 0xB8 + 4*i) = override_target[i];
         }
         MEMF(camera + 0xDC) = free_camera_roll(); /* No scripted roll while flying; rollback.471: the free camera's own (LB / RB) */
+    } else if (shake_pose) {
+        for (int i = 0; i < 3; ++i) {
+            MEMF(camera + 0xA8 + 4*i) = override_eye[i];
+            MEMF(camera + 0xB8 + 4*i) = override_target[i];
+        }
+        MEMF(camera + 0xDC) = shake_roll;
     }
     /* Native builder uses tan(D8 * 0.5); D8 is vertical FOV in radians.
      * Rebuild projection and culling together, then restore scripted values. */
@@ -3091,7 +3389,7 @@ static void d2_names_init(void)
         while (k < DOA2U_PER_GRP && s_d2_name[g][k][0][0] != 0xFFFF) k++;
         s_d2u_rows[g] = (uint8_t)k;
     }
-    next = yoz_names_init(next, TDATA_MAX_FILES);   /* rollback.480: DOA2U Yozakura's two files */
+    next = d2s_names_init(next, TDATA_MAX_FILES);   /* rollback.480: DOA2U stages' files */
     pp_names_init(next);
 }
 /* The DOA2U files' names (1.0.4); returns the next free name. */
@@ -4489,7 +4787,7 @@ uint8_t doa3_stage_initial_cursor(uint8_t cur)
     g_stage_cursor_keep = 0;
     if (keep || cur != 2 || !dip_get(DIP_RANDOM_STAGE_DEFAULT)) return cur;
     n = MEM8(0x29CA5A);
-    if (n > 32) n = 32;
+    if (n > 48) n = 48;   /* rollback.488: the imported stages make the list longer (d2s_stage_list) */
     for (i = 0; i < n; i++)
         if (MEM8(0x9B76C4 + i) == 0x0E) {
             s_setup_random = (int)i;
@@ -4523,27 +4821,65 @@ void sub_000DBA40_gen(void);
 void sub_000DBA40(void)
 {
     sub_000DBA40_gen();
-    yoz_after_floor();
+    d2s_after_floor();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* LoadFile (EAX the file id, the buffer on the stack): Yozakura's sound bank is a T: file */
+void sub_00085C40_gen(void);
+void sub_00085C40(void)
+{
+    d2s_load_file();
+    sub_00085C40_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* PlayFootstepSE (ECX the fighter, AX the type): DOA2U's on Yozakura */
+void sub_00099B30_gen(void);
+void sub_00099B30(void)
+{
+    if (d2s_footstep()) esp += 4;
+    else sub_00099B30_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* PlayBodyFallSoundEffect (ECX the fighter, AX the type): DOA3's own, then on
+ * an imported stage DOA2U's second sound for the surface (d2s.c) */
+void sub_00099A40_gen(void);
+void sub_00099A40(void)
+{
+    uint32_t f = ecx;
+    sub_00099A40_gen();
+    d2s_body_fall(f);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000E8A70_gen(void);
 void sub_000E8A70(void)
 {
-    if (!yoz_stage_loaded()) sub_000E8A70_gen();
+    if (!d2s_stage_loaded()) sub_000E8A70_gen();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000E8590_gen(void);
 void sub_000E8590(void)
 {
-    if (!yoz_draw_current()) sub_000E8590_gen();
+    if (!d2s_draw_current()) sub_000E8590_gen();
 }
+/* rollback.490: the fight-list builders (StoryModeInit, SetupTagBattleFights,
+ * SetupTimeAttackTagFights, SetupSurvivalFights). The first fight's stage is
+ * read from the list in the frame it is built, so a stage test puts its stage
+ * there at once (d2s_test_fight_list; nothing outside DOA3_YOZAKURA_STORY). */
+void sub_00076E50_gen(void);
+void sub_00077390_gen(void);
+void sub_000776D0_gen(void);
+void sub_00077A70_gen(void);
+void sub_00076E50(void) { sub_00076E50_gen(); d2s_test_fight_list(); }
+void sub_00077390(void) { sub_00077390_gen(); d2s_test_fight_list(); }
+void sub_000776D0(void) { sub_000776D0_gen(); d2s_test_fight_list(); }
+void sub_00077A70(void) { sub_00077A70_gen(); d2s_test_fight_list(); }
 /* The Stage Select list builder (0xCD620, cdecl (mode); 1 = Tag): the
  * dip switch adds Yozakura's row before Random in the single fights' list. */
 void sub_000CD620_gen(void);
 void sub_000CD620(void)
 {
     sub_000CD620_gen();
-    yoz_stage_list();
+    d2s_stage_list();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* LoadStageLights (0xBC530, EAX the 4 light descs) and SetStageFog
@@ -4552,20 +4888,20 @@ void sub_000CD620(void)
 void sub_000BC530_gen(void);
 void sub_000BC530(void)
 {
-    if (!yoz_stage_lights()) sub_000BC530_gen();
+    if (!d2s_stage_lights()) sub_000BC530_gen();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000BD830_gen(void);
 void sub_000BD830(void)
 {
-    if (!yoz_stage_fog()) sub_000BD830_gen();
+    if (!d2s_stage_fog()) sub_000BD830_gen();
 }
 void sub_000BC680_gen(void);
 void sub_000BC680(void)
 {
-    yoz_fighter_lights_enter();
+    d2s_fighter_lights_enter();
     sub_000BC680_gen();
-    yoz_fighter_lights_leave();
+    d2s_fighter_lights_leave();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* The render list executor (EAX the list, [ESP+4] its end): after the
@@ -4576,17 +4912,8 @@ void sub_00180730(void)
 {
     uint32_t list = eax;
     sub_00180730_gen();
-    if (list == 0xAD8A78u) yoz_fx_flush();
+    if (list == 0xAD8A78u) { yoz_fx_flush(); d2s_late(); }
 }
-/* DOA3's water-reflection callbacks (its block at 0x9BB410, run by
- * 0xE31E0): DOA2U Yozakura's river reflection while it runs that pass
- * (yozakura.c, river_reflect). */
-void sub_000EF2A0_gen(void);
-void sub_000EF2A0(void) { if (!yoz_refl_scene()) sub_000EF2A0_gen(); }
-void sub_000EF2F0_gen(void);
-void sub_000EF2F0(void) { if (!yoz_refl_target()) sub_000EF2F0_gen(); }
-void sub_000EF340_gen(void);
-void sub_000EF340(void) { if (!yoz_refl_textures()) sub_000EF340_gen(); }
 
 /* Dip switch "Same costume, different option" (0.1.28).
  * Character Select keeps a costume from being highlighted when an opposing
@@ -5916,7 +6243,7 @@ static void d3d4134_frame_done(uint32_t dev, unsigned async_frame)
         doa3_world_map_apply();
         doa3_menu_offset_apply();   /* 0.1.34: every frame, menus included */
         menu_shortcut_frame();      /* rollback.234/235: who pressed Start (offline too) */
-        yoz_frame();                /* rollback.480: Yozakura test screenshots / autopilot */
+        d2s_frame();                /* rollback.480: DOA2U stages' test screenshots / autopilot */
         /* rollback.238: the game's soft reset, 0x89AC0: Start + Back held on
          * a controller (0x73C8D0 + n * 0x2C) for 180 calls, counted at
          * 0x5C9368 + n * 4, calls 0x89820. In netplay (a session, a
@@ -6906,6 +7233,9 @@ static const struct {
 
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
+    /* rollback.487: host callbacks at guest addresses (d2s.c's trampolines:
+     * the water callback slots 0x9BF5AC / 0x9BF5F0 / 0x9BB900) */
+    if (xbox_va - 0x10E00u < 0x100u) { void *p = d2s_guest_fn_lookup(xbox_va); if (p) return (recomp_func_t)p; }
     for (size_t i = 0; i < NUM_MANUAL_FUNCS; i++) {
         if (g_manual_funcs[i].func && g_manual_funcs[i].xbox_va == xbox_va)
             return g_manual_funcs[i].func;

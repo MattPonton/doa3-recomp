@@ -182,13 +182,51 @@ set(GAME_SOURCES
     xiso_extract.c           # first-run install of the game files from a disc image
     doa2u_costumes.c         # DOA2 Ultimate costumes served from memory (1.0.4)
     doa2u_convert.c          # DOA2 Ultimate XPR/CAT -> DOA3 converter (1.0.4)
-    doa2u_stage.c            # DOA2 Ultimate Yozakura stage files served from memory (rollback.480)
+    doa2u_stage.c            # DOA2 Ultimate stage files served from memory (rollback.480)
     doa2u_xbe.c              # DOA2 Ultimate's DOA2.xbe, read for its tables at run time (rollback.480)
     doa3pp.c                 # DEAD OR ALIVE 3++ install from a disc image (rollback.437)
     doa3pp_costumes.c        # DEAD OR ALIVE 3++ costumes.afs, served from memory (rollback.474)
     window_host.c            # one game window across restarts (rollback.449)
     recomp/recomp_manual.c
+    recomp/d2s.c             # DOA2 Ultimate stages: the shared guest side (rollback.480)
+    recomp/d2s_deform.c      # DOA2 Ultimate's deformable ground (snow, sand)
+    recomp/d2s_mirror.c      # DOA2 Ultimate's stage mirrors (the 2U stages' reflections)
+    recomp/d2s_fx_curves.c   # DOA2 Ultimate's shared stage-effect engines (d2s_fx.h)
+    recomp/d2s_fx_texanim.c
+    recomp/d2s_fx_wind.c
+    recomp/d2s_fx_stagefx.c
+    recomp/d2s_fx_lensflare.c
+    recomp/d2s_fx_water.c
+    recomp/d2s_fx_shimmer.c
+    recomp/d2s_fx_morph.c
+    recomp/d2s_fx_emitter.c
+    recomp/d2s_fx_motion.c
+    recomp/d2s_fx_spray.c
+    recomp/d2s_fx_shake.c
+    recomp/d2s_fx_rumble.c   # rollback.490: DOA2U's rumble patterns
+    recomp/d2s_tiers.c
     recomp/yozakura.c        # DOA2 Ultimate Yozakura as stage 0x58 (rollback.480)
+    recomp/kokuan.c          # DOA2 Ultimate Koku An as stage 0x57 (rollback.480)
+    recomp/aquarium.c        # DOA2 Ultimate Aquarium as stage 0x4E (rollback.486)
+    recomp/biolab.c          # DOA2 Ultimate Biolab as stage 0x4F (rollback.486)
+    recomp/buraizenin.c      # DOA2 Ultimate Burai Zenin as stage 0x50 (rollback.486)
+    recomp/cyclotron.c       # DOA2 Ultimate Cyclotron as stage 0x51 (rollback.486)
+    recomp/dangerzone.c      # DOA2 Ultimate Danger Zone as stage 0x52 (rollback.486)
+    recomp/downtown.c        # DOA2 Ultimate Downtown as stage 0x53 (rollback.486)
+    recomp/island.c          # DOA2 Ultimate Island as stage 0x54 (rollback.486)
+    recomp/miyama.c          # DOA2 Ultimate Miyama as stage 0x55 (rollback.486)
+    recomp/rayhouse.c        # DOA2 Ultimate Ray House as stage 0x56 (rollback.486)
+    recomp/shrine.c
+    recomp/safari.c
+    recomp/prairie.c
+    recomp/greatwall.c
+    recomp/suspbridge.c
+    recomp/crimson.c
+    recomp/demonschurch.c
+    recomp/dragonhill.c
+    recomp/whitestorm.c
+    recomp/opera.c
+    recomp/aerialgardens.c
     recomp/recomp_dsound.c   # DirectSound entry points -> src/audio/dsound_hle.c
     burnout_compat_stubs.c   # inert stubs for burnout-only symbols the nv2a srcs need
     ${NV2A_SOURCES}
@@ -251,7 +289,8 @@ if(MSVC)
     # Generated/recompiled code is mechanical: silence its warnings, and allow
     # the huge translation units (/bigobj).
     set_source_files_properties(${RECOMP_GEN_SOURCES} ${ROLLBACK_TASK_SOURCE} recomp/recomp_manual.c
-        recomp/recomp_dsound.c recomp/yozakura.c
+        recomp/recomp_dsound.c recomp/d2s.c recomp/d2s_deform.c recomp/d2s_mirror.c recomp/d2s_fx_curves.c recomp/d2s_fx_texanim.c recomp/d2s_fx_wind.c recomp/d2s_fx_stagefx.c recomp/d2s_fx_lensflare.c recomp/d2s_fx_water.c recomp/d2s_fx_shimmer.c recomp/d2s_fx_morph.c recomp/d2s_fx_emitter.c recomp/d2s_fx_motion.c recomp/d2s_fx_spray.c recomp/d2s_fx_shake.c recomp/d2s_fx_rumble.c recomp/d2s_tiers.c recomp/yozakura.c recomp/kokuan.c
+        recomp/aquarium.c recomp/biolab.c recomp/buraizenin.c recomp/cyclotron.c recomp/dangerzone.c recomp/downtown.c recomp/island.c recomp/miyama.c recomp/rayhouse.c recomp/shrine.c recomp/safari.c recomp/prairie.c recomp/greatwall.c recomp/suspbridge.c recomp/crimson.c recomp/demonschurch.c recomp/dragonhill.c recomp/whitestorm.c recomp/opera.c recomp/aerialgardens.c
         PROPERTIES COMPILE_FLAGS "/w /bigobj")
     # NV2A emulation (from xemu) — silence its warnings too.
     set_source_files_properties(${NV2A_SOURCES} PROPERTIES COMPILE_FLAGS "/w")

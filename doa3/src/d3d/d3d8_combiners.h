@@ -229,6 +229,11 @@ typedef struct NV2ACombinerState {
 
     /* --- Flags --- */
     DWORD flags;     /* Dot mapping and other flags from token bits 24-31 */
+
+    /* --- Alpha kill (rollback.494) --- bit i: texture stage i's
+     * TEXCTL0 ALPHAKILLEN (bit 2), D3DTSS_ALPHAKILL; a pixel whose stage-i
+     * texel has alpha 0 is discarded, as xemu's psh.c does */
+    DWORD alpha_kill;
 } NV2ACombinerState;
 
 /* ================================================================

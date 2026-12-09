@@ -5,8 +5,10 @@
 
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
-extern uint32_t g_sprite_rects;   /* rollback.480: g_awMenuSpriteRects (0x3049B8), relocatable (yozakura.c) */
-extern uint32_t g_stage_cams;   /* rollback.480: the Stage Select cameras of stages 0x32+ (0x3EC910), relocated with Yozakura's (yozakura.c) */
+extern uint32_t g_tier_partner, g_tier_partner_last;   /* rollback.487: g_abStageTierPartner (0x2FF818), relocated with a byte for every id (d2s.c) */
+extern uint32_t g_sprite_rects;   /* rollback.480: g_awMenuSpriteRects (0x3049B8), relocatable (d2s.c) */
+extern uint32_t g_stage_envs, g_stage_env_last;   /* rollback.480: the stage sound bank table (0x303B48) and its last stage, relocatable (d2s.c) */
+extern uint32_t g_stage_cams;   /* rollback.480: the Stage Select cameras of stages 0x32+ (0x3EC910), relocated with Yozakura's (d2s.c) */
 extern int g_doa3_plus;   /* doa3pp.c: rollback.441, DEAD OR ALIVE 3++ running (its code changes below) */
 #include "debug_settings.h"
 #include <math.h>
@@ -19396,7 +19398,7 @@ loc_0005177E: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_00051790(void)
+void sub_00051790_gen(void)
 {
     #define fp_push(v) (g_fp_stack[--g_fp_top & 7] = (v))
     #define fp_pop() (g_fp_top++)
@@ -122373,7 +122375,7 @@ loc_00076DD0: ;
     SET_LO8(eax, MEM8(0xC59865));
     ecx = ZX8(LO8(eax));
     edx = ZX8(MEM8(ecx + 0x59D084));
-    SET_LO8(ecx, MEM8(edx + 0x2FF818));
+    SET_LO8(ecx, MEM8(edx + g_tier_partner /* rollback.487 */));
     /* cmp LO8(ecx), 0xFF - flags set for next jcc */
     MEM8(0xC59863) = 0;
     MEM8(0xC59864) = 0;
@@ -122393,12 +122395,12 @@ loc_00076E04: ;
     /* nop */
 
 loc_00076E10: ;
-    ecx = (uint32_t)(int32_t)SMEM8(eax + 0x2FF818);
+    ecx = (uint32_t)(int32_t)SMEM8(eax + g_tier_partner /* rollback.487 */);
     if (CMP_EQ(ecx, edx)) goto loc_00076E27; /* je: equal / zero */
 
 loc_00076E1B: ;
     eax++;
-    if (CMP_LE(eax, 0x4D)) goto loc_00076E10; /* jle: less or equal (signed <=) */
+    if (CMP_LE(eax, g_tier_partner_last /* rollback.487 */)) goto loc_00076E10; /* jle: less or equal (signed <=) */
 
 loc_00076E21: ;
     POP32(esp, ebx);
@@ -122434,7 +122436,7 @@ loc_00076E49: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_00076E50(void)
+void sub_00076E50_gen(void)
 {
     uint32_t _fs0 = 0, _fs1 = 0, _fs2 = 0, _fs3 = 0, _fs4 = 0, _fs5 = 0, _fs6 = 0, _fs7 = 0, _fs8 = 0, _fs9 = 0, _fs10 = 0, _fs11 = 0, _fs12 = 0, _fs13 = 0, _fs14 = 0, _fs15 = 0, _fs16 = 0, _fs17 = 0, _fs18 = 0, _fs19 = 0, _fs20 = 0, _fs21 = 0, _fs22 = 0, _fs23 = 0, _fs24 = 0, _fs25 = 0, _fs26 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;
@@ -122628,7 +122630,7 @@ loc_00077017: ;
 
 loc_0007701F: ;
     edx = SX8(LO8(ebx));
-    SET_LO8(edx, MEM8(edx + 0x2FF818));
+    SET_LO8(edx, MEM8(edx + g_tier_partner /* rollback.487 */));
     /* cmp LO8(edx), 0xFE - flags set for next jcc */
     MEM8(esi) = LO8(ebx);
     if (CMP_NE(LO8(edx), 0xFE)) goto loc_00077043; /* jne: not equal / not zero */
@@ -122637,11 +122639,11 @@ loc_0007702F: ;
     eax = 0; /* xor self */
 
 loc_00077031: ;
-    if (CMP_EQ(MEM8(eax + 0x2FF818), LO8(ebx))) goto loc_00077041; /* je: equal / zero */
+    if (CMP_EQ(MEM8(eax + g_tier_partner /* rollback.487 */), LO8(ebx))) goto loc_00077041; /* je: equal / zero */
 
 loc_00077039: ;
     eax++;
-    if (CMP_B(eax, 0x4E)) goto loc_00077031; /* jb: below (unsigned <) */
+    if (CMP_B(eax, g_tier_partner_last + 1u /* rollback.487 */)) goto loc_00077031; /* jb: below (unsigned <) */
 
 loc_0007703F: ;
     goto loc_00077089;
@@ -123637,7 +123639,7 @@ loc_00077367: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_00077390(void)
+void sub_00077390_gen(void)
 {
     uint32_t _fs0 = 0, _fs1 = 0, _fs2 = 0, _fs3 = 0, _fs4 = 0, _fs5 = 0, _fs6 = 0, _fs7 = 0, _fs8 = 0, _fs9 = 0, _fs10 = 0, _fs11 = 0, _fs12 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;
@@ -124019,7 +124021,7 @@ loc_000776B5: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000776D0(void)
+void sub_000776D0_gen(void)
 {
     uint32_t _fs0 = 0, _fs1 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;
@@ -124691,7 +124693,7 @@ loc_00077C03: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_00077A70(void)
+void sub_00077A70_gen(void)
 {
     uint32_t _fs0 = 0, _fs1 = 0, _fs2 = 0, _fs3 = 0, _fs4 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;
@@ -134734,7 +134736,7 @@ loc_0007B88F: ;
     SET_LO8(ebx, LO8(ebx) | LO8(eax));
     SET_LO8(eax, MEM8(esi + 0x5B1440));
     edx = SX8(LO8(eax));
-    SET_LO8(ecx, MEM8(edx + 0x2FF818));
+    SET_LO8(ecx, MEM8(edx + g_tier_partner /* rollback.487 */));
     SET_LO8(edx, MEM8(0x5B20F6));
     /* test LO8(edx), LO8(edx) - flags set for next jcc */
     _fs4 = (uint32_t)(LO8(edx)); /* flag operand kept for a later jcc */
@@ -134918,7 +134920,7 @@ loc_0007B88F: ;
     SET_LO8(ebx, LO8(ebx) | LO8(eax));
     SET_LO8(eax, MEM8(esi + 0x5B1440));
     edx = SX8(LO8(eax));
-    SET_LO8(ecx, MEM8(edx + 0x2FF818));
+    SET_LO8(ecx, MEM8(edx + g_tier_partner /* rollback.487 */));
     SET_LO8(edx, MEM8(0x5B20F6));
     /* test LO8(edx), LO8(edx) - flags set for next jcc */
     _fs2 = (uint32_t)(LO8(edx)); /* flag operand kept for a later jcc */
@@ -135101,7 +135103,7 @@ loc_0007B88F: ;
     SET_LO8(ebx, LO8(ebx) | LO8(eax));
     SET_LO8(eax, MEM8(esi + 0x5B1440));
     edx = SX8(LO8(eax));
-    SET_LO8(ecx, MEM8(edx + 0x2FF818));
+    SET_LO8(ecx, MEM8(edx + g_tier_partner /* rollback.487 */));
     SET_LO8(edx, MEM8(0x5B20F6));
     /* test LO8(edx), LO8(edx) - flags set for next jcc */
     _fs2 = (uint32_t)(LO8(edx)); /* flag operand kept for a later jcc */
@@ -135347,7 +135349,7 @@ loc_0007BAA9: ;
     MEM8(esp + 0xB) = LO8(edx);
     edx = ZX8(MEM8(0x596ADC));
     eax = ZX8(MEM8(edx + 0x5B1440));
-    if (CMP_NE(MEM8(eax + 0x2FF818), 0xFF)) goto loc_0007BB23; /* jne: not equal / not zero */
+    if (CMP_NE(MEM8(eax + g_tier_partner /* rollback.487 */), 0xFF)) goto loc_0007BB23; /* jne: not equal / not zero */
 
 loc_0007BAD0: ;
     SET_LO8(ecx, MEM8(esi + 0xC));
@@ -135388,15 +135390,15 @@ loc_0007BB23: ;
     if (CMP_B(LO8(eax), 0x32)) goto loc_0007BB42; /* jb: below (unsigned <) */
 
 loc_0007BB31: ;
-    if (CMP_A(LO8(eax), 0x4D)) goto loc_0007BB42; /* ja: above (unsigned >) */
+    if (CMP_A(LO8(eax), g_stage_env_last)) /* rollback.480 */ goto loc_0007BB42; /* ja: above (unsigned >) */
 
 loc_0007BB35: ;
     eax = ZX8(LO8(eax));
-    if (CMP_NE(MEM32(eax * 4 + 0x303B48), 0xFFFFFFFFu)) goto loc_0007BB4E; /* jne: not equal / not zero */
+    if (CMP_NE(MEM32(eax * 4 + g_stage_envs) /* rollback.480 */, 0xFFFFFFFFu)) goto loc_0007BB4E; /* jne: not equal / not zero */
 
 loc_0007BB42: ;
     SET_LO8(eax, MEM8(esi + 0xC));
-    _fs3 = (uint32_t)(MEM32(eax * 4 + 0x303B48)); /* flag operand kept for a later jcc */
+    _fs3 = (uint32_t)(MEM32(eax * 4 + g_stage_envs) /* rollback.480 */); /* flag operand kept for a later jcc */
     PUSH32(esp, 0); sub_0007C020(); /* call 0x0007C020 */
 
 loc_0007BB4A: ;
@@ -135564,7 +135566,7 @@ loc_0007BAA9: ;
     MEM8(esp + 0xB) = LO8(edx);
     edx = ZX8(MEM8(0x596ADC));
     eax = ZX8(MEM8(edx + 0x5B1440));
-    if (CMP_NE(MEM8(eax + 0x2FF818), 0xFF)) goto loc_0007BB23; /* jne: not equal / not zero */
+    if (CMP_NE(MEM8(eax + g_tier_partner /* rollback.487 */), 0xFF)) goto loc_0007BB23; /* jne: not equal / not zero */
 
 loc_0007BAD0: ;
     SET_LO8(ecx, MEM8(esi + 0xC));
@@ -135605,15 +135607,15 @@ loc_0007BB23: ;
     if (CMP_B(LO8(eax), 0x32)) goto loc_0007BB42; /* jb: below (unsigned <) */
 
 loc_0007BB31: ;
-    if (CMP_A(LO8(eax), 0x4D)) goto loc_0007BB42; /* ja: above (unsigned >) */
+    if (CMP_A(LO8(eax), g_stage_env_last)) /* rollback.480 */ goto loc_0007BB42; /* ja: above (unsigned >) */
 
 loc_0007BB35: ;
     eax = ZX8(LO8(eax));
-    if (CMP_NE(MEM32(eax * 4 + 0x303B48), 0xFFFFFFFFu)) goto loc_0007BB4E; /* jne: not equal / not zero */
+    if (CMP_NE(MEM32(eax * 4 + g_stage_envs) /* rollback.480 */, 0xFFFFFFFFu)) goto loc_0007BB4E; /* jne: not equal / not zero */
 
 loc_0007BB42: ;
     SET_LO8(eax, MEM8(esi + 0xC));
-    _fs3 = (uint32_t)(MEM32(eax * 4 + 0x303B48)); /* flag operand kept for a later jcc */
+    _fs3 = (uint32_t)(MEM32(eax * 4 + g_stage_envs) /* rollback.480 */); /* flag operand kept for a later jcc */
     PUSH32(esp, 0); sub_0007C020(); /* call 0x0007C020 */
 
 loc_0007BB4A: ;
@@ -135772,7 +135774,7 @@ loc_0007BAA9: ;
     MEM8(esp + 0xB) = LO8(edx);
     edx = ZX8(MEM8(0x596ADC));
     eax = ZX8(MEM8(edx + 0x5B1440));
-    if (CMP_NE(MEM8(eax + 0x2FF818), 0xFF)) goto loc_0007BB23; /* jne: not equal / not zero */
+    if (CMP_NE(MEM8(eax + g_tier_partner /* rollback.487 */), 0xFF)) goto loc_0007BB23; /* jne: not equal / not zero */
 
 loc_0007BAD0: ;
     SET_LO8(ecx, MEM8(esi + 0xC));
@@ -135813,15 +135815,15 @@ loc_0007BB23: ;
     if (CMP_B(LO8(eax), 0x32)) goto loc_0007BB42; /* jb: below (unsigned <) */
 
 loc_0007BB31: ;
-    if (CMP_A(LO8(eax), 0x4D)) goto loc_0007BB42; /* ja: above (unsigned >) */
+    if (CMP_A(LO8(eax), g_stage_env_last)) /* rollback.480 */ goto loc_0007BB42; /* ja: above (unsigned >) */
 
 loc_0007BB35: ;
     eax = ZX8(LO8(eax));
-    if (CMP_NE(MEM32(eax * 4 + 0x303B48), 0xFFFFFFFFu)) goto loc_0007BB4E; /* jne: not equal / not zero */
+    if (CMP_NE(MEM32(eax * 4 + g_stage_envs) /* rollback.480 */, 0xFFFFFFFFu)) goto loc_0007BB4E; /* jne: not equal / not zero */
 
 loc_0007BB42: ;
     SET_LO8(eax, MEM8(esi + 0xC));
-    _fs2 = (uint32_t)(MEM32(eax * 4 + 0x303B48)); /* flag operand kept for a later jcc */
+    _fs2 = (uint32_t)(MEM32(eax * 4 + g_stage_envs) /* rollback.480 */); /* flag operand kept for a later jcc */
     PUSH32(esp, 0); sub_0007C020(); /* call 0x0007C020 */
 
 loc_0007BB4A: ;
@@ -136171,7 +136173,7 @@ loc_0007BE12: ;
     esi = ZX8(LO8(eax));
     SET_LO8(edx, MEM8(esi + 0x59D084));
     ecx = ZX8(LO8(edx));
-    SET_LO8(ecx, MEM8(ecx + 0x2FF818));
+    SET_LO8(ecx, MEM8(ecx + g_tier_partner /* rollback.487 */));
     if (CMP_EQ(LO8(ecx), 0xFF)) goto loc_0007BE54; /* je: equal / zero */
 
 loc_0007BE2E: ;
@@ -136195,7 +136197,7 @@ loc_0007BE54: ;
     SET_LO8(edx, MEM8(edx + 0x5B1440));
     SET_LO8(ebx, MEM8(0x5B20F6));
     ecx = SX8(LO8(edx));
-    SET_LO8(ecx, MEM8(ecx + 0x2FF818));
+    SET_LO8(ecx, MEM8(ecx + g_tier_partner /* rollback.487 */));
     /* test LO8(ebx), LO8(ebx) - flags set for next jcc */
     _fs3 = (uint32_t)(LO8(ebx)); /* flag operand kept for a later jcc */
     ebx = MEM32(0x5B20F8);
@@ -136239,11 +136241,11 @@ loc_0007BEB0: ;
     if (CMP_B(LO8(eax), 0x32)) goto loc_0007BED6; /* jb: below (unsigned <) */
 
 loc_0007BEBC: ;
-    if (CMP_A(LO8(eax), 0x4D)) goto loc_0007BED6; /* ja: above (unsigned >) */
+    if (CMP_A(LO8(eax), g_stage_env_last)) /* rollback.480 */ goto loc_0007BED6; /* ja: above (unsigned >) */
 
 loc_0007BEC0: ;
     eax = ZX8(LO8(eax));
-    if (CMP_EQ(MEM32(eax * 4 + 0x303B48), 0xFFFFFFFFu)) goto loc_0007BED6; /* je: equal / zero */
+    if (CMP_EQ(MEM32(eax * 4 + g_stage_envs) /* rollback.480 */, 0xFFFFFFFFu)) goto loc_0007BED6; /* je: equal / zero */
 
 loc_0007BECD: ;
     if (CMP_NE(MEM8(0x596A37), 4)) goto loc_0007BEE6; /* jne: not equal / not zero */
@@ -136326,11 +136328,11 @@ loc_0007BEB0: ;
     if (CMP_B(LO8(eax), 0x32)) goto loc_0007BED6; /* jb: below (unsigned <) */
 
 loc_0007BEBC: ;
-    if (CMP_A(LO8(eax), 0x4D)) goto loc_0007BED6; /* ja: above (unsigned >) */
+    if (CMP_A(LO8(eax), g_stage_env_last)) /* rollback.480 */ goto loc_0007BED6; /* ja: above (unsigned >) */
 
 loc_0007BEC0: ;
     eax = ZX8(LO8(eax));
-    if (CMP_EQ(MEM32(eax * 4 + 0x303B48), 0xFFFFFFFFu)) goto loc_0007BED6; /* je: equal / zero */
+    if (CMP_EQ(MEM32(eax * 4 + g_stage_envs) /* rollback.480 */, 0xFFFFFFFFu)) goto loc_0007BED6; /* je: equal / zero */
 
 loc_0007BECD: ;
     if (CMP_NE(MEM8(0x596A37), 4)) goto loc_0007BEE6; /* jne: not equal / not zero */
@@ -136369,11 +136371,11 @@ loc_0007BEB0: ;
     if (CMP_B(LO8(eax), 0x32)) goto loc_0007BED6; /* jb: below (unsigned <) */
 
 loc_0007BEBC: ;
-    if (CMP_A(LO8(eax), 0x4D)) goto loc_0007BED6; /* ja: above (unsigned >) */
+    if (CMP_A(LO8(eax), g_stage_env_last)) /* rollback.480 */ goto loc_0007BED6; /* ja: above (unsigned >) */
 
 loc_0007BEC0: ;
     eax = ZX8(LO8(eax));
-    if (CMP_EQ(MEM32(eax * 4 + 0x303B48), 0xFFFFFFFFu)) goto loc_0007BED6; /* je: equal / zero */
+    if (CMP_EQ(MEM32(eax * 4 + g_stage_envs) /* rollback.480 */, 0xFFFFFFFFu)) goto loc_0007BED6; /* je: equal / zero */
 
 loc_0007BECD: ;
     if (CMP_NE(MEM8(0x596A37), 4)) goto loc_0007BEE6; /* jne: not equal / not zero */
@@ -136562,11 +136564,11 @@ loc_0007BF90: ;
     if (CMP_B(LO8(eax), 0x32)) goto loc_0007BFAB; /* jb: below (unsigned <) */
 
 loc_0007BF98: ;
-    if (CMP_A(LO8(eax), 0x4D)) goto loc_0007BFAB; /* ja: above (unsigned >) */
+    if (CMP_A(LO8(eax), g_stage_env_last)) /* rollback.480 */ goto loc_0007BFAB; /* ja: above (unsigned >) */
 
 loc_0007BF9C: ;
     eax = ZX8(LO8(eax));
-    ebx = MEM32(eax * 4 + 0x303B48);
+    ebx = MEM32(eax * 4 + g_stage_envs) /* rollback.480 */;
     if (CMP_NE(ebx, 0xFFFFFFFFu)) goto loc_0007BFC1; /* jne: not equal / not zero */
 
 loc_0007BFAB: ;
@@ -136705,11 +136707,11 @@ loc_0007C020: ;
     if (CMP_B(LO8(eax), 0x32)) goto loc_0007C091; /* jb: below (unsigned <) */
 
 loc_0007C028: ;
-    if (CMP_A(LO8(eax), 0x4D)) goto loc_0007C091; /* ja: above (unsigned >) */
+    if (CMP_A(LO8(eax), g_stage_env_last)) /* rollback.480 */ goto loc_0007C091; /* ja: above (unsigned >) */
 
 loc_0007C02C: ;
     eax = ZX8(LO8(eax));
-    ebx = MEM32(eax * 4 + 0x303B48);
+    ebx = MEM32(eax * 4 + g_stage_envs) /* rollback.480 */;
     if (CMP_EQ(ebx, 0xFFFFFFFFu)) goto loc_0007C091; /* je: equal / zero */
 
 loc_0007C03B: ;
@@ -136788,11 +136790,11 @@ loc_0007C0A0: ;
     if (CMP_B(LO8(eax), 0x32)) goto loc_0007C0B9; /* jb: below (unsigned <) */
 
 loc_0007C0A6: ;
-    if (CMP_A(LO8(eax), 0x4D)) goto loc_0007C0B9; /* ja: above (unsigned >) */
+    if (CMP_A(LO8(eax), g_stage_env_last)) /* rollback.480 */ goto loc_0007C0B9; /* ja: above (unsigned >) */
 
 loc_0007C0AA: ;
     eax = ZX8(LO8(eax));
-    ebx = MEM32(eax * 4 + 0x303B48);
+    ebx = MEM32(eax * 4 + g_stage_envs) /* rollback.480 */;
     if (CMP_NE(ebx, 0xFFFFFFFFu)) goto loc_0007C0CD; /* jne: not equal / not zero */
 
 loc_0007C0B9: ;
@@ -138910,7 +138912,7 @@ loc_0007CAC0: ;
     PUSH32(esp, esi);
     esi = ZX8(LO8(ebx));
     eax = ZX8(MEM8(esi + 0x59D084));
-    SET_LO8(edx, MEM8(eax + 0x2FF818));
+    SET_LO8(edx, MEM8(eax + g_tier_partner /* rollback.487 */));
     /* test LO8(edx), LO8(edx) - flags set for next jcc */
     MEM8(esp + 0xB) = 0;
     if (TEST_S(LO8(edx), LO8(edx))) goto loc_0007CB0F; /* jl: less (signed <) */
@@ -139046,7 +139048,7 @@ loc_0007CBA0: ;
     PUSH32(esp, ebx);
     SET_LO8(ebx, MEM8(esp + 0xC));
     eax = SX8(LO8(ebx));
-    SET_LO8(eax, MEM8(eax + 0x2FF818));
+    SET_LO8(eax, MEM8(eax + g_tier_partner /* rollback.487 */));
     /* test LO8(eax), LO8(eax) - flags set for next jcc */
     MEM8(esp + 6) = 0;
     MEM8(esp + 7) = LO8(eax);
@@ -139274,7 +139276,7 @@ loc_0007CCC9: ;
 
 loc_0007CCCE: ;
     eax = SX8(LO8(ecx));
-    SET_LO8(edx, MEM8(eax + 0x2FF818));
+    SET_LO8(edx, MEM8(eax + g_tier_partner /* rollback.487 */));
     SET_LO8(ebx, 0); /* xor self */
     if (TEST_S(LO8(edx), LO8(edx))) goto loc_0007CCEE; /* jl: less (signed <) */
 
@@ -139343,7 +139345,7 @@ loc_0007CCC9: ;
 
 loc_0007CCCE: ;
     eax = SX8(LO8(ecx));
-    SET_LO8(edx, MEM8(eax + 0x2FF818));
+    SET_LO8(edx, MEM8(eax + g_tier_partner /* rollback.487 */));
     SET_LO8(ebx, 0); /* xor self */
     if (TEST_S(LO8(edx), LO8(edx))) goto loc_0007CCEE; /* jl: less (signed <) */
 
@@ -139391,7 +139393,7 @@ loc_0007CCC9: ;
 
 loc_0007CCCE: ;
     eax = SX8(LO8(ecx));
-    SET_LO8(edx, MEM8(eax + 0x2FF818));
+    SET_LO8(edx, MEM8(eax + g_tier_partner /* rollback.487 */));
     SET_LO8(ebx, 0); /* xor self */
     if (TEST_S(LO8(edx), LO8(edx))) goto loc_0007CCEE; /* jl: less (signed <) */
 
@@ -141651,7 +141653,7 @@ void sub_0007D4F0_gen(void)
 loc_0007D4F0: ;
     eax = ZX8(MEM8(0xC59865));
     ecx = ZX8(MEM8(eax + 0x59D084));
-    ecx = (uint32_t)(int32_t)SMEM8(ecx + 0x2FF818);
+    ecx = (uint32_t)(int32_t)SMEM8(ecx + g_tier_partner /* rollback.487 */);
     if (CMP_EQ(ecx, 0xFFFFFFFFu)) goto loc_0007D51D; /* je: equal / zero */
 
 loc_0007D50A: ;
@@ -141698,7 +141700,7 @@ loc_0007D551: ;
 loc_0007D55F: ;
     eax = ZX8(MEM8(0xC59865));
     ecx = ZX8(MEM8(eax + 0x59D084));
-    ecx = (uint32_t)(int32_t)SMEM8(ecx + 0x2FF818);
+    ecx = (uint32_t)(int32_t)SMEM8(ecx + g_tier_partner /* rollback.487 */);
     esp = esp + 4;
     if (CMP_EQ(ecx, 0xFFFFFFFFu)) goto loc_0007D551; /* je: equal / zero */
 
@@ -141861,7 +141863,7 @@ void sub_0007D660_gen(void)
 loc_0007D660: ;
     ecx = ZX8(MEM8(0xC59865));
     edx = ZX8(MEM8(ecx + 0x59D084));
-    edx = (uint32_t)(int32_t)SMEM8(edx + 0x2FF818);
+    edx = (uint32_t)(int32_t)SMEM8(edx + g_tier_partner /* rollback.487 */);
     eax = 0; /* xor self */
     if (CMP_EQ(edx, 0xFFFFFFFFu)) goto loc_0007D690; /* je: equal / zero */
 
@@ -151580,11 +151582,11 @@ loc_00081208: ;
     if (CMP_B(LO8(ecx), 0x32)) goto loc_0008121E; /* jb: below (unsigned <) */
 
 loc_0008120D: ;
-    if (CMP_A(LO8(ecx), 0x4D)) goto loc_0008121E; /* ja: above (unsigned >) */
+    if (CMP_A(LO8(ecx), g_stage_env_last)) /* rollback.480 */ goto loc_0008121E; /* ja: above (unsigned >) */
 
 loc_00081212: ;
     ecx = ZX8(LO8(ecx));
-    ecx = MEM32(ecx * 4 + 0x303B48);
+    ecx = MEM32(ecx * 4 + g_stage_envs) /* rollback.480 */;
     goto loc_00081220;
 
 loc_0008121E: ;

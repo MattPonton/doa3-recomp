@@ -5,6 +5,7 @@
 
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
+extern uint32_t g_tier_partner, g_tier_partner_last;   /* rollback.487: g_abStageTierPartner (0x2FF818), relocated with a byte for every id (d2s.c) */
 extern uint32_t g_sprite_rects;   /* rollback.480: g_awMenuSpriteRects (0x3049B8), relocatable (yozakura.c) */
 #include <math.h>
 
@@ -143349,8 +143350,8 @@ loc_001898F4: ;
 loc_001898F9: ;
     eax = ZX8(MEM8(0xC59865));
     ecx = ZX8(MEM8(eax + 0x59D084));
-    /* cmp MEM8(ecx + 0x2FF818), 0xFE - flags set for next jcc */
-    _fs1 = (uint32_t)(MEM8(ecx + 0x2FF818)); /* flag operand kept for a later jcc */
+    /* cmp MEM8(ecx + g_tier_partner (rollback.487)), 0xFE - flags set for next jcc */
+    _fs1 = (uint32_t)(MEM8(ecx + g_tier_partner /* rollback.487 */)); /* flag operand kept for a later jcc */
     MEM8(0xC59863) = LO8(ebx);
     MEM8(0x591F50) = LO8(ebx);
     if (CMP_NE(LO8(_fs1), 0xFE)) goto loc_00189930; /* jne: not equal / not zero */

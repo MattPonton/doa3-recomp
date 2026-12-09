@@ -883,10 +883,12 @@ void ds_listener_set_velocity(float x, float y, float z)
  * spectrum up to 16 kHz matches the recordings within 1 dB with it, where
  * the earlier 1.54x left 4-12 kHz 3-4 dB too bright, heard as hiss (the
  * console's reverb runs at 24 kHz, so its tail has little above 8 kHz).
- * Pre-delays are as given. See PORTING_3.1.md. */
-#define I3DL2_DECAY_SCALE    4.3f
-#define I3DL2_LATE_MB        620
-#define I3DL2_REFLECTIONS_MB (-1100)
+ * Pre-delays are as given. See PORTING_3.1.md. The values are
+ * dsound_hle.h's DS_I3DL2_*: d2s.c undoes them for DOA2U's rooms, which
+ * were written for DOA2U's own effects image (xtalkamp.bin). */
+#define I3DL2_DECAY_SCALE    DS_I3DL2_DECAY_SCALE
+#define I3DL2_LATE_MB        DS_I3DL2_LATE_MB
+#define I3DL2_REFLECTIONS_MB DS_I3DL2_REFLECTIONS_MB
 
 static void i3dl2_apply(void)
 {

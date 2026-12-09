@@ -87,6 +87,13 @@ typedef struct {
     int      tss0_alpha_valid;
     int      tss1_valid;
     uint32_t tfactor_lo, tfactor_hi;
+    /* Marker 0xAF (bit 0): the next draws' T0 is a screen projection (DOA2U
+     * Koku An's floor reflection, kokuan.c): s/q and t/q, linear on the
+     * screen. The NV2A divides per pixel; dividing per vertex and letting
+     * D3D11 interpolate the result perspective-correctly bent the mirrored
+     * picture into chevrons over the floor's coarse triangles, so these
+     * draws go out with rhw 1 (screen-linear interpolation, the same depth). */
+    int      t0_screen;
 
     /* Viewport */
     float vp_offset[4];

@@ -22487,7 +22487,7 @@ loc_000EF296: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000EF2A0_gen(void)
+void sub_000EF2A0(void)
 {
     uint32_t _fs0 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;
@@ -22545,7 +22545,7 @@ loc_000EF2E3: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000EF2F0_gen(void)
+void sub_000EF2F0(void)
 {
 
 loc_000EF2F0: ;
@@ -22586,7 +22586,7 @@ loc_000EF331: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000EF340_gen(void)
+void sub_000EF340(void)
 {
 
 loc_000EF340: ;
