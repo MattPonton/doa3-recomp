@@ -376,13 +376,17 @@ static void peers_sum(void)
     if (rtt >= 0.0f) s_rtt = rtt;
     for (k = 0, s_rtt_n = 1; k < s_np; k++) if (is_peer(k) && !s_pr[k].rtt_n) s_rtt_n = 0;
 }
+/* Signed 32-bit tick difference: DWORD is uint32_t on both Windows and Linux,
+ * while (long) is 64-bit on LP64 Linux and zero-extends uint32_t wraparound. */
+static int32_t tick_diff(DWORD a, DWORD b) { return (int32_t)(a - b); }
+
 /* the peer heard from longest ago */
 static DWORD oldest_rx(void)
 {
     DWORD now = GetTickCount(), worst = now;
     int k;
     for (k = 0; k < s_np; k++)
-        if (is_peer(k) && (long)(now - s_pr[k].last_rx) > (long)(now - worst)) worst = s_pr[k].last_rx;
+        if (is_peer(k) && tick_diff(now, s_pr[k].last_rx) > tick_diff(now, worst)) worst = s_pr[k].last_rx;
     return worst;
 }
 
@@ -548,7 +552,7 @@ static int left_timed_out(void)
     DWORD now = GetTickCount();
     int k, any = 0;
     for (k = 1; k < s_np; k++)
-        if (is_peer(k) && (long)(now - s_pr[k].last_rx) > (long)NB_TIMEOUT_MS) {
+        if (is_peer(k) && tick_diff(now, s_pr[k].last_rx) > (int32_t)NB_TIMEOUT_MS) {
             if (!player_left(k, "lost the connection")) return 0;
             any = 1;
         }
@@ -924,7 +928,7 @@ static void spec_service(void)
             lobby_set_players_in(in);   /* sent when it changes */
         }
         if (lobby_take_intro(&in) && in.role == 0 && in.mode == LOBBY_WATCH) {
-            for (i = 0; i < NB_SPEC_MAX && s_punch[i].until && (long)(s_punch[i].until - now) > 0; i++) {}
+            for (i = 0; i < NB_SPEC_MAX && s_punch[i].until && tick_diff(s_punch[i].until, now) > 0; i++) {}
             if (i < NB_SPEC_MAX) {
                 memset(&s_punch[i], 0, sizeof s_punch[i]);
                 s_punch[i].a[0].sin_family = AF_INET;
@@ -943,7 +947,7 @@ static void spec_service(void)
             }
         }
         for (i = 0; i < NB_SPEC_MAX; i++)   /* open our router to the spectator's addresses */
-            if (s_punch[i].until && (long)(s_punch[i].until - now) > 0 && now - s_punch[i].last >= 200) {
+            if (s_punch[i].until && tick_diff(s_punch[i].until, now) > 0 && now - s_punch[i].last >= 200) {
                 int k;
                 for (k = 0; k < s_punch[i].n; k++) sp_send(&s_punch[i].a[k], SP_PUNCH, NULL, 0);
                 s_punch[i].last = now;
@@ -1330,7 +1334,7 @@ static void spec_step(uint32_t k, np_pad p[NB_MAXP])
                      "The session has ended.");   /* rollback.381: paused there */
             break;
         }
-        if (!s_spec_ended && (long)(GetTickCount() - s_last_rx) > (long)NB_TIMEOUT_MS) {
+        if (!s_spec_ended && tick_diff(GetTickCount(), s_last_rx) > (int32_t)NB_TIMEOUT_MS) {
             /* rollback.219: the host's game is gone: what came still plays */
             s_spec_ended = 1; s_spec_lost = 1;
             fprintf(stderr, "[NETBOOT] spectating: lost the host at poll %u (%u downloaded, the host was at %u)\n",
@@ -2289,8 +2293,8 @@ static void step(void)
             now = GetTickCount();
             if (now - s_last_send >= NB_RESEND_MS) send_inputs();
             if (now - t0 > NB_STALL_MS) s_stalling = 1;
-            if ((long)(now - oldest_rx()) > (long)NB_TIMEOUT_MS && left_timed_out()) continue;   /* rollback.383 */
-            if ((long)(now - oldest_rx()) > (long)NB_TIMEOUT_MS) {
+            if (tick_diff(now, oldest_rx()) > (int32_t)NB_TIMEOUT_MS && left_timed_out()) continue;   /* rollback.383 */
+            if (tick_diff(now, oldest_rx()) > (int32_t)NB_TIMEOUT_MS) {
                 s_gone = 1;
                 banner(s_np > 2 ? "Lost the connection to a player. Netplay has ended."
                                 : "Lost the connection to the other player. Netplay has ended.", 0);
@@ -3407,7 +3411,7 @@ int netboot_banner(char *buf, int cap)
 {
     if (!s_on || !buf || cap < 2) return 0;
     if (s_stalling && !s_gone) { _snprintf(buf, cap - 1, "Waiting for the other player..."); buf[cap - 1] = 0; return 1; }
-    if (s_banner[0] && (!s_banner_until || (long)(s_banner_until - GetTickCount()) > 0)) {
+    if (s_banner[0] && (!s_banner_until || tick_diff(s_banner_until, GetTickCount()) > 0)) {
         _snprintf(buf, cap - 1, "%s", s_banner); buf[cap - 1] = 0; return 1;
     }
     return 0;
@@ -3765,8 +3769,8 @@ int netboot_settle(void)
         now = GetTickCount();
         if (now - s_last_send >= NB_RESEND_MS) send_inputs();
         if (now - t0 > NB_STALL_MS) s_stalling = 1;
-        if ((long)(now - oldest_rx()) > (long)NB_TIMEOUT_MS && left_timed_out()) continue;   /* rollback.383 */
-        if ((long)(now - oldest_rx()) > (long)NB_TIMEOUT_MS) {
+        if (tick_diff(now, oldest_rx()) > (int32_t)NB_TIMEOUT_MS && left_timed_out()) continue;   /* rollback.383 */
+        if (tick_diff(now, oldest_rx()) > (int32_t)NB_TIMEOUT_MS) {
             s_gone = 1;
             banner(s_np > 2 ? "Lost the connection to a player. Netplay has ended." :
                    "Lost the connection to the other player. Netplay has ended.", 0);
