@@ -1,5 +1,15 @@
 # DOA3 3.1 changelog
 
+## 2.1.1 — 2026-12-15
+
+- Online play now works between Windows and Linux (Steam Deck): players on
+  the same release see each other's rooms and can play each other.
+- Linux: watching a finished online match no longer stops with "could not
+  open the UDP port again after the restart".
+- Known issue: joining a room can take several tries, or fail, on some
+  connections (for example a strict NAT or Wi-Fi). This will be improved in
+  a later update.
+
 ## 2.1.0 — 2026-12-15
 
 - **Linux and Steam Deck**: each release now also comes as a native Linux build

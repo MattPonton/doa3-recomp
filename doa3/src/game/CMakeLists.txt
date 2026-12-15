@@ -325,6 +325,7 @@ else()
         -Wl,-z,stack-size=33554432
         -Wl,--as-needed
         -Wl,--disable-new-dtags
+        -Wl,--build-id=sha1   # online play's per-build ID without DOA3_NET_BUILD (netplay_session.c)
         -static-libstdc++
         -static-libgcc
     )

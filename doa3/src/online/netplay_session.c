@@ -9,6 +9,13 @@
  *   0x5E5CD0  pad structs (stride 0x80), 0x5E5ED8 per-frame aggregates
  *   [0x1C]+0x14  CRT rand() seed (the port's _getptd resolves through 0x1C)
  */
+#if !defined(_WIN32) && !defined(DOA3_NET_BUILD_ID)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE    /* dl_iterate_phdr */
+#endif
+#include <link.h>      /* dl_iterate_phdr: the GNU build ID (build_stamp) */
+#include <elf.h>
+#endif
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -488,17 +495,59 @@ static void write_log(void)
     fclose(f);
 }
 
-/* The executable's link timestamp: replays are only comparable on the build
- * that recorded them. */
+#if !defined(_WIN32) && !defined(DOA3_NET_BUILD_ID)
+/* dl_iterate_phdr callback: the executable (always the first object) has its
+ * GNU build ID note (linked with --build-id) folded into *data (FNV-1a). */
+static int build_id_note(struct dl_phdr_info *info, size_t size, void *data)
+{
+    int i;
+    (void)size;
+    for (i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        const uint8_t *p, *end;
+        size_t al = ph->p_align == 8 ? 8 : 4;
+        if (ph->p_type != PT_NOTE) continue;
+        p = (const uint8_t *)(uintptr_t)(info->dlpi_addr + ph->p_vaddr);
+        end = p + ph->p_memsz;
+        while ((size_t)(end - p) >= sizeof(ElfW(Nhdr))) {
+            const ElfW(Nhdr) *n = (const ElfW(Nhdr) *)p;
+            const uint8_t *name = p + sizeof(*n);
+            const uint8_t *desc = name + ((n->n_namesz + al - 1) & ~(al - 1));
+            if (desc > end || n->n_descsz > (size_t)(end - desc)) break;
+            if (n->n_type == NT_GNU_BUILD_ID && n->n_namesz == 4 && memcmp(name, "GNU", 4) == 0) {
+                uint32_t h = 2166136261u, k;
+                for (k = 0; k < n->n_descsz; k++) h = (h ^ desc[k]) * 16777619u;
+                *(uint32_t *)data = h;
+                return 1;
+            }
+            p = desc + ((n->n_descsz + al - 1) & ~(al - 1));
+        }
+    }
+    return 1;
+}
+#endif
+
+/* The build ID that online play (lobby, join handshakes) and replays compare:
+ * only the same ID can play, as different code would desync. Release builds
+ * get one from the commit (DOA3_NET_BUILD_ID, src/online/CMakeLists.txt) that
+ * Windows and Linux share; other builds use their executable's own. */
 static uint32_t build_stamp(void)
 {
-#ifdef _WIN32
+#if defined(DOA3_NET_BUILD_ID)
+    return DOA3_NET_BUILD_ID;
+#elif defined(_WIN32)
     const uint8_t *base = (const uint8_t *)GetModuleHandleW(NULL);
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
     const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
     return nt->FileHeader.TimeDateStamp;
 #else
-    return 0x444F4133u; /* 'DOA3' */
+    static uint32_t s_id;
+    if (!s_id) {
+        uint32_t id = 0x444F4133u;   /* 'DOA3': no build ID note */
+        dl_iterate_phdr(build_id_note, &id);
+        s_id = id;
+    }
+    return s_id;
 #endif
 }
 

@@ -36,6 +36,7 @@
 #define MAIN_EXE "DOA3.exe"
 #else
 #define MAIN_EXE "DOA3"
+void doa3_close_inherited_fds(void);   /* window_host.c */
 #endif
 
 #define PATH_N 1024
@@ -1016,6 +1017,7 @@ static void relaunch(const char *exe)
         char *argv[2];
         argv[0] = (char *)exe;
         argv[1] = NULL;
+        doa3_close_inherited_fds();   /* window_host.c: no sockets or files into the new game */
         execv(exe, argv);
         _exit(127);
     }
