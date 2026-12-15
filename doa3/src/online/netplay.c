@@ -104,7 +104,7 @@ static unsigned short s_bound_port;               /* what the socket got */
 static struct sockaddr_in s_peer;
 static char     s_peer_str[64];
 static int      s_have_peer;
-static DWORD    s_peer_last_rx, s_hello_sent, s_punch_sent, s_ping_sent, s_connect_t0, s_host_t0;
+static DWORD    s_peer_last_rx, s_peer_conn_t, s_hello_sent, s_punch_sent, s_ping_sent, s_connect_t0, s_host_t0;
 static uint8_t  s_peer_layout[10], s_peer_laysel;
 /* rollback.251: a four-player room's players 3 and 4, on the host. Player 2
  * is s_peer as before; these connect the same way (the lobby's
@@ -323,6 +323,10 @@ static char     s_req_code_text[128];
 
 /* ── small helpers ─────────────────────────────────────────────────── */
 
+/* Signed 32-bit tick difference: DWORD is uint32_t on both Windows and Linux,
+ * while (long) is 64-bit on LP64 Linux and zero-extends uint32_t wraparound. */
+static int32_t tick_diff(DWORD a, DWORD b) { return (int32_t)(a - b); }
+
 static void set_event(const char *fmt, ...)
 {
     va_list ap;
@@ -351,7 +355,7 @@ static void set_banner(const char *text, DWORD ms)
     /* A timed banner stays readable: a new timed one waits until the current
      * one has been up for 4 s (unless it is the same text, or the old one
      * has expired). Persistent banners (ms == 0) replace at once. */
-    if (ms && s_banner[0] && s_banner_until && (long)(s_banner_until - now) > 0 &&
+    if (ms && s_banner[0] && s_banner_until && tick_diff(s_banner_until, now) > 0 &&
         now - s_banner_set < 4000 && strcmp(s_banner, text) != 0)
         return;
     if (strcmp(s_banner, text) != 0 || !s_banner_until) s_banner_set = now;
@@ -973,6 +977,7 @@ static void drop_peer(const char *why)
         /* rollback.251: player 2 left a four-player room: player 3 moves up */
         int i = s_xp[0].on ? 0 : 1;
         np_xpeer x = s_xp[i];
+        if (why && !bye && s_have_peer) { send_peer(PK_BYE, NULL, 0); send_peer(PK_BYE, NULL, 0); }
         if (why) set_event("%s", why);
         if (why) toast(NPL_TOAST_LEFT, "%s left your room", s_peer_name[0] ? s_peer_name : "A player");   /* 2.0.1.39: not a kick */
         memset(&s_xp[i], 0, sizeof s_xp[i]);
@@ -987,6 +992,7 @@ static void drop_peer(const char *why)
         memset(&s_netboot, 0, sizeof s_netboot);
         return;
     }
+    if (why && !bye && s_have_peer) { send_peer(PK_BYE, NULL, 0); send_peer(PK_BYE, NULL, 0); }
     if (why) set_event("%s", why);
     if (was_match && why) netplay_session_set_end_note(why);
     /* 2.0.1.39 (Matt): the host's notice when the only other player leaves a
@@ -1067,6 +1073,7 @@ static void on_connected(const struct sockaddr_in *from)
     addr_str(&s_peer, s_peer_str, sizeof(s_peer_str));
     s_have_peer = 1;
     s_peer_last_rx = GetTickCount();
+    s_peer_conn_t = s_peer_last_rx;
     s_ping_sent = 0;
     s_rtt_n = 0;
     s_rtt_avg = 0;
@@ -1201,6 +1208,15 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
             memcpy(s_peer_layout, hl.layout, 10);
             s_peer_laysel = hl.laysel;
             on_connected(from);
+        } else if (from_peer && s_peer_info && tick_diff(now, s_peer_conn_t) > 2000) {
+            /* The same address left (with lost PK_BYE) and rejoined fresh: reset stale state. */
+            memcpy(s_peer_layout, hl.layout, 10);
+            s_peer_laysel = hl.laysel;
+            s_peer_ready_up = 0;
+            s_peer_info = 0;
+            memset(&s_netboot, 0, sizeof s_netboot);
+            s_peer_conn_t = now;
+            gk_create();
         } else if (!from_peer && xi < 0) {   /* rollback.251: player 3 or 4 */
             int i = s_xp[0].on ? 1 : 0;
             memset(&s_xp[i], 0, sizeof s_xp[i]);
@@ -1274,17 +1290,25 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
         break;
     case PK_PING: {
         pk_ping p;
-        if (blen < sizeof(p) || (!from_peer && xi < 0)) return;
+        if (blen < sizeof(p)) return;
+        if (!from_peer && xi < 0) {
+            /* Tell a peer that missed our kick or bye so it leaves the room immediately. */
+            if (s_is_host && s_state != NPL_OFFLINE && kicked_addr(from)) send_raw(from, PK_KICK, NULL, 0);
+            else if (s_state != NPL_CONNECTING) send_raw(from, PK_BYE, NULL, 0);
+            return;
+        }
         memcpy(&p, body, sizeof(p));
         send_raw(from, PK_PONG, &p, sizeof(p));
         break;
     }
     case PK_PONG: {
         pk_ping p;
+        int32_t dt;
         float rtt;
         if (blen < sizeof(p) || (!from_peer && xi < 0)) return;
         memcpy(&p, body, sizeof(p));
-        rtt = (float)(now - p.t);
+        dt = tick_diff(now, p.t);
+        rtt = dt > 0 ? (float)dt : 0.0f;
         if (xi >= 0) {   /* rollback.251 */
             s_xp[xi].rtt = s_xp[xi].rtt_n ? s_xp[xi].rtt * 0.8f + rtt * 0.2f : rtt;
             s_xp[xi].rtt_n++;
@@ -1433,7 +1457,11 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
     }
     case PK_ROSTER: {   /* rollback.251: a joiner hears who is in */
         int k, i;
-        if (blen < sizeof(s_roster) || !from_peer || s_is_host) return;
+        if (blen < sizeof(s_roster) || s_is_host) return;
+        if (!from_peer) {
+            if (s_state == NPL_OFFLINE) send_raw(from, PK_BYE, NULL, 0);
+            return;
+        }
         memcpy(&s_roster, body, sizeof s_roster);
         for (k = 0; k < 4; k++) {
             s_roster.name[k][LOBBY_NAME_MAX] = 0;
@@ -1447,7 +1475,13 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
     case PK_PEER: {   /* rollback.244 */
         pk_peer pp;
         int was_ready = s_peer_ready_up;
-        if (blen < sizeof(pp) || (!from_peer && xi < 0) || s_state != NPL_CONNECTED) return;
+        if (blen < sizeof(pp)) return;
+        if (!from_peer && xi < 0) {
+            if (s_is_host && s_state != NPL_OFFLINE && kicked_addr(from)) send_raw(from, PK_KICK, NULL, 0);
+            else if (s_state != NPL_CONNECTING) send_raw(from, PK_BYE, NULL, 0);
+            return;
+        }
+        if (s_state != NPL_CONNECTED) return;
         memcpy(&pp, body, sizeof(pp));
         pp.name[LOBBY_NAME_MAX] = 0;
         {   int i;
@@ -1651,6 +1685,7 @@ static void poll_network(void)
     lobby_pump();   /* rollback.220 */
     lobby_intros();
     if (s_sock == INVALID_SOCKET) return;
+    now = GetTickCount();   /* refresh after drain()/lobby_intros() so fresh timestamps are never newer than `now` */
 
     switch (s_state) {
     case NPL_HOSTING:
@@ -1691,7 +1726,7 @@ static void poll_network(void)
             }
             s_hello_sent = now ? now : 1;
         }
-        if (now - s_connect_t0 > CONNECT_TIMEOUT_MS) {
+        if (tick_diff(now, s_connect_t0) > (int32_t)CONNECT_TIMEOUT_MS) {
             go_offline();
             set_event("Could not reach the host. Check the code and that the host is still hosting.");
             toast(NPL_TOAST_FAIL, "%s", s_event);   /* 2.0.1.42 */
@@ -1741,8 +1776,10 @@ static void poll_network(void)
         {   int i;   /* rollback.251: players 3 and 4 that went quiet */
             for (i = 0; i < 2; i++) {
                 if (!s_xp[i].on) continue;
-                if (s_xp[i].toast_t && now - s_xp[i].toast_t > 2000) { s_xp[i].toast_t = 0; toast(NPL_TOAST_JOINED, "%s joined your room", s_xp[i].name[0] ? s_xp[i].name : "A player"); }
-                if ((long)(now - s_xp[i].last_rx) > (long)PEER_TIMEOUT_MS) {
+                if (s_xp[i].toast_t && tick_diff(now, s_xp[i].toast_t) > 2000) { s_xp[i].toast_t = 0; toast(NPL_TOAST_JOINED, "%s joined your room", s_xp[i].name[0] ? s_xp[i].name : "A player"); }
+                if (tick_diff(now, s_xp[i].last_rx) > (int32_t)PEER_TIMEOUT_MS) {
+                    send_raw(&s_xp[i].a, PK_BYE, NULL, 0);
+                    send_raw(&s_xp[i].a, PK_BYE, NULL, 0);
                     set_event("Connection to %s lost.", s_xp[i].name[0] ? s_xp[i].name : "a player");
                     if (s_state == NPL_CONNECTED)   /* 2.0.1.42: as player 2's (drop_peer) */
                         toast(NPL_TOAST_LEFT, "%s left your room", s_xp[i].name[0] ? s_xp[i].name : "A player");
@@ -1751,12 +1788,12 @@ static void poll_network(void)
                 }
             }
         }
-        if (s_is_host && s_join_toast_t && now - s_join_toast_t > 2000) {   /* an older build: no name */
+        if (s_is_host && s_join_toast_t && tick_diff(now, s_join_toast_t) > 2000) {   /* an older build: no name */
             s_join_toast_t = 0;
             toast(NPL_TOAST_JOINED, "%s joined your room", s_peer_name[0] ? s_peer_name : "A player");
         }
-        /* signed: drain() above may have stamped a packet newer than `now` */
-        if ((long)(now - s_peer_last_rx) > (long)PEER_TIMEOUT_MS) {
+        /* signed 32-bit: drain() above may have stamped a packet newer than `now` */
+        if (tick_diff(now, s_peer_last_rx) > (int32_t)PEER_TIMEOUT_MS) {
             drop_peer("Connection to the other player lost.");
             return;
         }
@@ -2507,7 +2544,7 @@ int netplay_banner(char *buf, int cap)
     {   extern int netboot_banner(char *buf, int cap);
         if (netboot_banner(buf, cap)) return 1; }   /* rollback.89: netplay from boot */
     if (s_stalling && s_state == NPL_INMATCH) want = "Waiting for the other player...";
-    else if (s_banner[0] && (!s_banner_until || (long)(s_banner_until - now) > 0)) want = s_banner;
+    else if (s_banner[0] && (!s_banner_until || tick_diff(s_banner_until, now) > 0)) want = s_banner;
     if (s_shown[0] && now - s_shown_since < MIN_SHOW_MS) {
         want = s_shown;                       /* hold the current one */
     } else if (want && strcmp(want, s_shown) != 0) {
@@ -2516,7 +2553,7 @@ int netplay_banner(char *buf, int cap)
         s_shown_since = now;
     } else if (!want) {
         s_shown[0] = 0;
-        if (s_banner_until && s_banner[0] && (long)(s_banner_until - now) <= 0) s_banner[0] = 0;
+        if (s_banner_until && s_banner[0] && tick_diff(s_banner_until, now) <= 0) s_banner[0] = 0;
         return 0;
     }
     _snprintf(buf, cap - 1, "%s", want);
