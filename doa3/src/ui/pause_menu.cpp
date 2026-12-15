@@ -327,14 +327,59 @@ void Begin(State &st, const char *title, const char *section, bool main)
     F.dl->PushClipRect(ImVec2(o.x, F.listTop), ImVec2(o.x + F.W, F.listBottom), true);
 
     /* Input. */
-    F.up       = Pressed(ImGuiKey_UpArrow, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp);
-    F.down     = Pressed(ImGuiKey_DownArrow, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown);
-    F.left     = Pressed(ImGuiKey_LeftArrow, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft);
-    F.right    = Pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight);
-    F.activate = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
-                 ImGui::IsKeyPressed(ImGuiKey_Space, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false);
-    F.back     = ImGui::IsKeyPressed(ImGuiKey_Backspace, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
-    F.clear    = ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false);
+    const double now_in = ImGui::GetTime();
+    bool kb_up    = ImGui::IsKeyPressed(ImGuiKey_UpArrow, true);
+    bool kb_down  = ImGui::IsKeyPressed(ImGuiKey_DownArrow, true);
+    bool kb_left  = ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true);
+    bool kb_right = ImGui::IsKeyPressed(ImGuiKey_RightArrow, true);
+    bool kb_act   = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
+                    ImGui::IsKeyPressed(ImGuiKey_Space, false);
+    bool kb_back  = ImGui::IsKeyPressed(ImGuiKey_Backspace, false);
+    bool kb_clear = ImGui::IsKeyPressed(ImGuiKey_Delete, false);
+
+    bool gp_up    = Pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp);
+    bool gp_down  = Pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown);
+    bool gp_left  = Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft);
+    bool gp_right = Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight);
+    bool gp_act   = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false);
+    bool gp_back  = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
+    bool gp_clear = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false);
+
+    /* Deduplicate per-action cross-source duplicates (e.g. Steam Input Desktop
+     * layout on Linux / Steam Deck emitting synthetic keyboard keys alongside
+     * native SDL3 gamepad state across adjacent frames). */
+    static double g_gp_act_t[7] = { -1, -1, -1, -1, -1, -1, -1 };
+    static double g_kb_act_t[7] = { -1, -1, -1, -1, -1, -1, -1 };
+    if (!g_text_last) {
+        auto dedup = [&](int slot, bool &kb, bool &gp, bool gp_held) {
+            if (gp || gp_held) {
+                if (gp && g_kb_act_t[slot] >= 0.0 && now_in - g_kb_act_t[slot] < 0.15)
+                    gp = false;
+                g_gp_act_t[slot] = now_in;
+                kb = false;
+            } else if (kb) {
+                if (g_gp_act_t[slot] >= 0.0 && now_in - g_gp_act_t[slot] < 0.20)
+                    kb = false;
+                else
+                    g_kb_act_t[slot] = now_in;
+            }
+        };
+        dedup(0, kb_up,    gp_up,    ImGui::IsKeyDown(ImGuiKey_GamepadDpadUp)    || ImGui::IsKeyDown(ImGuiKey_GamepadLStickUp));
+        dedup(1, kb_down,  gp_down,  ImGui::IsKeyDown(ImGuiKey_GamepadDpadDown)  || ImGui::IsKeyDown(ImGuiKey_GamepadLStickDown));
+        dedup(2, kb_left,  gp_left,  ImGui::IsKeyDown(ImGuiKey_GamepadDpadLeft)  || ImGui::IsKeyDown(ImGuiKey_GamepadLStickLeft));
+        dedup(3, kb_right, gp_right, ImGui::IsKeyDown(ImGuiKey_GamepadDpadRight) || ImGui::IsKeyDown(ImGuiKey_GamepadLStickRight));
+        dedup(4, kb_act,   gp_act,   ImGui::IsKeyDown(ImGuiKey_GamepadFaceDown));
+        dedup(5, kb_back,  gp_back,  ImGui::IsKeyDown(ImGuiKey_GamepadFaceRight));
+        dedup(6, kb_clear, gp_clear, ImGui::IsKeyDown(ImGuiKey_GamepadFaceLeft));
+    }
+
+    F.up       = kb_up || gp_up;
+    F.down     = kb_down || gp_down;
+    F.left     = kb_left || gp_left;
+    F.right    = kb_right || gp_right;
+    F.activate = kb_act || gp_act;
+    F.back     = kb_back || gp_back;
+    F.clear    = kb_clear || gp_clear;
     F.mouse = io.MousePos;
     F.mouseMoved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
     F.clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left);

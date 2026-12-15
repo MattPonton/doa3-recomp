@@ -214,12 +214,19 @@ void ApplyMenuScale()
  * driving the game while the menu is open, so it must not also drive the
  * menu: report no gamepad (every button released) and leave the menu to
  * the mouse and keyboard. Rebinding reads the raw device separately. */
+#ifndef _WIN32
+ULONGLONG g_gp_b_last_ms = 0;   /* suppress synthetic Escape emitted alongside gamepad B (Steam Input) */
+#endif
 void UpdateGamepadNavigation()
 {
     ImGuiIO &io = ImGui::GetIO();
     XINPUT_STATE state = {};
     bool connected = pad_mapping_capture_menu() != 0 &&
                      xbox_InputGetMenuState(&state) == ERROR_SUCCESS;   /* rollback.337: any player's pad */
+#ifndef _WIN32
+    if (connected && (state.Gamepad.wButtons & XINPUT_GAMEPAD_B))
+        g_gp_b_last_ms = GetTickCount64();
+#endif
     if (connected) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     else io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
     const struct { ImGuiKey key; WORD button; } buttons[] = {
@@ -2728,23 +2735,53 @@ static void Begin()
     }
     auto key = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, true); };
     auto key1 = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
+    const double now_in = ImGui::GetTime();
     bool kb_up = key(ImGuiKey_UpArrow), kb_down = key(ImGuiKey_DownArrow), kb_left = key(ImGuiKey_LeftArrow), kb_right = key(ImGuiKey_RightArrow);
+    bool kb_press = !g_op_typing && (key1(ImGuiKey_Enter) || key1(ImGuiKey_KeypadEnter) || key1(ImGuiKey_Space));
+    bool kb_back = !g_op_typing && key1(ImGuiKey_Backspace);
     bool gp_up = key(ImGuiKey_GamepadDpadUp) || key(ImGuiKey_GamepadLStickUp), gp_down = key(ImGuiKey_GamepadDpadDown) || key(ImGuiKey_GamepadLStickDown);
     bool gp_left = key(ImGuiKey_GamepadDpadLeft) || key(ImGuiKey_GamepadLStickLeft), gp_right = key(ImGuiKey_GamepadDpadRight) || key(ImGuiKey_GamepadLStickRight);
     bool gp_a = key1(ImGuiKey_GamepadFaceDown), gp_b = key1(ImGuiKey_GamepadFaceRight), gp_x = key(ImGuiKey_GamepadFaceLeft),
          gp_y = key1(ImGuiKey_GamepadFaceUp), gp_start = key1(ImGuiKey_GamepadStart);
+    /* Deduplicate per-action cross-source duplicates (Steam Input Desktop layout
+     * sending keyboard keys alongside native SDL3 gamepad input across frames). */
+    static double s_gp_act_t[6] = { -1, -1, -1, -1, -1, -1 };
+    static double s_kb_act_t[6] = { -1, -1, -1, -1, -1, -1 };
+    if (!g_op_typing) {
+        auto dedup = [&](int slot, bool &kb, bool &gp, bool gp_held) {
+            if (gp || gp_held) {
+                if (gp && s_kb_act_t[slot] >= 0.0 && now_in - s_kb_act_t[slot] < 0.15)
+                    gp = false;
+                s_gp_act_t[slot] = now_in;
+                kb = false;
+            } else if (kb) {
+                if (s_gp_act_t[slot] >= 0.0 && now_in - s_gp_act_t[slot] < 0.20)
+                    kb = false;
+                else
+                    s_kb_act_t[slot] = now_in;
+            }
+        };
+        dedup(0, kb_up,    gp_up,    ImGui::IsKeyDown(ImGuiKey_GamepadDpadUp)    || ImGui::IsKeyDown(ImGuiKey_GamepadLStickUp));
+        dedup(1, kb_down,  gp_down,  ImGui::IsKeyDown(ImGuiKey_GamepadDpadDown)  || ImGui::IsKeyDown(ImGuiKey_GamepadLStickDown));
+        dedup(2, kb_left,  gp_left,  ImGui::IsKeyDown(ImGuiKey_GamepadDpadLeft)  || ImGui::IsKeyDown(ImGuiKey_GamepadLStickLeft));
+        dedup(3, kb_right, gp_right, ImGui::IsKeyDown(ImGuiKey_GamepadDpadRight) || ImGui::IsKeyDown(ImGuiKey_GamepadLStickRight));
+        dedup(4, kb_press, gp_a,     ImGui::IsKeyDown(ImGuiKey_GamepadFaceDown));
+        dedup(5, kb_back,  gp_b,     ImGui::IsKeyDown(ImGuiKey_GamepadFaceRight));
+    }
     if (gp_up || gp_down || gp_left || gp_right || gp_a || gp_b || gp_x || gp_y || gp_start) s_pad = true;
     if (kb_up || kb_down || kb_left || kb_right || io.InputQueueCharacters.Size || io.MouseDelta.x || io.MouseDelta.y) s_pad = false;
     F.pad = s_pad;
     F.up = kb_up || gp_up; F.down = kb_down || gp_down; F.left = kb_left || gp_left; F.right = kb_right || gp_right;
-    F.press = gp_a || (!g_op_typing && (key1(ImGuiKey_Enter) || key1(ImGuiKey_KeypadEnter)));   /* typing: Enter is done */
-    F.back = gp_b || (!g_op_typing && key1(ImGuiKey_Backspace));
+    F.press = gp_a || kb_press;   /* typing: Enter is done */
+    F.back = gp_b || kb_back;
     F.del = gp_x || (g_op_typing && key(ImGuiKey_Backspace));
     F.paste = gp_y || ((io.KeyCtrl) && key1(ImGuiKey_V));
     F.done = gp_start || (g_op_typing && (key1(ImGuiKey_Enter) || key1(ImGuiKey_KeypadEnter)));
-    if (!g_op_typing && key1(ImGuiKey_Space)) F.press = true;
     F.mouse = io.MousePos;
     F.clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    if (F.clicked && io.MouseDelta.x == 0.0f && io.MouseDelta.y == 0.0f &&
+        s_gp_act_t[4] >= 0.0 && now_in - s_gp_act_t[4] < 0.20)
+        F.clicked = false;
     if (g_modal.on && F.back) { ModalClose(); F.back = false; }   /* rollback.333: Back is No */
     F.modal = g_modal.on;
 }
@@ -5324,6 +5361,12 @@ extern "C" int doa3_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
      * handled here rather than as a bindable key so the menu can always be
      * closed, whatever the mapping says. */
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE && !(lp & (1 << 30))) {
+#ifndef _WIN32
+        /* Ignore synthetic Escape emitted by Steam Input Desktop layout right
+         * after a physical gamepad B press while the menu is open. */
+        if (g_visible && g_gp_b_last_ms && GetTickCount64() - g_gp_b_last_ms < 200)
+            return 1;
+#endif
         if (g_visible && g_screenshot_listening) {
             g_screenshot_listening = false;
             SetStatus("Screenshot binding cancelled");
@@ -5445,6 +5488,54 @@ extern "C" int doa3_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 #ifndef _WIN32
+static int sdl_scancode_to_vk(SDL_Scancode sc)
+{
+    if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) return 'A' + (int)(sc - SDL_SCANCODE_A);
+    if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9) return '1' + (int)(sc - SDL_SCANCODE_1);
+    if (sc == SDL_SCANCODE_0) return '0';
+    if (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F12) return VK_F1 + (int)(sc - SDL_SCANCODE_F1);
+    if (sc >= SDL_SCANCODE_KP_1 && sc <= SDL_SCANCODE_KP_9) return VK_NUMPAD1 + (int)(sc - SDL_SCANCODE_KP_1);
+    switch (sc) {
+    case SDL_SCANCODE_BACKSPACE:    return VK_BACK;
+    case SDL_SCANCODE_TAB:          return VK_TAB;
+    case SDL_SCANCODE_RETURN:
+    case SDL_SCANCODE_KP_ENTER:     return VK_RETURN;
+    case SDL_SCANCODE_LSHIFT:       return VK_LSHIFT;
+    case SDL_SCANCODE_RSHIFT:       return VK_RSHIFT;
+    case SDL_SCANCODE_LCTRL:        return VK_LCONTROL;
+    case SDL_SCANCODE_RCTRL:        return VK_RCONTROL;
+    case SDL_SCANCODE_LALT:         return VK_LMENU;
+    case SDL_SCANCODE_RALT:         return VK_RMENU;
+    case SDL_SCANCODE_PAUSE:        return VK_PAUSE;
+    case SDL_SCANCODE_CAPSLOCK:     return VK_CAPITAL;
+    case SDL_SCANCODE_ESCAPE:       return VK_ESCAPE;
+    case SDL_SCANCODE_SPACE:        return VK_SPACE;
+    case SDL_SCANCODE_PAGEUP:       return VK_PRIOR;
+    case SDL_SCANCODE_PAGEDOWN:     return VK_NEXT;
+    case SDL_SCANCODE_END:          return VK_END;
+    case SDL_SCANCODE_HOME:         return VK_HOME;
+    case SDL_SCANCODE_LEFT:         return VK_LEFT;
+    case SDL_SCANCODE_UP:           return VK_UP;
+    case SDL_SCANCODE_RIGHT:        return VK_RIGHT;
+    case SDL_SCANCODE_DOWN:         return VK_DOWN;
+    case SDL_SCANCODE_INSERT:       return VK_INSERT;
+    case SDL_SCANCODE_DELETE:       return VK_DELETE;
+    case SDL_SCANCODE_KP_0:         return VK_NUMPAD0;
+    case SDL_SCANCODE_SEMICOLON:    return VK_OEM_1;
+    case SDL_SCANCODE_EQUALS:       return VK_OEM_PLUS;
+    case SDL_SCANCODE_COMMA:        return VK_OEM_COMMA;
+    case SDL_SCANCODE_MINUS:        return VK_OEM_MINUS;
+    case SDL_SCANCODE_PERIOD:       return VK_OEM_PERIOD;
+    case SDL_SCANCODE_SLASH:        return VK_OEM_2;
+    case SDL_SCANCODE_GRAVE:        return VK_OEM_3;
+    case SDL_SCANCODE_LEFTBRACKET:  return VK_OEM_4;
+    case SDL_SCANCODE_BACKSLASH:    return VK_OEM_5;
+    case SDL_SCANCODE_RIGHTBRACKET: return VK_OEM_6;
+    case SDL_SCANCODE_APOSTROPHE:   return VK_OEM_7;
+    default:                        return 0;
+    }
+}
+
 extern "C" int doa3_ui_sdl_event(const void *sdl_ev)
 {
     if (!g_ready || !sdl_ev) return 0;
@@ -5454,6 +5545,18 @@ extern "C" int doa3_ui_sdl_event(const void *sdl_ev)
         if (!g_cursor_shown) { g_cursor_shown = true; ShowCursor(TRUE); }
     }
     if (!g_visible) return 0;
+    if (ev->type == SDL_EVENT_KEY_DOWN) {
+        int vk = sdl_scancode_to_vk(ev->key.scancode);
+        if (g_listening >= 0 && g_armed && vk != 0 && vk != VK_ESCAPE && !ev->key.repeat)
+            g_pending_vk = vk;
+        /* Match doa3_ui_wndproc on Windows: swallow bound player menu keys on
+         * key-down so they only drive ImGui via UpdateGamepadNavigation(), not
+         * twice as both keyboard and gamepad keys. Key-ups still pass through. */
+        if (g_listening < 0 && !g_screenshot_listening &&
+            !ImGui::GetIO().WantTextInput && !pm::TextEntryActive() && !OnlineTyping() &&
+            pad_mapping_capture_menu() && vk != 0 && pad_mapping_menu_key_bound(vk))
+            return 1;
+    }
     ImGui_ImplSDL3_ProcessEvent(ev);
     ImGuiIO &io = ImGui::GetIO();
     if (ev->type == SDL_EVENT_KEY_DOWN || ev->type == SDL_EVENT_KEY_UP || ev->type == SDL_EVENT_TEXT_INPUT)
