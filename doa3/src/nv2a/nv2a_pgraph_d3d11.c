@@ -874,6 +874,31 @@ void pgraph_d3d11_invalidate_guest_uploads(void)
     g_pg_host.dyn_w = g_pg_host.dyn_h = g_pg_host.dyn_fmt = g_pg_host.dyn_levels = 0;
 }
 
+void pgraph_d3d11_invalidate_guest_uploads_if(int (*range_dirty)(uint32_t va, uint32_t bytes))
+{
+    unsigned i;
+    if (!range_dirty || force_guest_uploads) {
+        pgraph_d3d11_invalidate_guest_uploads();
+        return;
+    }
+    for (i = 0; i < TEXCACHE_N; i++) {
+        if (!g_pg_host.texcache[i].tex || !g_pg_host.texcache[i].uploaded) continue;
+        uint32_t off = g_pg_host.texcache[i].off;
+        uint32_t sz = g_pg_host.texcache[i].source_size;
+        uint32_t pal = g_pg_host.texcache[i].pal & 0xFFFFFFC0u;
+        uint32_t psz = g_pg_host.texcache[i].palette_size;
+        if (!g_pg_host.texcache[i].source ||
+            range_dirty(off, sz ? sz : 4096u) ||
+            (psz && pal && range_dirty(pal, psz))) {
+            g_pg_host.texcache[i].uploaded = g_pg_host.texcache[i].source ? 2 : 0;
+        }
+    }
+    g_pg_host.dyn_tex = NULL;
+    g_pg_host.dyn_src_valid = 0;
+    g_pg_host.dyn_src_off = 0;
+    g_pg_host.dyn_w = g_pg_host.dyn_h = g_pg_host.dyn_fmt = g_pg_host.dyn_levels = 0;
+}
+
 static IDirect3DTexture8 *get_dynamic_texture(IDirect3DDevice8 *dev)
 {
     IDirect3DTexture8 *t;
@@ -2726,7 +2751,7 @@ static int nv_menu_surface(void)
 {
     extern int doa3_guest_display_size(unsigned *w, unsigned *h);
     unsigned dw, dh;
-    return video_get_aspect() > VIDEO_ASPECT_16_9 && !d3d8_OffscreenTargetActive() &&
+    return video_is_ultrawide() && !d3d8_OffscreenTargetActive() &&
         doa3_guest_display_size(&dw, &dh) && dw && dh &&
         (g_pg.surface_clip_h >> 16) == dw * 2 &&
         ((g_pg.surface_clip_v >> 16) == dh ||
@@ -2917,7 +2942,7 @@ static int nv_fit_to_backbuffer(OutputVertex *out, uint32_t n, int screen_space)
     if (!gw || !gh || !bw || !bh) return 0;
     if (screen_space && !g_pg.depth_test && !d3d8_OffscreenTargetActive() &&
         !(g_pg.tex[0].enabled && nv_samples_framebuffer(g_pg.tex[0].offset))) {
-        if (video_get_aspect() > VIDEO_ASPECT_16_9 && nv_hud_geometry(out, n, gw, gh)) {
+        if (video_is_ultrawide() && nv_hud_geometry(out, n, gw, gh)) {
             video_hud_region(bw, &hud_x, &hud_w);
             hud = hud_w != (float)bw;
         }
@@ -3741,7 +3766,7 @@ static int nv_gpu_ff_submit(IDirect3DDevice8 *dev, const NvBatchCtx *ctx, int pr
      * the full width is left alone. */
     int overlay_stretch = 0;
     float overlay_k = 1.0f;
-    if (video_get_aspect() > VIDEO_ASPECT_16_9 && g_pg.blend_enable && nv >= 3 && nv <= 256 &&
+    if (video_is_ultrawide() && g_pg.blend_enable && nv >= 3 && nv <= 256 &&
         !d3d8_OffscreenTargetActive()) {
         extern FILE *g_doa3_mtrace;
         unsigned sw = (g_pg.surface_clip_h >> 16) & 0xFFFF, sh = (g_pg.surface_clip_v >> 16) & 0xFFFF;
@@ -4706,7 +4731,7 @@ static void submit_draw_inner(void)
      * vertical edges. A band like that spans the full guest width; widen it
      * to the full target width. */
     int vignette = 0;
-    if (video_get_aspect() > VIDEO_ASPECT_16_9 && g_pg.blend_enable && !g_pg.depth_test &&
+    if (video_is_ultrawide() && g_pg.blend_enable && !g_pg.depth_test &&
         !g_pg.tex[0].enabled && !d3d8_OffscreenTargetActive() &&
         out_vert_count >= 3 && out_vert_count <= 6) {
         extern int doa3_guest_display_size(unsigned *w, unsigned *h);
@@ -5744,17 +5769,19 @@ int pgraph_d3d11_data_packet(int subchannel, uint32_t method,
         uint32_t capacity=MAX_INLINE_VERTS*INLINE_VERT_DWORDS;
         uint32_t room=g_pg.inline_count<capacity ? capacity-g_pg.inline_count:0;
         uint32_t n=count<room ? count:room;
-        if(n)memcpy(g_pg.inline_data+g_pg.inline_count,words,n*sizeof(*words));
+        if(n && !skip_replay_preparation)memcpy(g_pg.inline_data+g_pg.inline_count,words,n*sizeof(*words));
         g_pg.inline_count+=n;
     } else {
         uint32_t total=method==0x1800 ? count*2:count;
         uint32_t room=g_pg.idx_count<MAX_IDX ? MAX_IDX-g_pg.idx_count:0;
         uint32_t n=total<room ? total:room;
-        uint32_t *out=g_pg.idx+g_pg.idx_count;
-        if(method==0x1808) {
-            if(n)memcpy(out,words,n*sizeof(*words));
-        } else {
-            for(uint32_t i=0;i<n;i++)out[i]=(words[i/2]>>((i&1)*16))&0xFFFFu;
+        if(!skip_replay_preparation) {
+            uint32_t *out=g_pg.idx+g_pg.idx_count;
+            if(method==0x1808) {
+                if(n)memcpy(out,words,n*sizeof(*words));
+            } else {
+                for(uint32_t i=0;i<n;i++)out[i]=(words[i/2]>>((i&1)*16))&0xFFFFu;
+            }
         }
         g_pg.idx_count+=n;
         g_pg.idx_dropped+=total-n;

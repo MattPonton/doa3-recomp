@@ -18,7 +18,8 @@
 #define LB_NAME     24
 
 enum { T_HELLO = 1, T_LIST, T_HOST, T_UNHOST, T_CONNECT, T_BYE = 7, T_RHEAD, T_UPLOAD, T_RGET, T_KICK,   /* rollback.333: KICK */
-       T_WELCOME = 101, T_LISTR, T_HOSTED, T_INTRO = 105, T_ERROR, T_NOTICE, T_UPACK, T_RDATA, T_RELAY, T_RHEADR };
+       T_WELCOME = 101, T_LISTR, T_HOSTED, T_INTRO = 105, T_ERROR, T_NOTICE, T_UPACK, T_RDATA, T_RELAY, T_RHEADR,
+       T_ROOMNEW };   /* 2.0.1.36: 112, server 6 */
 #define LB_PAIR      36
 #define LB_RELAY_PER 32
 
@@ -47,7 +48,16 @@ static int      s_games, s_hosting_n;
 /* hosting */
 static int      s_want_host, s_h_state, s_h_specs, s_h_priv, s_h_pin;
 static int      s_h_type, s_h_four;      /* rollback.226 */
+static int      s_h_in;                  /* 2.0.1.24: players in the room, the host too (0: not said) */
+static int      s_srv_ver;               /* 2.0.1.24: the server's version (WELCOME); 5 lists the players in */
 static int      s_h_d2;                  /* rollback.402 */
+/* 2.0.1.36: new public rooms (server 6): asked for in HELLO while s_notify;
+ * this game's own next room is announced when s_h_announce (Create room) */
+static int      s_notify;
+static int      s_h_announce;
+#define LB_ROOMNEW_Q 4
+static lobby_room_new s_rn[LB_ROOMNEW_Q];
+static int      s_rn_n;
 /* rollback.234: renamed (VS / CO-OP first), FREE PLAY added */
 const char *const lobby_type_names[LOBBY_TYPES] = { "VS Singles", "VS Tag", "CO-OP Time Attack", "CO-OP Survival", "Sparring", "FREE PLAY" };
 /* rollback.432/433 (Matt): 3.1 is the JAPAN disc, 3.2 the PAL disc, 3++ the mod */
@@ -221,12 +231,13 @@ static void send_hello(void)
     memcpy(b + 9 + LB_NAME, s_lan_ip, 4);
     memcpy(b + 9 + LB_NAME + 4, &s_lan_port, 2);
     b[9 + LB_NAME + 4 + 2] = (uint8_t)(s_variant_as >= 0 ? s_variant_as : LOBBY_VARIANT_THIS);
+    b[8] = (uint8_t)(s_notify ? 1 : 0);   /* 2.0.1.36: flags bit 0, send me ROOMNEW */
     send_lb(T_HELLO, b, sizeof b);
 }
 
 static void send_host(void)
 {
-    uint8_t b[9];
+    uint8_t b[11];   /* 2.0.1.24: + the players in (a server before 5 reads the first 9); 2.0.1.36: + announce */
     uint16_t pin = (uint16_t)(s_h_priv ? s_h_pin : LOBBY_NO_PIN);
     b[0] = (uint8_t)s_h_state; b[1] = (uint8_t)s_h_specs;
     b[2] = (uint8_t)((s_h_priv ? 1 : 0) | ((s_h_type & 7) << 1) | (s_h_four ? 0x10 : 0) | (s_h_four == 3 ? 0x40 : 0) |   /* rollback.334: 3 players: bits 4 and 6 */
@@ -234,6 +245,8 @@ static void send_host(void)
                      (s_h_d2 ? 0x80 : 0));   /* rollback.402: bit 7 the DOA2U costumes */
     memcpy(b + 3, &pin, 2);
     memcpy(b + 5, &s_h_token, 4);
+    b[9] = (uint8_t)(s_h_in >= 0 && s_h_in <= 4 ? s_h_in : 0);
+    b[10] = (uint8_t)(s_h_announce ? 1 : 0);
     send_lb(T_HOST, b, sizeof b);
 }
 
@@ -337,6 +350,7 @@ int lobby_handle(const uint8_t *buf, int n, const struct sockaddr_in *from)
             uint16_t g, h;
             memcpy(&g, b + 12, 2); memcpy(&h, b + 14, 2);
             s_games = g; s_hosting_n = h;
+            s_srv_ver = b[6] | (b[7] << 8);
             if (s_said_online != 1) {   /* rollback.225 */
                 fprintf(stderr, "[LOBBY] reached the lobby (server protocol %u): %u online, %u hosting\n",   /* rollback.354: not our address, nor the server's */
                         (unsigned)(b[6] | (b[7] << 8)), (unsigned)g, (unsigned)h);
@@ -361,6 +375,7 @@ int lobby_handle(const uint8_t *buf, int n, const struct sockaddr_in *from)
                 }
                 strcpy(s_code, code);
                 s_host_on = 1;
+                s_h_announce = 0;   /* 2.0.1.36: told once (the server announces the room's first HOST) */
             }
         }
         break;
@@ -368,10 +383,13 @@ int lobby_handle(const uint8_t *buf, int n, const struct sockaddr_in *from)
         if (len >= 3) {
             int page = b[0], pages = b[1], cnt = b[2], i;
             /* rollback.432: a server 4 answers the long list (the variant after
-             * the name); an older one the short form */
+             * the name); an older one the short form. 2.0.1.24: a server 5,
+             * asked for long = 2, adds the players in after the variant */
             int E = 4 + 4 + 3 + LB_NAME;
             const int lng = cnt > 0 && (len - 3) / cnt >= E + 1;
+            const int lng2 = cnt > 0 && (len - 3) / cnt >= E + 2;
             if (lng) E++;
+            if (lng2) E++;
             if (len < 3 + cnt * E) break;
             if (page == 0) s_list_new_n = 0;
             for (i = 0; i < cnt && s_list_new_n < LOBBY_LIST_MAX; i++) {
@@ -389,11 +407,12 @@ int lobby_handle(const uint8_t *buf, int n, const struct sockaddr_in *from)
                 /* rollback.443: an older server's short list gives no variant (was taken as this game's, so a
                  * JPN room showed 3++ to a 3++ game, Matt): unknown, no tag, joinable as before */
                 o->variant = lng ? e[11 + LB_NAME] : LOBBY_VARIANT_UNKNOWN;
+                o->in = lng2 && e[12 + LB_NAME] <= 4 ? e[12 + LB_NAME] : 0;   /* 2.0.1.24 */
                 if (lng && o->variant >= LOBBY_VARIANTS) o->variant = LOBBY_VARIANTS;   /* a later one: shown as "?" */
                 if (!o->name[0]) _snprintf(o->name, sizeof o->name - 1, "Player %04X", o->key & 0xFFFF);
             }
             if (page + 1 < pages && page + 1 < 4) {   /* the next page (up to 120 sessions) */
-                uint8_t p[2] = { (uint8_t)(page + 1), 1 };
+                uint8_t p[2] = { (uint8_t)(page + 1), (uint8_t)(s_srv_ver >= 5 ? 2 : 1) };   /* 2.0.1.24: 2 = with the players in */
                 send_lb(T_LIST, p, 2);
             } else {
                 memcpy(s_list, s_list_new, sizeof(lobby_entry) * (size_t)s_list_new_n);
@@ -420,6 +439,22 @@ int lobby_handle(const uint8_t *buf, int n, const struct sockaddr_in *from)
                         in.mode == LOBBY_JOIN ? "join" : "watch", in.role ? "we go to them" : "they come to us");
                 fflush(stderr);
             }
+        }
+        break;
+    case T_ROOMNEW:   /* 2.0.1.36: session u32, key u32, flags u8, variant u8, name[24] */
+        if (len >= 10 + LB_NAME && s_notify && s_rn_n < LB_ROOMNEW_Q) {
+            lobby_room_new *r = &s_rn[s_rn_n];
+            memcpy(&r->session, b, 4);
+            memcpy(&r->key, b + 4, 4);
+            r->type = (uint8_t)((b[8] >> 1) & 7);
+            if (r->type >= LOBBY_TYPES) r->type = 0;
+            r->players = (uint8_t)((b[8] & 0x10) ? ((b[8] & 0x40) ? 3 : 4) : 2);
+            r->variant = b[9];
+            clean_fixed(b + 10, r->name);
+            fprintf(stderr, "[LOBBY] %s made a public room (%s, %s)\n", r->name, lobby_type_names[r->type],
+                    r->variant < LOBBY_VARIANTS ? lobby_variant_tags[r->variant] : "?");
+            fflush(stderr);
+            if (r->key != netboot_player_key()) s_rn_n++;
         }
         break;
     case T_NOTICE:
@@ -552,7 +587,7 @@ void lobby_unhost(void)
 
 void lobby_refresh(void)
 {
-    uint8_t p[2] = { 0, 1 };   /* rollback.432: page 0, the long list */
+    uint8_t p[2] = { 0, (uint8_t)(s_srv_ver >= 5 ? 2 : 1) };   /* rollback.432: page 0, the long list; 2.0.1.24: 2 = with the players in (server 5) */
     lock();
     s_list_t = GetTickCount();
     send_lb(T_LIST, p, 2);
@@ -756,6 +791,49 @@ void lobby_set_doa2u(int on)
     s_h_d2 = on ? 1 : 0;
     if (s_want_host) send_host();
     unlock();
+}
+/* 2.0.1.24: how many players are in the hosted room, the host too (the
+ * room list's PLAYERS column); sent when it changes */
+void lobby_set_players_in(int n)
+{
+    lock();
+    if (n < 0 || n > 4) n = 0;
+    if (n != s_h_in) {
+        s_h_in = n;
+        if (s_want_host) send_host();
+    }
+    unlock();
+}
+/* 2.0.1.36: new public rooms (see lobby.h) */
+void lobby_set_notify(int on)
+{
+    lock();
+    on = on ? 1 : 0;
+    if (on != s_notify) {
+        s_notify = on;
+        if (!on) s_rn_n = 0;
+        if (s_sock != INVALID_SOCKET && s_srv_ok) send_hello();   /* the server hears it now */
+    }
+    unlock();
+}
+void lobby_announce_next_host(void)
+{
+    lock();
+    s_h_announce = 1;
+    unlock();
+}
+int lobby_take_room_new(lobby_room_new *out)
+{
+    int got = 0;
+    lock();
+    if (s_rn_n > 0) {
+        *out = s_rn[0];
+        memmove(s_rn, s_rn + 1, sizeof s_rn[0] * (size_t)(s_rn_n - 1));
+        s_rn_n--;
+        got = 1;
+    }
+    unlock();
+    return got;
 }
 void lobby_set_room_kind(int type, int players)
 {

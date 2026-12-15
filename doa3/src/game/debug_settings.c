@@ -49,7 +49,13 @@ int doa3_diag_clear(void)
     int deleted = 0;
     /* An absolute path built from the exe's own location, never the working
      * directory, so nothing outside <game folder>\Diagnostics is touched. */
-    if (n == 0 || n >= MAX_PATH || !(slash = wcsrchr(dir, L'\\'))) return 0;
+    if (n == 0 || n >= MAX_PATH) return 0;
+    slash = wcsrchr(dir, L'\\');
+    {
+        WCHAR *fslash = wcsrchr(dir, L'/');
+        if (fslash && (!slash || fslash > slash)) slash = fslash;
+    }
+    if (!slash) return 0;
     *slash = 0;
     if (wcslen(dir) + 16 >= MAX_PATH) return 0;
     wcscat_s(dir, MAX_PATH, L"\\Diagnostics");
@@ -176,9 +182,11 @@ uint8_t doa3_debug_unlock_read8(uint32_t address, uint8_t saved_value)
         uint8_t count = costume_counts[address - 0x59FB16u];
         return saved_value > count ? saved_value : count;
     }
-    /* Ein/access prerequisites, endings in Theater, and its menu gate. */
-    if (address == 0x59FB3Cu || address == 0x59FB3Du ||
-        address == 0x5A0B47u || address == 0x5A0C72u ||
+    /* Ein, endings in Theater, and its menu gate. 2.0.1.18: not the Staff
+     * Credits option (0x59FB3D: unlocked by seeing every ending; 0x59FB3C:
+     * its On/Off value, which read as On here so Off never showed, Matt);
+     * the switch leaves the credits to the save, as its description says. */
+    if (address == 0x5A0B47u || address == 0x5A0C72u ||
         (address >= 0x5A0B49u && address < 0x5A0B5Cu))
         return saved_value ? saved_value : 1;
     return saved_value;

@@ -80,8 +80,10 @@ static unsigned g_fib_runs[MAX_FIBERS];   /* times each fiber was resumed (diagn
 static int g_cur;   /* defined below */
 static LONGLONG g_fib_ticks[MAX_FIBERS], g_fib_t0;
 static int g_fib_prev;
+int g_xbox_fiber_no_timing;
 static void fib_resumed(void)
 {
+    if (g_xbox_fiber_no_timing) return;
     LARGE_INTEGER t; QueryPerformanceCounter(&t);
     if (g_fib_t0 && g_fib_prev >= 0 && g_fib_prev < MAX_FIBERS) g_fib_ticks[g_fib_prev] += t.QuadPart - g_fib_t0;
     g_fib_t0 = t.QuadPart; g_fib_prev = g_cur;
@@ -1297,13 +1299,15 @@ int xbox_fiber_full_capture(void *out, size_t bytes)
                     f->restorable_task ? ", converted but mid-step" : f->restorable_worker ? ", converted worker mid-step" : ", not converted");
         return 0;
     }
-    memset(saved, 0, sizeof(*saved));
+    memset(saved, 0, offsetof(TaskSnapshot, tasks) + sizeof(Fiber));
     saved->version = FULL_FIBER_SCHEMA;
     saved->count = (uint32_t)g_nfib;
     saved->workers = 1;
     saved->worker_rr = g_worker_rr; saved->idle_yields = g_idle_yields;
     saved->clock_epoch = xbox_det_epoch();
     for (int i = 1; i < g_nfib; ++i) { saved->tasks[i] = g_fib[i]; saved->tasks[i].handle = NULL; }
+    if (g_nfib < MAX_FIBERS)
+        memset(&saved->tasks[g_nfib], 0, (size_t)(MAX_FIBERS - g_nfib) * sizeof(Fiber));
     return 1;
 }
 static int full_check(const TaskSnapshot *saved, size_t bytes)
@@ -1334,10 +1338,8 @@ static int full_check(const TaskSnapshot *saved, size_t bytes)
     return 1;
 }
 int xbox_fiber_full_validate(const void *saved, size_t bytes) { return full_check((const TaskSnapshot *)saved, bytes); }
-int xbox_fiber_full_restore(const void *data, size_t bytes)
+static int full_restore_impl(const TaskSnapshot *saved)
 {
-    const TaskSnapshot *saved = (const TaskSnapshot *)data;
-    if (!full_check(saved, bytes)) return 0;
     int n = g_nfib > (int)saved->count ? g_nfib : (int)saved->count;
     unsigned made = 0, removed = 0;
     for (int i = 1; i < n; ++i) {
@@ -1353,6 +1355,23 @@ int xbox_fiber_full_restore(const void *data, size_t bytes)
             now->r_edi = old->r_edi; now->r_sehebp = old->r_sehebp;
             memcpy(now->r_fp_stack, old->r_fp_stack, sizeof(now->r_fp_stack));
             now->r_fp_top = old->r_fp_top;
+            continue;
+        }
+        /* Fast path: when the same parked restorable game-task coroutine already
+         * occupies this slot inside restorable_task_loop(now, task_routine),
+         * restore its task/register state in place without tearing down and
+         * re-allocating a 24 MB Windows fiber stack. */
+        if (old_live && i < g_nfib && now->is_coroutine && now->handle &&
+            now->restorable_task && old->restorable_task &&
+            now->task_routine == old->task_routine &&
+            now->stack_top == old->stack_top && now->ctx1 == old->ctx1 &&
+            now->state == FIB_DORMANT && old->state == FIB_DORMANT &&
+            !now->task_in_step && !now->task_nested_yields && !now->task_exited) {
+            LPVOID keep_handle = now->handle;
+            *now = *old;
+            now->handle = keep_handle;
+            now->task_in_step = 0;
+            now->task_nested_yields = 0;
             continue;
         }
         /* game-task slot: whatever runs there now goes */
@@ -1382,6 +1401,17 @@ int xbox_fiber_full_restore(const void *data, size_t bytes)
     if (!g_xbox_fiber_full_quiet)
         fprintf(stderr, "[STATE] fibers: %u game tasks recreated, %u removed\n", made, removed);
     return 1;
+}
+int xbox_fiber_full_restore(const void *data, size_t bytes)
+{
+    const TaskSnapshot *saved = (const TaskSnapshot *)data;
+    if (!full_check(saved, bytes)) return 0;
+    return full_restore_impl(saved);
+}
+int xbox_fiber_full_restore_validated(const void *data, size_t bytes)
+{
+    (void)bytes;
+    return full_restore_impl((const TaskSnapshot *)data);
 }
 
 int xbox_fiber_count(void)

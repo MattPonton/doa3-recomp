@@ -60,6 +60,8 @@ static DWORD WINAPI encode_screenshot(void *data)
     DWORD length = GetModuleFileNameW(NULL, folder, MAX_PATH);
     if (length && length < MAX_PATH) {
         wchar_t *slash = wcsrchr(folder, L'\\');
+        wchar_t *fslash = wcsrchr(folder, L'/');
+        if (fslash && (!slash || fslash > slash)) slash = fslash;
         if (slash && (size_t)(slash - folder) + 13 < MAX_PATH) {
             wcscpy(slash + 1, L"Screenshots");
             if (CreateDirectoryW(folder, NULL) || GetLastError() == ERROR_ALREADY_EXISTS) {

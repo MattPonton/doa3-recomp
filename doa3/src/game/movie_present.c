@@ -759,11 +759,15 @@ static void movie_draw_to_guest(ID3D11DeviceContext *ctx)
     D3D11_VIEWPORT vp;
     if (!rtv || gw <= 0.0f || gh <= 0.0f) return;
     if (movie_wants_16_9()) {
-        /* width of the 16:9 picture in target pixels */
-        FLOAT pw = video_get_aspect() == VIDEO_ASPECT_4_3_ANAMORPHIC ? gw : gh * 16.0f / 9.0f;
+        /* Zoom-cut the 4:3 movie to fill the picture width (full width on 4:3
+         * Anamorphic, 16:10 and 16:9; centred 16:9 canvas on 21:9/32:9),
+         * keeping exact 4:3 pixel proportions (except Anamorphic 4:3, which is
+         * intentionally squeezed) with zero black bars. */
+        int anamorphic = video_get_aspect() == VIDEO_ASPECT_4_3_ANAMORPHIC;
+        FLOAT pw = anamorphic ? gw : gh * 16.0f / 9.0f;
         if (pw > gw) pw = gw;
         vp.Width = pw;
-        vp.Height = gh * 4.0f / 3.0f;
+        vp.Height = anamorphic ? gh * 4.0f / 3.0f : pw * 3.0f / 4.0f;
         vp.TopLeftY = (FLOAT)(int)((gh - vp.Height) * 0.5f);
     } else {
         vp.Height = gh;
@@ -1140,7 +1144,15 @@ static DWORD WINAPI hy_thread(LPVOID unused)
     LARGE_INTEGER f;
     (void)unused;
     QueryPerformanceFrequency(&f);
+#ifdef _WIN32
     d.file = fopen(s_hy.path, "rb");
+#else
+    {
+        WCHAR wpath[MAX_PATH];
+        MultiByteToWideChar(CP_UTF8, 0, s_hy.path, -1, wpath, MAX_PATH);
+        d.file = _wfopen(wpath, L"rb");
+    }
+#endif
     d.buf = (uint8_t *)malloc(HY_DEMUX);
     if (d.file && d.buf && (buffer = plm_buffer_create_with_capacity(1u << 20)) != NULL) {
         plm_buffer_set_load_callback(buffer, hy_load, &d);

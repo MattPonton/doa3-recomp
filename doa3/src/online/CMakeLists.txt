@@ -38,10 +38,16 @@ add_library(miniupnpc STATIC
 target_include_directories(miniupnpc
     PUBLIC  ${UPNP_DIR}/include
     PRIVATE ${UPNP_DIR} ${UPNP_DIR}/src)
-target_compile_definitions(miniupnpc
-    PUBLIC  MINIUPNP_STATICLIB
-    PRIVATE _WIN32_WINNT=0x0601 _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(miniupnpc PUBLIC ws2_32 iphlpapi)
+if(WIN32)
+    target_compile_definitions(miniupnpc
+        PUBLIC  MINIUPNP_STATICLIB
+        PRIVATE _WIN32_WINNT=0x0601 _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(miniupnpc PUBLIC ws2_32 iphlpapi)
+else()
+    target_compile_definitions(miniupnpc
+        PUBLIC  MINIUPNP_STATICLIB
+        PRIVATE _GNU_SOURCE)
+endif()
 if(MSVC)
     target_compile_options(miniupnpc PRIVATE /W0 /WX-)
     set_property(TARGET miniupnpc PROPERTY MSVC_RUNTIME_CHECKS "")
@@ -95,7 +101,10 @@ target_include_directories(doa3_online
             ${CMAKE_SOURCE_DIR}/src/kernel
 )
 
-target_link_libraries(doa3_online PUBLIC gekkonet miniupnpc ws2_32)
+target_link_libraries(doa3_online PUBLIC gekkonet miniupnpc doa3_platform)
+if(WIN32)
+    target_link_libraries(doa3_online PUBLIC ws2_32)
+endif()
 
 if(MSVC)
     target_compile_options(doa3_online PRIVATE /W3 /WX-)

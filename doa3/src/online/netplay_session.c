@@ -492,10 +492,14 @@ static void write_log(void)
  * that recorded them. */
 static uint32_t build_stamp(void)
 {
+#ifdef _WIN32
     const uint8_t *base = (const uint8_t *)GetModuleHandleW(NULL);
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
     const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
     return nt->FileHeader.TimeDateStamp;
+#else
+    return 0x444F4133u; /* 'DOA3' */
+#endif
 }
 
 static void write_replay(void)

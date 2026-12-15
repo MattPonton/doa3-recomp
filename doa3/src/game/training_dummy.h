@@ -58,6 +58,15 @@ void training_stagger_hold_get(int side, int *enabled, float *value);
 void training_stagger_cpu_before(void);
 void training_stagger_cpu_after(void);
 void training_stagger_dummy(void);
+/* 2.0.1.9: CO-OP Sparring in netplay (training_dummy.c). 1 for the two
+ * players in a CO-OP Sparring fight (not spectators or a replay). */
+int training_coop_menu(void);
+/* The side whose Stagger Escape the players share (CO-OP Tag Sparring's CPU
+ * team), or -1 (CO-OP Sparring: both fighters are players). */
+int training_coop_stagger_side(void);
+int training_coop_stagger_get(void);        /* 0-100 % */
+void training_coop_stagger_set(int pct);
+unsigned training_coop_pad_aux(void);       /* netboot.c: the byte this player's pad carries */
 #ifdef __cplusplus
 }
 #endif

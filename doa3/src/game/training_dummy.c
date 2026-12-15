@@ -386,16 +386,97 @@ void training_stagger_hold_get(int side, int *enabled, float *value)
     if (value) *value=s_stagger_value[side];
 }
 
+/* 2.0.1.9: CO-OP Sparring in netplay. Both fighters of CO-OP Sparring are
+ * players, so Stagger Escape is off there; in CO-OP Tag Sparring the two
+ * players share one value for the CPU team (Matt). It changes the fight, so
+ * it rides in the high byte of each player's pad buttons (netboot.c,
+ * netboot_pad_aux): sent, recorded, resimulated and checked with the inputs,
+ * and read back from the pads the game is on, so both games and every
+ * resimulation hold the same value on the same frame. The byte is the step
+ * (0-20, 5 % each) and a generation (bits 5-7) a change moves one past the
+ * value in force; the value in force is the host's (port 0) unless the
+ * joiner's generation is 1-3 ahead of it. Each player sends its own byte and
+ * takes the other's when that one is ahead (both at once: the host's). */
+static unsigned s_coop_req;   /* this player's byte, as sent */
+int training_coop_menu(void)
+{
+#if defined(DOA3_XBE_ID_JAPAN)
+    extern int netboot_is_spectator(void), netboot_is_replay(void);
+    return netplay_active() && coop_sparring() && !netboot_is_spectator() && !netboot_is_replay();
+#else
+    return 0;
+#endif
+}
+int training_coop_stagger_side(void)
+{
+    unsigned human;
+    if (!coop_sparring() || !sparring_is_tag()) return -1;
+    human=MEM8(0xC58E47);
+    return human<2 ? (int)(human^1u) : -1;
+}
+static unsigned coop_stagger_byte(void)
+{
+    extern int netboot_pad_aux(int port);
+    unsigned a=(unsigned)netboot_pad_aux(0), b=(unsigned)netboot_pad_aux(1);
+    unsigned d=((b>>5)-(a>>5))&7u;
+    return d>=1u && d<=3u ? b : a;
+}
+static int coop_stagger_step(void)
+{
+    unsigned s=coop_stagger_byte()&31u;
+    return s>20u ? 20 : (int)s;
+}
+unsigned training_coop_pad_aux(void)
+{
+    extern int netboot_pad_aux(int port);
+    extern int netboot_local_port(void);
+    unsigned other, d;
+    int me;
+    if (training_coop_stagger_side()<0) { s_coop_req=0; return 0; }
+    me=netboot_local_port();
+    other=(unsigned)netboot_pad_aux(me==0 ? 1 : 0);
+    d=((other>>5)-(s_coop_req>>5))&7u;
+    if ((d>=1u && d<=3u) || (d==0u && other!=s_coop_req && me!=0))
+        s_coop_req=other;
+    return s_coop_req;
+}
+int training_coop_stagger_get(void)
+{
+    return training_coop_stagger_side()<0 ? 0 : (int)(s_coop_req&31u)*5;
+}
+void training_coop_stagger_set(int pct)
+{
+    unsigned step, gen;
+    if (training_coop_stagger_side()<0) return;
+    step=pct<=0 ? 0u : pct>=100 ? 20u : (unsigned)(pct+2)/5u;
+    gen=((coop_stagger_byte()>>5)+1u)&7u;   /* one past the value in force (a change not in force yet keeps its own) */
+    s_coop_req=step|(gen<<5);
+}
+
+/* The value held for a side this frame: offline Sparring's own setting, or
+ * CO-OP Tag Sparring's shared one for the CPU team. */
+static int stagger_held(unsigned side, float *v)
+{
+    if (training_available()) { *v=s_stagger_value[side]; return s_stagger_hold[side]; }
+    if ((int)side==training_coop_stagger_side()) {
+        int s=coop_stagger_step();
+        *v=1.0f+(float)s*0.05f;
+        return s>0;
+    }
+    *v=1.0f;
+    return 0;
+}
+
 /* Once per logic frame, before the fighters update: the stun handlers
  * (0x14D70, 0x16840, 0x1BAE0) add 0.03 per mash or take 0.01 per idle frame
  * from 0x4DA2D4[side], clamp to 1..2 and copy it to the fighter's animation
  * speed. Seeding the slot with the held value keeps that logic intact. */
 static void stagger_apply(void)
 {
-    int side;
-    if (!training_available()) return;
+    unsigned side;
+    float v;
     for (side=0; side<2; ++side)
-        if (s_stagger_hold[side]) MEMF(0x4DA2D4+side*4)=s_stagger_value[side];
+        if (stagger_held(side, &v)) MEMF(0x4DA2D4+side*4)=v;
 }
 
 /* The dummy is marked human and pointed at the chosen port for the input
@@ -709,13 +790,13 @@ void training_input_begin(void)
  * that handler: note the base it starts from, and afterwards put the held
  * value in its place with that frame's change on top, in both the slot and
  * the animation speed. */
-static float s_cpu_base;
+static float s_cpu_base, s_cpu_value;
 static int s_cpu_side = -1;
 void training_stagger_cpu_before(void)
 {
     unsigned side=MEM8(0x4DA2DD), fighter=MEM32(0x4DA1C4);
     s_cpu_side=-1;
-    if (side>1 || !fighter || !s_stagger_hold[side] || !training_available()) return;
+    if (side>1 || !fighter || !stagger_held(side, &s_cpu_value)) return;
     s_cpu_side=(int)side;
     s_cpu_base=MEM8(fighter+0x59)==1 ? 1.0f : MEMF(0x4DA2D4+side*4);
 }
@@ -725,7 +806,7 @@ void training_stagger_cpu_after(void)
     float v;
     if (s_cpu_side<0) return;
     fighter=MEM32(0x4DA1C4);
-    v=s_stagger_value[s_cpu_side]+(MEMF(0x4DA2D4+s_cpu_side*4)-s_cpu_base);
+    v=s_cpu_value+(MEMF(0x4DA2D4+s_cpu_side*4)-s_cpu_base);
     if (v<1.0f) v=1.0f;
     if (v>2.0f) v=2.0f;
     MEMF(0x4DA2D4+s_cpu_side*4)=v;
@@ -746,11 +827,12 @@ void training_stagger_dummy(void)
     static int s_set[2], s_log;
     unsigned side=MEM8(0x4DA2DD), fighter;
     float v;
-    if (side>1 || !training_available()) return;
+    int held, offline=training_available();
+    if (side>1 || (!offline && (int)side!=training_coop_stagger_side())) return;
     fighter=MEM32(0x4DA1C4);
     if (!fighter) return;
-    v=s_stagger_value[side];
-    if (s_stagger_hold[side] && MEM8(fighter+0x33)==8) {
+    held=stagger_held(side, &v);
+    if (held && MEM8(fighter+0x33)==8) {
         MEMF(0x4DA2D4+side*4)=v;
         MEMF(fighter+0x10)=v;
         if (!s_set[side] && s_log<8) {
@@ -759,6 +841,10 @@ void training_stagger_dummy(void)
             fflush(stderr);
         }
         s_set[side]=1;
+    } else if (!offline) {
+        /* 2.0.1.9: netplay: from guest memory alone (s_set is this game's
+         * own state, which a resimulation does not go back with) */
+        if (v>1.0f && MEMF(fighter+0x10)==v) MEMF(fighter+0x10)=1.0f;
     } else if (s_set[side]) {
         if (MEMF(fighter+0x10)==v) MEMF(fighter+0x10)=1.0f;
         s_set[side]=0;

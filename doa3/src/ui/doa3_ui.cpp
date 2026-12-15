@@ -9,7 +9,13 @@
 #include "../online/netboot.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"   /* 2.0.1.36: ShadeVertsLinearColorGradientKeepAlpha (the notices) */
+#ifdef _WIN32
 #include "backends/imgui_impl_win32.h"
+#else
+#include "backends/imgui_impl_sdl3.h"
+#include <SDL3/SDL.h>
+#endif
 #include "backends/imgui_impl_dx11.h"
 
 #include <d3d11.h>
@@ -31,6 +37,8 @@ extern "C" {
 extern "C" const char *ds4_model_name(int slot);   /* input/ds4_device.c */
 #include "../game/video_settings.h"
 #include "../game/audio_settings.h"
+#include "../game/window_host.h"   /* 2.0.1.29: doa3_host_dialog_begin / end */
+#include "../audio/oal_output.h"
 #include "../game/game_audio.h"
 #include "../game/debug_settings.h"
 #include "../game/debug_capture.h"
@@ -40,15 +48,20 @@ extern "C" const char *ds4_model_name(int slot);   /* input/ds4_device.c */
 #include "../game/log_settings.h"
 #include "../game/dip_switches.h"
 #include "../game/update_check.h"
+#include "../game/update_install.h"   /* 2.1.0.86 */
 #include "../game/doa3_version.h"
 #include "../game/doa2u_costumes.h"   /* 1.0.4: DOA2U import */
 #include "../game/doa3pp_costumes.h"  /* rollback.474: 3++ costumes import */
 extern "C" {
 #include "../game/xiso_extract.h"
 #include "../game/doa3pp.h"   /* rollback.437 */
+#include "../game/ui_sounds.h"   /* 2.0.1.36 */
+#include "../game/save_compat.h"
 const WCHAR *xbox_path_disc_dir(void);
 const WCHAR *xbox_path_doa2u_dir(void);   /* rollback.436 */
+HWND doa3_window_root(HWND h);            /* window_host.c, rollback.449 */
 int doa3_window_foreground(HWND h);       /* window_host.c, rollback.449 */
+void doa3_host_set_cursor(int visible);   /* window_host.c */
 }
 #include <commdlg.h>
 #include <objbase.h>
@@ -74,19 +87,18 @@ extern unsigned         g_doa3_frames_presented;
 }
 
 /* imgui_impl_win32's message handler, declared in its header. */
+#ifdef _WIN32
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+#endif
 
 namespace {
 
 bool g_ready   = false;
 bool g_visible = false;
 bool g_screenshot_listening = false;
-/* 1.0.2: controller hotkeys switch tabs (L1 / R1); see PollControllerHotkeys. */
-int g_tab_current = 0, g_tab_request = -1;
-/* 1.0.4: the list menu (pause_menu.cpp). The screens not yet moved to it
- * open the tabbed window on their tab (SCR_CLASSIC); leaving it comes back
- * to the list. */
-enum MenuScreen { SCR_MAIN, SCR_DISPLAY, SCR_SOUND, SCR_GAME, SCR_QUIT, SCR_CLASSIC,
+/* 1.0.4: the list menu (pause_menu.cpp). 2.1.0.73: the classic tabbed
+ * window it replaced is gone; every screen is in the list now. */
+enum MenuScreen { SCR_MAIN, SCR_DISPLAY, SCR_SOUND, SCR_GAME, SCR_QUIT,
                   SCR_CONTROLS, SCR_PLAYER, SCR_DEVICE, SCR_PHOTO, SCR_SPARRING, SCR_ONLINE, SCR_REPLAYS,
                   SCR_LOBBY, SCR_DEBUG };
 MenuScreen g_screen = SCR_MAIN;
@@ -99,15 +111,22 @@ pm::State g_pm_main, g_pm_display, g_pm_sound, g_pm_game, g_pm_quit,
  * move the selection or start listening again). */
 PadBinding g_bind_release = { 0, 0 };
 bool g_screen_dirty = false;      /* a setting on this screen changed: save on Back */
+bool g_sound_devices_dirty = true; /* refresh output device list on entering Sound */
 /* 1.0.4: "Pause the game while this menu is open" ([General] PauseInMenu),
  * through the frame-advance hold (recomp_manual.c). */
 bool g_pause_in_menu = false;
 bool g_menu_paused = false;
 void MenuBack();
-/* Cursor over the game while the menu is closed (doa3_ui_wndproc). */
-bool g_cursor_shown = false;
+/* Cursor over the game while the menu is closed (doa3_ui_wndproc).
+ * 2.0.1.18: starts shown, as the window (and the host window) start it,
+ * so the idle check hides it from the first frame (Matt: it stayed until
+ * the mouse first moved over the game) */
+bool g_cursor_shown = true;
 ULONGLONG g_cursor_last_move, g_cursor_streak;
 LPARAM g_cursor_last_pos = -1;
+/* 2.1.0.52: Show Move Info / Show Frame Meter as they were when the last
+ * Sparring fight ended, put back when the next one starts (this session). */
+static unsigned g_sparring_panes;
 
 /* Rebind capture state, mirroring MapperPanel's listening_/armed_ pair. */
 int  g_listening = -1;   /* row capturing a binding, or -1 */
@@ -165,27 +184,12 @@ void SetStatus(const char *s)
         _snprintf_s(g_status, sizeof(g_status), _TRUNCATE, "%s", s);
 }
 
-/* 0.2.16: a "(?)" after the previous item; its text shows on hover, so the
- * long explanations no longer take up the tabs. */
-void HelpMarker(const char *text)
-{
-    ImGui::SameLine();
-    ImGui::TextDisabled("(?)");
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
-        ImGui::BeginTooltip();
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
-        ImGui::TextUnformatted(text);
-        ImGui::PopTextWrapPos();
-        ImGui::EndTooltip();
-    }
-}
-
-/* 0.2.16: menu size (General tab), [General] MenuScale= percent. The font is
- * rebuilt at the new size (sharp text) and every style size scaled, before
- * the next ImGui frame. */
-int   g_menu_scale = 100;
+/* 0.2.16: menu size, [General] MenuScale= percent. The font is rebuilt at
+ * the new size (sharp text) and every style size scaled, before the next
+ * ImGui frame. 2.1.0.73: only the classic window used it; it went with that
+ * window, so the fonts are built once at 100%. */
+const int g_menu_scale = 100;
 int   g_menu_scale_built = 0;
-bool  g_menu_resize = false;
 bool  g_debug_tab = false;
 ImGuiStyle g_base_style;
 void ApplyMenuScale()
@@ -202,7 +206,6 @@ void ApplyMenuScale()
     ImGui::GetStyle() = g_base_style;
     ImGui::GetStyle().ScaleAllSizes(s);
     g_menu_scale_built = g_menu_scale;
-    g_menu_resize = true;
 }
 
 /* Every player's assigned controller, including native PS4 (rollback.337; was player 1's only).
@@ -338,27 +341,6 @@ bool CapturePad(PadBinding &out)
     return false;
 }
 
-/* ── Controls section ─────────────────────────────────────────────────────*/
-
-/* "Reset to defaults" and "Save" at the right end of the row, the last
- * status message at the left. Returns 1 for reset, 2 for save. */
-int ResetSaveRow()
-{
-    const ImGuiStyle &style = ImGui::GetStyle();
-    float w = ImGui::CalcTextSize("Reset to defaults").x + ImGui::CalcTextSize("Save").x +
-              style.FramePadding.x * 4.0f + style.ItemSpacing.x;
-    float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-    int hit = 0;
-    ImGui::AlignTextToFramePadding();
-    if (g_status[0]) ImGui::TextDisabled("%s", g_status);
-    else ImGui::TextUnformatted("");
-    ImGui::SameLine(right - w);
-    if (ImGui::Button("Reset to defaults")) hit = 1;
-    ImGui::SameLine();
-    if (ImGui::Button("Save")) hit = 2;
-    return hit;
-}
-
 /* "Xbox controller N" / "PS4 controller N" / "PS5 controller N", numbered
  * per model among the connected pads (slot order); an unplugged slot has no
  * number. */
@@ -378,392 +360,10 @@ static void ControllerLabel(int slot, DWORD physical, char *out, size_t n)
     _snprintf_s(out, n, _TRUNCATE, "%s %d", model, num);
 }
 
-static void DrawPlayerControls()
-{
-    static const char *types[] = { "Duke", "Controller S", "Fight Stick" };
-    DWORD physical = xbox_InputPhysicalMask();
-    PadMapping *m = pad_mapping_get_player(g_input_player);
-    char device_labels[3 + XBOX_HOST_CONTROLLERS][64];
-    strcpy_s(device_labels[0], "Automatic");
-    strcpy_s(device_labels[1], "None");
-    strcpy_s(device_labels[2], "Keyboard");
-    for (int i = 0; i < XBOX_HOST_CONTROLLERS; ++i)
-        ControllerLabel(i, physical, device_labels[i + 3], sizeof device_labels[i + 3]);
-    const int devices[] = { PAD_DEVICE_AUTO, PAD_DEVICE_NONE, PAD_DEVICE_KEYBOARD, 0, 1, 2, 3, 4, 5, 6, 7 };
-    int selected = 0;
-    for (int i = 0; i < 3 + XBOX_HOST_CONTROLLERS; ++i) if (devices[i] == pad_mapping_device(g_input_player)) selected = i;
-    ImGui::SetNextItemWidth(270.0f);
-    if (ImGui::BeginCombo("Input device", device_labels[selected])) {
-        for (int i = 0; i < 3 + XBOX_HOST_CONTROLLERS; ++i) {
-            /* Only connected controllers are offered. The current choice stays
-             * listed (as "disconnected") so an assignment to an unplugged
-             * pad can still be seen and changed. */
-            if (i >= 3 && !(physical & (1u << (i - 3))) && i != selected) continue;
-            if (!ImGui::Selectable(device_labels[i], i == selected)) continue;
-            pad_mapping_set_device(g_input_player, devices[i]);
-            g_listening = -1; g_pending_vk = 0;
-            SetStatus("Device changed; Save to keep settings");
-        }
-        if (!(physical & ((1u << XBOX_HOST_CONTROLLERS) - 1u)))
-            ImGui::TextDisabled("No controllers connected");
-        ImGui::EndCombo();
-    }
-    int type = pad_mapping_type(g_input_player);
-    ImGui::SetNextItemWidth(270.0f);
-    if (ImGui::Combo("Xbox controller type", &type, types, PAD_TYPE_COUNT)) {
-        pad_mapping_set_type(g_input_player, type);
-        g_listening = -1; g_pending_vk = 0;
-        SetStatus("Controller type changed.");
-    }
-    int slot = xbox_InputAssignedSlot(g_input_player);
-    if (slot >= 0) {
-        char using_label[64];
-        ControllerLabel(slot, physical, using_label, sizeof using_label);
-        ImGui::TextDisabled("Using %s", using_label);
-    }
-    else if (pad_mapping_device(g_input_player) == PAD_DEVICE_KEYBOARD)
-        ImGui::TextDisabled("Using keyboard; bind keys below");
-    else ImGui::TextDisabled("No physical controller assigned");
-    ImGui::TextWrapped("Each player has separate bindings. Assigning a controller moves it from any other explicit assignment. "
-                       "Automatic uses an available controller; Player 1 can also use bound keys.");
-
-    switch (ResetSaveRow()) {
-    case 1:
-        pad_mapping_reset_player(g_input_player);
-        g_listening = -1;
-        SetStatus("This player's key bindings set to default");
-        break;
-    case 2:
-        SetStatus(pad_mapping_save(NULL) ? "Saved doa3_input.ini"
-                                         : "Could not write doa3_input.ini");
-        break;
-    }
-
-    ImGui::Separator();
-
-    if (!ImGui::BeginTable("##pad", 2,
-                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
-                           ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp))
-        return;
-
-    ImGui::TableSetupColumn("Xbox control", ImGuiTableColumnFlags_WidthFixed, 140.0f);
-    ImGui::TableSetupColumn("Bound to");
-    ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableHeadersRow();
-
-    const char *group = nullptr;
-    for (int row = 0; row < PADCTL_COUNT; ++row) {
-        const int i = pad_ctl_display_order(row);
-        const char *g = pad_ctl_group(i);
-        if (!group || strcmp(g, group) != 0) {
-            group = g;
-            ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
-            ImGui::TableSetColumnIndex(0);
-            ImGui::TextDisabled("%s", g);
-            ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted("");
-        }
-
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted(pad_ctl_key(i));
-
-        ImGui::TableSetColumnIndex(1);
-        ImGui::PushID(i);
-        const bool listening = (g_listening == i);
-        char label[96];
-        if (listening) _snprintf_s(label, sizeof(label), _TRUNCATE, "%s", "[ press an input ]");
-        else           pad_binding_label(m->b[i], label, sizeof(label));
-
-        if (listening) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.38f, 0.10f, 1.0f));
-        if (ImGui::Button(label, ImVec2(-1.0f, 0.0f))) {
-            g_listening  = listening ? -1 : i;
-            g_armed      = false;
-            g_pending_vk = 0;
-        }
-        if (listening) ImGui::PopStyleColor();
-
-        if (ImGui::BeginPopupContextItem("##ctx")) {
-            if (ImGui::MenuItem("Clear")) { m->b[i].kind = PADSRC_NONE; m->b[i].code = 0; }
-            ImGui::EndPopup();
-        }
-        ImGui::PopID();
-    }
-    ImGui::EndTable();
-
-    /* Resolve a listening row. Skipping one frame keeps the initiating mouse
-     * click (and a key still held from opening the menu) out of the capture. */
-    if (g_listening >= 0 && g_listening < PADCTL_COUNT) {
-        if (!g_armed) {
-            g_armed = true;
-        } else {
-            PadBinding cap;
-            if (CaptureBinding(cap)) {
-                m->b[g_listening] = cap;
-                char lbl[96];
-                pad_binding_label(cap, lbl, sizeof(lbl));
-                char msg[160];
-                _snprintf_s(msg, sizeof(msg), _TRUNCATE, "%s bound to %s",
-                            pad_ctl_key(g_listening), lbl);
-                SetStatus(msg);
-                g_listening = -1;
-                g_armed = false;
-            }
-        }
-    }
-
-
-}
-
 extern "C" volatile LONG g_doa3_trace_request;   /* recomp_manual.c */
 extern "C" int g_doa3_state_request, g_doa3_state_status;
 /* rollback_fight_window.c, DOA3_STATE_TEST */
 extern "C" volatile LONG g_doa3_texdump_request;  /* nv2a_pgraph_d3d11.c */
-
-void DrawControlsSection()
-{
-    static const char *players[] = { "Player 1", "Player 2", "Player 3", "Player 4" };
-    bool focus_only = pad_mapping_focus_only() != 0;
-    if (ImGui::Checkbox("Input only when focused", &focus_only)) {
-        pad_mapping_set_focus_only(focus_only);
-        SetStatus("Input focus setting changed.");
-    }
-    ImGui::TextDisabled("Applies to keyboard and controllers for all players.");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Turn off to allow gameplay input while another app is active.");
-    if (ImGui::BeginTabBar("Player controllers")) {
-        for (int player = 0; player < 4; ++player) {
-            if (!ImGui::BeginTabItem(players[player])) continue;
-            if (g_input_player != player) {
-                g_input_player = player;
-                g_listening = -1; g_armed = false; g_pending_vk = 0;
-                g_status[0] = 0;
-            }
-            ImGui::PushID(player);
-            DrawPlayerControls();
-            ImGui::PopID();
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
-    }
-}
-/* ── Video section ────────────────────────────────────────────────────────*/
-
-void DrawVideoSection()
-{
-    static const char *kWindow[] = { "Windowed", "Borderless fullscreen" };
-    const char *kAspect[VIDEO_ASPECT_COUNT];
-    for (int i = 0; i < VIDEO_ASPECT_COUNT; ++i) kAspect[i] = video_aspect_name(i);
-    static const char *kScale[]  = { "1x (480p)", "2x (960p)", "3x (1440p)", "4x (1920p)", "5x (2400p)" };
-
-    switch (ResetSaveRow()) {
-    case 1:
-        video_set_window_mode(VIDEO_BORDERLESS);
-        video_set_aspect(VIDEO_ASPECT_16_9);
-        video_set_scale(3);
-        g_menu_scale = 100;
-        ResetPerformanceOverlay();
-        SetStatus("Video settings reset to defaults");
-        break;
-    case 2: {
-        int ok = video_settings_save();
-        char v[16]; _snprintf_s(v, sizeof v, _TRUNCATE, "%d", g_menu_scale);
-        ok = WritePrivateProfileStringA("General", "MenuScale", v, doa3_settings_ini_path()) && ok;
-        SetStatus(ok ? "Saved doa3_settings.ini" : "Could not write doa3_settings.ini");
-        break;
-    }
-    }
-
-    ImGui::Separator();
-
-    int wm = video_get_window_mode();
-    if (ImGui::Combo("Window type", &wm, kWindow, IM_ARRAYSIZE(kWindow)) &&
-        wm != video_get_window_mode())
-        video_set_window_mode(wm);
-
-    int ar = video_get_aspect();
-    if (ImGui::Combo("Aspect ratio", &ar, kAspect, IM_ARRAYSIZE(kAspect)) &&
-        ar != video_get_aspect())
-        video_set_aspect(ar);
-
-    int sc = video_get_scale() - 1;
-    if (ImGui::Combo("Internal resolution", &sc, kScale, IM_ARRAYSIZE(kScale)) &&
-        sc + 1 != video_get_scale())
-        video_set_scale(sc + 1);
-
-    /* 0.2.17: the Escape menu's own size (was in General in 0.2.16). */
-    ImGui::Spacing();
-    ImGui::SeparatorText("Menu");
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-    ImGui::SliderInt("Menu size", &g_menu_scale, 100, 250, "%d%%", ImGuiSliderFlags_AlwaysClamp);
-    if (ImGui::IsItemDeactivatedAfterEdit()) g_menu_scale = (g_menu_scale + 12) / 25 * 25;   /* 25 % steps */
-    HelpMarker("Size of this menu and its text, in 25% steps; applied when you let go of the slider.");
-
-    ImGui::Spacing();
-    ImGui::SeparatorText("Performance");
-    DrawPerformanceDebugMenu();
-}
-
-/* Audio output settings. */
-
-void DrawAudioSection()
-{
-    switch (ResetSaveRow()) {
-    case 1:
-        audio_set_volume(50);
-        audio_streamer_mode_set(0);
-        SetStatus("Audio settings reset to defaults");
-        break;
-    case 2:
-        SetStatus(audio_settings_save() ? "Saved doa3_settings.ini"
-                                       : "Could not write doa3_settings.ini");
-        break;
-    }
-
-    ImGui::Separator();
-    int volume = audio_get_volume();
-    if (ImGui::SliderInt("Master volume", &volume, 0, 100, "%d%%",
-                         ImGuiSliderFlags_AlwaysClamp))
-        audio_set_volume(volume);
-    ImGui::TextWrapped("Overall output level of the PC version, applied after the game's own mix "
-                       "(music, voices, sound effects and movies). 100%% leaves the game unchanged; the default is 50%%. "
-                       "Choose Save to keep it for next time.");
-
-    ImGui::Spacing();
-    ImGui::SeparatorText("Game volume");
-    {
-        static const char *const names[3] = { "Music", "Sound effects", "Voice" };
-        const bool ready = game_audio_available() != 0;
-        if (!ready) ImGui::BeginDisabled();
-        for (int ch = 0; ch < 3; ++ch) {
-            int v = game_audio_get(ch);
-            if (ImGui::SliderInt(names[ch], &v, 0, 100, "%d", ImGuiSliderFlags_AlwaysClamp))
-                game_audio_request(ch, v);
-        }
-        if (!ready) ImGui::EndDisabled();
-        ImGui::TextWrapped("The same settings as the game's Options > Audio Setting. "
-                           "They apply immediately and are stored in the game's save the next time the game "
-                           "saves (leaving Options, or after the credits).");
-    }
-
-    ImGui::Spacing();
-    ImGui::SeparatorText("Streaming");
-    {
-        bool streamer = audio_streamer_mode_get() != 0;
-        if (ImGui::Checkbox("Streamer mode", &streamer))
-            audio_streamer_mode_set(streamer ? 1 : 0);
-        ImGui::TextWrapped("Silences Aerosmith's licensed songs (\"Nine Lives\", \"Amazing\" and \"Home Tonight\") "
-                           "wherever they play, including the opening, the credits and the sound test, by "
-                           "setting the game's music volume to 0 while they play, then restoring your level. "
-                           "Your saved music volume is never changed.");
-        if (game_audio_streamer_muting())
-            ImGui::TextDisabled("A licensed song is muted right now.");
-    }
-}
-
-/* ── General section ──────────────────────────────────────────────────────*/
-
-void DrawGeneralSection()
-{
-    switch (ResetSaveRow()) {
-    case 1:
-        doa3_log_set_enabled(0);
-        update_check_set_enabled(1);
-        dip_reset();
-        SetStatus("General settings reset to defaults");
-        break;
-    case 2: {
-        int ok = doa3_log_save();
-        ok = update_check_save() && ok;
-        ok = dip_save() && ok;
-        SetStatus(ok ? "Saved doa3_settings.ini"
-                     : "Could not write doa3_settings.ini");
-        break;
-    }
-    }
-
-    ImGui::Separator();
-
-    if (g_doa3_folder_write_error) {
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.45f, 1.0f), "%s (Windows error %lu)", kFolderWarning,
-                           g_doa3_folder_write_error);
-        ImGui::PopTextWrapPos();
-        ImGui::Separator();
-    }
-
-    /* 1.0.2: close the game from the menu (same as the window's close button
-     * or Alt+F4). */
-    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.62f, 0.12f, 0.12f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.78f, 0.18f, 0.18f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.90f, 0.22f, 0.22f, 1.0f));
-    if (ImGui::Button("Exit Game")) {
-        HWND hwnd = d3d8_GetHWND();
-        if (hwnd) PostMessageA(hwnd, WM_CLOSE, 0, 0);
-    }
-    ImGui::PopStyleColor(3);
-    HelpMarker("Closes " DOA3_GAME_TITLE ". Settings you have not saved are not kept, and progress is "
-               "kept only as far as the game itself last saved.");
-    ImGui::Spacing();
-
-    bool upd = update_check_enabled() != 0;
-    if (ImGui::Checkbox("Check for updates at boot", &upd))
-        update_check_set_enabled(upd ? 1 : 0);
-    HelpMarker("At start-up, asks GitHub for the latest release of this port (one small request; "
-               "nothing is downloaded or installed). A newer release is announced over the game "
-               "and here.");
-    {
-        int st = update_check_state();
-        if (st == 1) ImGui::TextDisabled("Checking for updates...");
-        else if (st == 2) ImGui::TextDisabled("Up to date (version %s).", DOA3_VER_STR_UI);
-        else if (st == 4) ImGui::TextDisabled("Could not reach GitHub to check for updates.");
-        else if (st == 3) {
-            ImGui::Text("Version %s is available (you have %s).", update_check_latest(), DOA3_VER_STR_UI);
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Open release page"))
-                ShellExecuteA(NULL, "open", update_check_url(), NULL, NULL, SW_SHOWNORMAL);
-        }
-        if (st != 1) {
-            if (st) ImGui::SameLine();
-            if (ImGui::SmallButton("Check now")) update_check_now();
-        }
-    }
-
-    /* Dip switches: quality-of-life toggles for the game, all off by default
-     * (off = the original game's behaviour). */
-    ImGui::Spacing();
-    ImGui::SeparatorText("Dip Switches");
-    for (int i = 0; i < DIP_COUNT; i++) {
-        if (dip_hidden((dip_switch)i)) continue;
-        bool d = dip_get((dip_switch)i) != 0;
-        if (ImGui::Checkbox(dip_label((dip_switch)i), &d))
-            dip_set((dip_switch)i, d ? 1 : 0);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
-            ImGui::BeginTooltip();
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
-            ImGui::TextUnformatted(dip_help((dip_switch)i));
-            ImGui::PopTextWrapPos();
-            ImGui::EndTooltip();
-        }
-    }
-
-    /* 1.0.2: what a bug report needs, without the Debug tab. */
-    ImGui::Spacing();
-    ImGui::SeparatorText("Logging");
-    bool on = doa3_log_enabled() != 0;
-    if (ImGui::Checkbox("Write log files", &on))
-        doa3_log_set_enabled(on ? 1 : 0);
-    HelpMarker("Writes doa3_log.txt next to the game, for bug reports. Choose Save to keep this "
-               "setting for next time.");
-    if (ImGui::Button("Create a trace file")) {
-        InterlockedExchange(&g_doa3_trace_request, 1);
-        SetStatus("The next frame will be traced to the Diagnostics folder");
-    }
-    HelpMarker("Records the next frame's graphics commands (mtrace_manual_*.txt) and a screenshot "
-               "(aa_*.bmp) in the Diagnostics folder next to the game. Use it while a visual bug is "
-               "on screen; the game keeps running behind this menu. The folder is emptied at the next "
-               "launch, so send the files before restarting the game.");
-}
 
 /* 0.2.16: a newer release: a notice at the top for 12 seconds, or until the
  * menu is opened (the General tab has the details and the link). */
@@ -778,7 +378,7 @@ void DrawUpdateBanner()
 {
     if (!UpdateBannerPending()) return;
     char text[160];
-    _snprintf_s(text, sizeof text, _TRUNCATE, DOA3_GAME_TITLE " recomp %s is available. Esc > Game for the release page.",
+    _snprintf_s(text, sizeof text, _TRUNCATE, DOA3_GAME_TITLE " recomp %s is available. Esc > Game to update.",
                 update_check_latest());
     const ImGuiViewport *vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + 24.0f),
@@ -823,7 +423,6 @@ void DrawFolderBanner()
 /* 1.0.2: controller hotkeys, on any connected controller, while the game
  * window has focus and no binding is being captured:
  *   L3 + R3      open / close this menu
- *   L1 / R1      previous / next tab, while the menu is open
  *   L3 + R1      screenshot
  *   L3 + Y       performance overlay on / off
  * A combination fires once when it becomes held. rollback.101: while L3 is
@@ -831,16 +430,6 @@ void DrawFolderBanner()
  * (xinput_device.c hide_hotkeys), so a shortcut no longer reaches it. */
 extern "C" void doa3_ui_toggle(void);
 WORD g_hotkey_prev[XBOX_HOST_CONTROLLERS];
-int NextTab(int from, int dir)
-{
-    for (int k = 1; k <= 7; ++k) {
-        int t = ((from + dir * k) % 7 + 7) % 7;
-        if (t == 5 && !training_available()) continue;
-        if (t == 6 && !g_debug_tab) continue;
-        return t;
-    }
-    return from;
-}
 void MenuToMain();
 void PollControllerHotkeys()
 {
@@ -874,9 +463,36 @@ void PollControllerHotkeys()
         if (fired(L3 | R3)) { doa3_ui_toggle(); continue; }
         if (fired(L3 | R1)) { d3d8_screenshot_request(); continue; }
         if (fired(L3 | XINPUT_GAMEPAD_Y)) { TogglePerformanceOverlay(); continue; }
-        if (g_visible && g_screen == SCR_CLASSIC && !(now & L3) && !(before & L3)) {
-            if (fired(L1)) g_tab_request = NextTab(g_tab_current, -1);
-            else if (fired(R1)) g_tab_request = NextTab(g_tab_current, +1);
+        /* DOA5/6-style Sparring Move Info controls (while ESC menu is closed):
+         * R3 alone locks/unlocks the pane (triggered on release without L3 so
+         * the L3+R3 ESC-menu chord never accidentally toggles it); while
+         * unlocked, Left/Right switches pages 1/3..3/3 of the selected side. */
+        static bool s_r3_down[XBOX_HOST_CONTROLLERS];
+        static bool s_r3_had_l3[XBOX_HOST_CONTROLLERS];
+        static int  s_stick_lr_prev[XBOX_HOST_CONTROLLERS];
+        if (!g_visible && (combat_debug_flags() & COMBAT_FRAMES) && CombatMoveHudHasPages()) {
+            if (now & R3) {
+                if (!s_r3_down[slot]) { s_r3_down[slot] = true; s_r3_had_l3[slot] = (now & L3) != 0; }
+                else if (now & L3) s_r3_had_l3[slot] = true;
+            } else if (s_r3_down[slot]) {
+                bool had_l3 = s_r3_had_l3[slot];
+                s_r3_down[slot] = false;
+                s_r3_had_l3[slot] = false;
+                if (!had_l3) CombatMoveHudToggleLock();
+            }
+            int stick_lr = st.Gamepad.sThumbLX < -16000 ? -1 : st.Gamepad.sThumbLX > 16000 ? 1 : 0;
+            int prev_lr = s_stick_lr_prev[slot];
+            s_stick_lr_prev[slot] = stick_lr;
+            if (CombatMoveHudUnlocked()) {
+                if (fired(XINPUT_GAMEPAD_DPAD_LEFT) || (stick_lr < 0 && prev_lr >= 0))
+                    CombatMoveHudStepPage(-1);
+                else if (fired(XINPUT_GAMEPAD_DPAD_RIGHT) || (stick_lr > 0 && prev_lr <= 0))
+                    CombatMoveHudStepPage(+1);
+            }
+        } else {
+            s_r3_down[slot] = false;
+            s_r3_had_l3[slot] = false;
+            s_stick_lr_prev[slot] = 0;
         }
     }
     if (!holding) { s_hold_since = 0; s_hold_done = false; return; }
@@ -888,75 +504,255 @@ void PollControllerHotkeys()
     }
 }
 
-/* 1.0.2: a short notice when a screenshot has been written (or failed). It
- * appears after the frame was captured, so it is never in the picture. */
-ULONGLONG g_shot_toast_until;
-int g_shot_toast_seen = -1, g_shot_toast_ok;
-bool ScreenshotToastPending()
+/* 2.0.1.36 (Matt): the notices, after BUTTERPOP's Futuristic theme with its
+ * progress meter: a dark gradient box glowing at its edge in the notice's
+ * color (success green, error red, warning white, info blue), the text
+ * (2.0.1.38, Matt: no icon), and a bar that starts full and drains left to right over the
+ * notice's time. They slide up and fade in, and fade out at the end.
+ *
+ * Room notices (the host's: joined, ready, left) at the bottom center; the
+ * others (a public room made while offline, screenshots) at the bottom
+ * right; over the menu too. 2.0.1.37 (Matt): one at a time a place, the
+ * others waiting their turn in order (up to 6 a place; when full, the
+ * oldest waiting one goes). A notice's sound plays when it shows.
+ * Replaces 1.0.2's screenshot notice and rollback.244's lobby one. */
+enum { TOAST_SUCCESS = 0, TOAST_ERROR, TOAST_WARNING, TOAST_INFO };
+enum { TOAST_CENTER = 0, TOAST_RIGHT, TOAST_PLACES };
+struct Toast {
+    char text[200];
+    int sev, place;
+    ULONGLONG born, dur;   /* born 0: waiting its turn */
+    bool sound;            /* the coin, when it shows */
+    bool over_menu;        /* 2.0.1.42: also while the menu is up (a joiner's errors) */
+    bool live;             /* 2.0.1.42: a banner's: shows while the banner lasts, no meter */
+};
+static const ULONGLONG kToastLive = 1ull << 40;   /* a live notice's time: until its banner goes */
+static const int kToastQueue = 6;   /* a place, the one showing too */
+static Toast g_toasts[kToastQueue * TOAST_PLACES];   /* in order of arrival */
+static int g_toast_n;
+
+static void PushToast(int place, int sev, const char *text, ULONGLONG dur = 5000, bool sound = false,
+                      bool over_menu = false, bool live = false)
 {
-    int ok = 0, n = d3d8_screenshot_finished(&ok);
-    if (g_shot_toast_seen < 0) g_shot_toast_seen = n;   /* nothing from before this check */
-    if (n != g_shot_toast_seen) {
-        g_shot_toast_seen = n;
-        g_shot_toast_ok = ok;
-        g_shot_toast_until = GetTickCount64() + 2500;
+    int same = 0, waiting = -1;
+    for (int i = 0; i < g_toast_n; ++i)
+        if (g_toasts[i].place == place) { ++same; if (waiting < 0 && !g_toasts[i].born) waiting = i; }
+    if (same >= kToastQueue && waiting >= 0) {   /* full: the oldest waiting one makes room */
+        memmove(&g_toasts[waiting], &g_toasts[waiting + 1], sizeof(Toast) * (size_t)(g_toast_n - waiting - 1));
+        --g_toast_n;
     }
-    return GetTickCount64() < g_shot_toast_until;
+    if (g_toast_n >= (int)(sizeof g_toasts / sizeof g_toasts[0])) return;
+    Toast &t = g_toasts[g_toast_n++];
+    _snprintf_s(t.text, sizeof t.text, _TRUNCATE, "%s", text);
+    t.sev = sev;
+    t.place = place;
+    t.born = 0;
+    t.dur = dur;
+    t.sound = sound;
+    t.over_menu = over_menu;
+    t.live = live;
 }
-void DrawScreenshotToast()
+static void ToastRemove(int i)
 {
-    if (!ScreenshotToastPending()) return;
-    const ImGuiViewport *vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 16.0f,
-                                   vp->WorkPos.y + vp->WorkSize.y - 16.0f),
-                            ImGuiCond_Always, ImVec2(1.0f, 1.0f));
-    ImGui::SetNextWindowBgAlpha(0.75f);
-    if (ImGui::Begin("##screenshot_toast", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
-                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
-                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize))
-        ImGui::TextUnformatted(g_shot_toast_ok ? "Screenshot saved to the Screenshots folder."
-                                               : "Screenshot failed (check disk space and folder permissions).");
-    ImGui::End();
+    memmove(&g_toasts[i], &g_toasts[i + 1], sizeof(Toast) * (size_t)(g_toast_n - i - 1));
+    --g_toast_n;
 }
 
-/* rollback.244: the host's notices from its room ("<name> joined your
- * lobby", "<name> is ready") as a small box at the bottom center, for 4 s,
- * unless the Online screen (which shows it) is open. */
-static char g_lt_text[96];
-static ULONGLONG g_lt_until;
-bool LobbyToastPending()
+/* 2.0.1.40 (Matt): one Ready notice a player until the host has looked at
+ * the Room screen again (Ready / Unready over and over is not news): the
+ * players (their lobby key, else the notice's text) shown since */
+static std::vector<uint32_t> g_ready_shown;
+static void ReadyNoticesReset() { g_ready_shown.clear(); }
+
+/* what happened since the last frame, then the notices whose time is up go.
+ * 2.0.1.40 (Matt): none while the menu is up (what arrives then is dropped,
+ * and the ones waiting go when it opens). 2.0.1.42 (Matt): but a joiner's
+ * errors (could not join, the room closed) show over it; and a banner's
+ * notice waits while it is up, shown again once it closes if still on */
+static int g_shot_seen = -1;
+static void PollToasts()
 {
-    char b[96];
-    if (netplay_take_toast(b, sizeof b) && !(g_visible && g_screen == SCR_ONLINE)) {
-        _snprintf_s(g_lt_text, sizeof g_lt_text, _TRUNCATE, "%s", b);
-        g_lt_until = GetTickCount64() + 4000;
+    char b[128];
+    int kind = 0, ok = 0;
+    uint32_t key = 0;
+    const bool menu = g_visible;
+    int n = d3d8_screenshot_finished(&ok);
+    if (g_shot_seen < 0) g_shot_seen = n;   /* nothing from before the first check */
+    if (n != g_shot_seen) {
+        g_shot_seen = n;
+        PushToast(TOAST_RIGHT, ok ? TOAST_INFO : TOAST_ERROR,   /* 2.0.1.42 (Matt): information */
+                  ok ? "Screenshot saved to the Screenshots folder."
+                     : "Screenshot failed (check disk space and folder permissions).",
+                  ok ? 2000 : 5000);   /* 2.1.0.46 (Matt): a saved one 2 s (2.1.0.45: 1 s); 2.1.0.47: a failed one 5 s, as the errors */
     }
-    if (doa2u_take_notice(b, sizeof b)) {   /* rollback.393: a DOA2U test file loaded (DOA3_DOA2U_DEV) */
-        _snprintf_s(g_lt_text, sizeof g_lt_text, _TRUNCATE, "%s", b);
-        g_lt_until = GetTickCount64() + 5000;
+    while (netplay_take_toast(b, sizeof b, &kind, &key)) {   /* the host's room */
+        /* 2.0.1.39 (Matt): left a warning (was an error); 3 s.
+         * 2.0.1.40 (Matt): the coin on Ready (was Joined), once a player */
+        if (kind == NPL_TOAST_FAIL) {   /* 2.0.1.42: a joiner's error, over the menu too */
+            PushToast(TOAST_CENTER, TOAST_ERROR, b, 5000, false, true);
+            continue;
+        }
+        if (menu) continue;
+        if (kind == NPL_TOAST_READY) {
+            uint32_t id = key;
+            if (!id) { id = 2166136261u; for (const char *c = b; *c; ++c) id = (id ^ (uint8_t)*c) * 16777619u; }
+            if (std::find(g_ready_shown.begin(), g_ready_shown.end(), id) != g_ready_shown.end()) continue;
+            g_ready_shown.push_back(id);
+        }
+        int sev = kind == NPL_TOAST_READY ? TOAST_SUCCESS : kind == NPL_TOAST_KICKED ? TOAST_ERROR :
+                  kind == NPL_TOAST_JOINED || kind == NPL_TOAST_LEFT ? TOAST_WARNING : TOAST_INFO;
+        PushToast(TOAST_CENTER, sev, b, 3000, kind == NPL_TOAST_READY);
     }
-    return GetTickCount64() < g_lt_until;
+    /* 2.0.1.40 (Matt): the host removed this game, with the menu closed (with
+     * it open, the Online screen says so, rollback.333) */
+    if (!menu && netplay_take_kicked())
+        PushToast(TOAST_CENTER, TOAST_ERROR, "You were kicked from the room.", 5000);
+    if (doa2u_take_notice(b, sizeof b))   /* rollback.393: a DOA2U test file loaded (DOA3_DOA2U_DEV) */
+        PushToast(TOAST_RIGHT, TOAST_INFO, b);
+    {   /* offline: someone made a public room of a version this game has (server 6).
+         * 2.1.0.48 (Matt): every one, queued (was the first in 15 s); the server's
+         * announce_gap_seconds keeps one player from flooding them */
+        lobby_room_new r;
+        while (lobby_take_room_new(&r)) {
+            npl_status nl;
+            netplay_get(&nl);
+            if (menu || !netplay_notifications() || nl.state != NPL_OFFLINE ||
+                (netboot_active() && !netboot_is_replay_viewer())) continue;   /* 2.0.1.43: a saved replay is offline */
+            if (!(r.variant == LOBBY_VARIANT_31 || (r.variant == LOBBY_VARIANT_3PP && doa3pp_installed()))) continue;
+            _snprintf_s(b, sizeof b, _TRUNCATE, "%s has created a %s room.", r.name[0] ? r.name : "Someone",
+                        r.type < LOBBY_TYPES ? lobby_type_names[r.type] : "new");
+            PushToast(TOAST_RIGHT, TOAST_INFO, b, 5000, true);
+        }
+    }
+    ULONGLONG now = GetTickCount64();
+    {   /* 2.0.1.42 (Matt): the banner (netplay_banner: waiting, a match over, out
+         * of sync, spectating, ...) as a live notice at the bottom center, the
+         * old box at the top gone; a new text ends the one before */
+        char bt[200];
+        int bs = NPL_SEV_INFO, live = -1;
+        bool has = netplay_banner_ex(bt, sizeof bt, &bs) != 0;
+        for (int i = 0; i < g_toast_n; ++i) if (g_toasts[i].live) { live = i; break; }
+        if (live >= 0 && (!has || strncmp(g_toasts[live].text, bt, sizeof g_toasts[0].text - 1) != 0)) {
+            Toast &t = g_toasts[live];
+            if (t.born && !menu) { t.dur = now - t.born + 300; t.live = false; }   /* fades out */
+            else ToastRemove(live);
+            live = -1;
+        }
+        if (has && live < 0) PushToast(TOAST_CENTER, bs, bt, kToastLive, false, false, true);   /* NPL_SEV_* = TOAST_* */
+    }
+    if (menu) {   /* only the ones for over the menu; a banner's waits */
+        int w = 0;
+        for (int i = 0; i < g_toast_n; ++i) {
+            if (g_toasts[i].live) g_toasts[i].born = 0;
+            if (g_toasts[i].over_menu || g_toasts[i].live) g_toasts[w++] = g_toasts[i];
+        }
+        g_toast_n = w;
+    }
+    int w = 0;
+    for (int i = 0; i < g_toast_n; ++i)
+        if (!g_toasts[i].born || now - g_toasts[i].born < g_toasts[i].dur) g_toasts[w++] = g_toasts[i];
+    g_toast_n = w;
+    for (int place = 0; place < TOAST_PLACES; ++place) {   /* the next one's turn; a banner's first */
+        int next = -1;
+        bool showing = false;
+        for (int i = 0; i < g_toast_n && !showing; ++i) {
+            const Toast &t = g_toasts[i];
+            if (t.place != place) continue;
+            if (t.born) showing = true;
+            else if (!menu || t.over_menu) {
+                if (next < 0 || (t.live && !g_toasts[next].live)) next = i;
+            }
+        }
+        if (showing || next < 0) continue;
+        g_toasts[next].born = now;
+        if (g_toasts[next].sound) ui_sound_coin();
+    }
 }
-extern bool g_net_hud;
-void DrawLobbyToast()
+bool ToastsPending()
 {
-    LobbyToastPending();   /* also while the menu is up: one for the Online screen is dropped */
-    if (GetTickCount64() >= g_lt_until || !g_lt_text[0]) return;
+    PollToasts();
+    return g_toast_n > 0;
+}
+
+extern bool g_net_hud;
+void DrawToasts()
+{
+    PollToasts();
+    if (!g_toast_n) return;
+    static const struct { int r, g, b; float a; } kSev[4] = {
+        { 46, 204, 113, 1.0f }, { 231, 76, 60, 1.0f }, { 255, 255, 255, 0.8f }, { 52, 152, 219, 1.0f } };
     const ImGuiViewport *vp = ImGui::GetMainViewport();
-    ImFont *f = ImGui::GetFont();
-    float fs = ImGui::GetFontSize() * 1.15f;
-    ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, g_lt_text);
-    float padx = fs * 1.2f, pady = fs * 0.6f;
-    float w = ts.x + padx * 2, h = ts.y + pady * 2;
-    float bottom = vp->Pos.y + vp->Size.y - (netboot_active() && g_net_hud ? ImGui::GetFontSize() * 2.6f : 0.0f) - vp->Size.y * 0.06f;
-    ImVec2 a(vp->Pos.x + (vp->Size.x - w) * 0.5f, bottom - h), b(a.x + w, bottom);
-    ULONGLONG left = g_lt_until - GetTickCount64();
-    float alpha = left < 400 ? left / 400.0f : 1.0f;
+    float s = vp->Size.y / 720.0f;
+    if (s < 0.6f) s = 0.6f;
+    ImFont *font = nullptr;
+    pm::Fonts(nullptr, nullptr, &font, nullptr);   /* Poppins Medium */
+    if (!font) font = ImGui::GetFont();
+    const float fs = 17.0f * s, pad = 16.0f * s, R = 8.0f * s, bar = 3.0f * s;
+    const float wrap = 440.0f * s;
+    /* over the hints when the menu is up, and over the netplay bar */
+    const float lift = (g_visible ? 64.0f * s : 24.0f * s) + (netboot_active() && g_net_hud ? ImGui::GetFontSize() * 2.6f : 0.0f);
     ImDrawList *dl = ImGui::GetForegroundDrawList();
-    dl->AddRectFilled(a, b, IM_COL32(14, 22, 48, (int)(232 * alpha)), h * 0.25f);
-    dl->AddRect(a, b, IM_COL32(52, 128, 255, (int)(255 * alpha)), h * 0.25f, 0, 1.5f);
-    dl->AddText(f, fs, ImVec2(a.x + padx, a.y + pady), IM_COL32(235, 240, 250, (int)(255 * alpha)), g_lt_text);
+    ULONGLONG now = GetTickCount64();
+    for (int place = 0; place < TOAST_PLACES; ++place) {
+        for (int i = 0; i < g_toast_n; ++i) {
+            const Toast &t = g_toasts[i];
+            if (t.place != place || !t.born || (g_visible && !t.over_menu)) continue;   /* the one showing there */
+            const float age = (float)(now - t.born), left = (float)(t.dur - (now - t.born));
+            float in = age / 300.0f, out = left / 300.0f;
+            if (in > 1.0f) in = 1.0f;
+            if (out > 1.0f) out = 1.0f;
+            if (out < 0.0f) out = 0.0f;
+            const float in_e = 1.0f - (1.0f - in) * (1.0f - in);   /* ease out */
+            const float alpha = in_e < out ? in_e : out;
+            ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, wrap, t.text);
+            float w = pad + ts.x + pad + 4.0f * s, h = pad + (ts.y > 26.0f * s ? ts.y : 26.0f * s) + pad;
+            if (w < 280.0f * s) w = 280.0f * s;
+            const float top = vp->Pos.y + vp->Size.y - lift - h;
+            const float x = place == TOAST_CENTER ? vp->Pos.x + (vp->Size.x - w) * 0.5f : vp->Pos.x + vp->Size.x - 24.0f * s - w;
+            const float y = top + (1.0f - in_e) * 16.0f * s + (1.0f - out) * 8.0f * s;
+            const ImVec2 a(x, y), b(x + w, y + h);
+            const auto &sc = kSev[t.sev & 3];
+            auto sev_col = [&](float f) { return IM_COL32(sc.r, sc.g, sc.b, (int)(255.0f * sc.a * f * alpha)); };
+            /* a soft shadow under it, the 3 px glow in its color at the edge */
+            for (int k = 3; k >= 1; --k)
+                dl->AddRectFilled(ImVec2(a.x - k * 2.0f * s, a.y - k * 2.0f * s + 4.0f * s),
+                                  ImVec2(b.x + k * 2.0f * s, b.y + k * 2.0f * s + 4.0f * s),
+                                  IM_COL32(0, 0, 0, (int)(28 * alpha)), R + k * 2.0f * s);
+            static const float kGlow[3] = { 0.45f, 0.25f, 0.12f };
+            for (int k = 3; k >= 1; --k)
+                dl->AddRect(ImVec2(a.x - k * s, a.y - k * s), ImVec2(b.x + k * s, b.y + k * s), sev_col(kGlow[k - 1]),
+                            R + k * s, 0, 1.5f * s);
+            /* the box: #17202A to #283747 at 135 degrees, 95%, a faint white ring inside */
+            int v0 = dl->VtxBuffer.Size;
+            dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, (int)(242 * alpha)), R);
+            ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, v0, dl->VtxBuffer.Size, a, b,
+                                                          IM_COL32(0x17, 0x20, 0x2A, 255), IM_COL32(0x28, 0x37, 0x47, 255));
+            dl->AddRect(ImVec2(a.x + 0.5f, a.y + 0.5f), ImVec2(b.x - 0.5f, b.y - 0.5f), IM_COL32(255, 255, 255, (int)(26 * alpha)), R, 0, 1.0f * s);
+            {   /* 2.0.1.39 (Matt): a room notice's text centered, line by line */
+                const ImU32 tc = IM_COL32(0xEC, 0xF0, 0xF1, (int)(255 * alpha));
+                float ty = a.y + (h - ts.y) * 0.5f - bar * 0.5f;
+                if (place != TOAST_CENTER) dl->AddText(font, fs, ImVec2(a.x + pad, ty), tc, t.text, nullptr, wrap);
+                else for (const char *p = t.text, *end = t.text + strlen(t.text); p < end;) {
+                    const char *e = font->CalcWordWrapPosition(fs, p, end, wrap);
+                    if (e == p) e = p + 1;
+                    float lw = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, p, e).x;
+                    dl->AddText(font, fs, ImVec2(a.x + (w - lw) * 0.5f, ty), tc, p, e);
+                    ty += fs;
+                    p = e;
+                    while (p < end && (*p == ' ' || *p == '\n')) ++p;
+                }
+            }
+            /* the meter: full at first, its left end moving right as the time runs out;
+             * 2.0.1.39 (Matt): a room notice's shrinks toward the middle from both ends */
+            float frac = t.live ? 1.0f : left / (float)t.dur;
+            if (frac < 0.0f) frac = 0.0f;
+            const float bx0 = a.x + R, bx1 = b.x - R, gone = (bx1 - bx0) * (1.0f - frac);
+            const float m0 = place == TOAST_CENTER ? bx0 + gone * 0.5f : bx0 + gone;
+            const float m1 = place == TOAST_CENTER ? bx1 - gone * 0.5f : bx1;
+            if (m1 > m0 && !t.live)   /* 2.0.1.42: a banner's lasts as long as it does */
+                dl->AddRectFilled(ImVec2(m0, b.y - bar - 2.0f * s), ImVec2(m1, b.y - 2.0f * s), sev_col(1.0f), bar * 0.5f);
+        }
+    }
 }
 
 /* ── Online section ───────────────────────────────────────────────────────*/
@@ -999,7 +795,32 @@ void DrawNetplayHud()
     netboot_hud_info hi;
     netboot_hud(&hi);
     if (!hi.active || !g_net_hud) return;
-    char who[80], ping[16], delay[16], ahead[16], rb[16], wait[24], sync[32], when[32];
+    char when[32];
+    /* rollback.133: the game time from boot (frames / 60) and the frame:
+     * the same moment on both sides and in a replay of the session, so a
+     * moment can be named exactly (Matt) */
+    snprintf(when, sizeof when, "%u:%02u  #%u", hi.frame / 3600u, (hi.frame / 60u) % 60u, hi.frame);
+    const ImGuiViewport *vp = ImGui::GetMainViewport();
+    float h = ImGui::GetFontSize() * 1.45f;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    const bool spectator = netboot_is_spectator() != 0, replay = netboot_is_replay() != 0;
+    if (spectator || replay) {
+        const char *mode = spectator ? "WATCHING" : "REPLAY";
+        const bool ended = netboot_view_ended() != 0 || (spectator && hi.gone);
+        const bool paused = netboot_view_paused() != 0;
+        const bool ff = netboot_view_ff() != 0;
+        const char *vstate = ended ? "ENDED" : paused ? "PAUSED" : ff ? "FAST FORWARD" :
+                             (spectator && hi.stalling) ? "BUFFERING" : spectator ? "LIVE" : "PLAYING";
+        ImU32 vcol = (ended || paused || (spectator && hi.stalling)) ? IM_COL32(255, 205, 90, 255) :
+                     ff ? IM_COL32(130, 196, 255, 255) : IM_COL32(130, 225, 130, 255);
+        float total = HudPillWidth(h, "", mode) + HudPillWidth(h, "TIME", when) + HudPillWidth(h, "", vstate);
+        ImVec2 at(vp->Pos.x + (vp->Size.x - total) * 0.5f, vp->Pos.y + vp->Size.y - h - h * 0.35f);
+        HudPill(dl, at, h, "", mode, IM_COL32(230, 232, 245, 255));
+        HudPill(dl, at, h, "TIME", when, IM_COL32(230, 232, 245, 255));
+        HudPill(dl, at, h, "", vstate, vcol);
+        return;
+    }
+    char who[80], ping[16], delay[16], ahead[16], rb[16], wait[24], sync[32];
     const char *state = hi.gone ? "DISCONNECTED" : hi.stalling ? "WAITING" : "DIRECT";
     ImU32 state_col = hi.gone ? IM_COL32(255, 110, 100, 255) : hi.stalling ? IM_COL32(255, 205, 90, 255)
                                                                           : IM_COL32(130, 225, 130, 255);
@@ -1016,17 +837,10 @@ void DrawNetplayHud()
     snprintf(wait, sizeof wait, "%u", hi.waits_recent);
     if (hi.desync) snprintf(sync, sizeof sync, "OUT @%u", hi.desync_frame);
     else snprintf(sync, sizeof sync, "OK %u", hi.hash_ok);
-    /* rollback.133: the game time from boot (frames / 60) and the frame:
-     * the same moment on both sides and in a replay of the session, so a
-     * moment can be named exactly (Matt) */
-    snprintf(when, sizeof when, "%u:%02u  #%u", hi.frame / 3600u, (hi.frame / 60u) % 60u, hi.frame);
-    const ImGuiViewport *vp = ImGui::GetMainViewport();
-    float h = ImGui::GetFontSize() * 1.45f;
     float total = HudPillWidth(h, "", who) + HudPillWidth(h, "PING", ping) + HudPillWidth(h, "DELAY", delay) +
                   HudPillWidth(h, "AHEAD", ahead) + HudPillWidth(h, "RB", rb) + HudPillWidth(h, "WAITS", wait) + HudPillWidth(h, "SYNC", sync) +
                   HudPillWidth(h, "TIME", when) + HudPillWidth(h, "", state);
     ImVec2 at(vp->Pos.x + (vp->Size.x - total) * 0.5f, vp->Pos.y + vp->Size.y - h - h * 0.35f);
-    ImDrawList *dl = ImGui::GetForegroundDrawList();
     HudPill(dl, at, h, "", who, IM_COL32(230, 232, 245, 255));
     HudPill(dl, at, h, "PING", ping, IM_COL32(230, 232, 245, 255));
     HudPill(dl, at, h, "DELAY", delay, IM_COL32(230, 232, 245, 255));
@@ -1052,9 +866,10 @@ extern "C" int doa3_select_is_tag(void);
  * player's loadfile.afs: sprite.xpr #0x18 (entry 69), textures 6 (A-Z a-c
  * d-u) and 7 (v-z 0-9 punctuation), 128x128 A8. Cells are 20 texels tall,
  * baseline 15 texels down, capitals 13 tall. Coordinates measured from the
- * textures (texel columns x0..x1 of each letter). In a fight the tag is
- * drawn at the alpha the game draws the fighters' names with (0x66); on
- * Character Select it is opaque. The ImGui font is the fallback when the
+ * textures (texel columns x0..x1 of each letter). In a fight the tag was
+ * drawn at the alpha the game draws the fighters' names with (0x66);
+ * 2.1.0.70 (Matt) raised it to 0x99 to be easier to read. On Character
+ * Select it is opaque. The ImGui font is the fallback when the
  * textures are not there. */
 struct NameGlyph { char c; unsigned char tex, x0, x1, row; };
 static const NameGlyph kNameGlyphs[] = {
@@ -1246,10 +1061,11 @@ static void DrawNetplayNames()
         const char *name = NameTagTest() ? TagName(port) : TagName(port < 0 ? -1 : port);
         if (!name || !name[0]) continue;
         NameTag(dl, f, fs, ix + hx + hw * (side == 0 ? 0.072f : 0.928f), iy + h * 0.054f, side != 0, name,
-                sel != -2 ? 255 : 0x66);   /* rollback.457: in a fight, the fighters' names' alpha */
+                sel != -2 ? 255 : 0x99);   /* in a fight: 0x66 (the game's names) until 2.1.0.70 */
     }
 }
 
+/* 2.0.1.42: no longer drawn: DrawToasts shows the banner as a notice */
 void DrawNetplayBanner()
 {
     char text[200];
@@ -1269,502 +1085,11 @@ void DrawNetplayBanner()
     ImGui::End();
 }
 
-void DrawOnlineSection()
-{
-    static const char *kState[] = { "Off", "Armed - waiting for VS character select", "Session running" };
-    static char s_join[128];
-    static int  s_join_init = 0;
-    static int  s_port = 0;
-    np_status st;
-    npl_status nl;
-    netplay_get_status(&st);
-    netplay_get(&nl);
-    if (!s_join_init) {
-        s_join_init = 1;
-        s_join[0] = 0;   /* starts empty; nothing pre-filled */
-    }
-    if (!s_port) s_port = (int)netplay_port();
-
-    bool online = nl.state != NPL_OFFLINE;
-    bool connected = nl.state == NPL_CONNECTED || nl.state == NPL_INMATCH;
-
-    if (netboot_active()) {
-        /* rollback.89: this game is the restarted netplay one */
-        char line[240];
-        netboot_status(line, sizeof line);
-        ImGui::TextWrapped("%s", line);
-        ImGui::TextDisabled("Each player uses their own Player 1 controls (Controls screen). Esc > Online > Leave netplay ends it.");
-        return;
-    }
-
-    /* status, with Save at the right end of the same line */
-    {
-        const ImGuiStyle &style = ImGui::GetStyle();
-        float w = ImGui::CalcTextSize("Save").x + style.FramePadding.x * 2.0f;
-        float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-        ImGui::AlignTextToFramePadding();
-        ImGui::PushTextWrapPos(right - w - style.ItemSpacing.x);
-        if (nl.state == NPL_INMATCH && nl.stalling)
-            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%s", nl.status);
-        else if (nl.desynced)
-            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", nl.status);
-        else
-            ImGui::TextWrapped("%s", nl.status);
-        ImGui::PopTextWrapPos();
-        ImGui::SameLine(right - w);
-        if (ImGui::Button("Save")) {
-            netplay_set_port((unsigned short)s_port);
-            SetStatus(netplay_settings_save() ? "Saved doa3_settings.ini" : "Could not write doa3_settings.ini");
-        }
-        if (g_status[0]) ImGui::TextDisabled("%s", g_status);
-    }
-    if (nl.event[0]) ImGui::TextWrapped("%s", nl.event);
-
-    (void)connected;
-    if (nl.is_host && online) {
-        /* the host's code: the one thing the other player needs */
-        ImGui::SeparatorText("Your code");
-        if (nl.my_code[0]) {
-            ImGui::Text("%s", nl.my_code);
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Copy")) { ImGui::SetClipboardText(nl.my_code); SetStatus("Code copied"); }
-            if (nl.my_code_note[0]) ImGui::TextDisabled("%s", nl.my_code_note);
-        }
-    } else if (!online) {
-        ImGui::SeparatorText("Join");
-        ImGui::SetNextItemWidth(220);
-        bool enter = ImGui::InputText("##code", s_join, sizeof(s_join), ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::SameLine();
-        if (ImGui::Button("Join") || enter) netplay_use_code(s_join);
-        ImGui::SameLine();
-        if (ImGui::Button("Host")) {
-            netplay_set_port((unsigned short)s_port);
-            netplay_host((unsigned short)s_port);
-        }
-    }
-    if (connected && nl.is_host) {
-        /* rollback.89: netplay runs from boot, so both games restart */
-        if (ImGui::Button("Start netplay")) netplay_start_netboot();
-        ImGui::SameLine();
-        ImGui::TextDisabled("Both games restart and play together from the start.");
-    } else if (connected) {
-        ImGui::TextDisabled("Connected. Waiting for the host to press Start netplay (both games restart).");
-    }
-    if (online && ImGui::Button("Disconnect")) netplay_disconnect();
-    if (nl.hint[0]) ImGui::TextWrapped("%s", nl.hint);
-
-    /* delay */
-    ImGui::SeparatorText("Input delay");
-    {
-        int automatic = netplay_delay_auto();
-        int manual = netplay_delay_manual();
-        bool in_match = nl.state == NPL_INMATCH;
-        if (in_match) ImGui::BeginDisabled();
-        if (ImGui::RadioButton("Auto (from the ping)", automatic != 0)) netplay_set_delay(1, manual);
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Manual", automatic == 0)) netplay_set_delay(0, manual);
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(120);
-        if (ImGui::SliderInt("frames", &manual, 0, 8)) netplay_set_delay(automatic, manual);
-        if (in_match) ImGui::EndDisabled();
-    }
-
-    ImGui::Separator();
-    if (nl.state == NPL_INMATCH)
-        ImGui::Text("%s Battle online, %.1f frames ahead of the other side",
-                    nl.match_tag ? "Tag" : "Single", nl.frames_ahead);
-
-    ImGui::Separator();
-    if (ImGui::CollapsingHeader("Developer Settings")) {
-        static int role = NP_ROLE_HOST;
-        bool armed = netplay_armed() != 0;
-        bool running = st.state == NP_STATE_ACTIVE;
-
-        if (running || online) ImGui::BeginDisabled();
-        ImGui::RadioButton("Host path", &role, NP_ROLE_HOST);
-        ImGui::SameLine();
-        ImGui::RadioButton("Joiner path", &role, NP_ROLE_JOINER);
-        bool mirror = netplay_mirror() != 0;
-        if (ImGui::Checkbox("Player 2 mirrors Player 1 (one controller)", &mirror))
-            netplay_set_mirror(mirror ? 1 : 0);
-        if (ImGui::Checkbox("Arm local session", &armed))
-            netplay_set_armed(armed ? 1 : 0, role);
-        if (running || online) ImGui::EndDisabled();
-
-        bool diag = netplay_diag() != 0;
-        if (ImGui::Checkbox("Diagnostic logs", &diag))
-            netplay_set_diag(diag ? 1 : 0);
-        ImGui::Text("State: %s", kState[st.state < 3 ? st.state : 0]);
-        if (running) {
-            ImGui::Text("%s Battle, %s path, frame %u",
-                        st.tag ? "Tag" : "Single",
-                        st.role == NP_ROLE_JOINER ? "joiner" : "host", st.frame);
-            ImGui::Text("Digest %016llX", (unsigned long long)st.digest);
-        }
-        ImGui::Text("Sessions completed: %u", st.sessions);
-        if (st.last_log[0]) ImGui::TextDisabled("Last log: %s", st.last_log);
-
-        /* Determinism check: record a session, then replay it (ideally in a
-         * fresh launch) and see whether every frame's digest matches. */
-        ImGui::Separator();
-        bool record = netplay_record() != 0;
-        if (ImGui::Checkbox("Record each session to a replay file", &record))
-            netplay_set_record(record ? 1 : 0);
-
-        static char s_files[32][128];
-        static int s_nfiles = -1, s_pick = 0;
-        if (s_nfiles < 0 || ImGui::Button("Refresh")) {
-            s_nfiles = netplay_list_replays(s_files, 32);
-            if (s_pick >= s_nfiles) s_pick = 0;
-        }
-        if (s_nfiles > 0) {
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(330);
-            if (ImGui::BeginCombo("##replay", s_files[s_pick])) {
-                for (int i = 0; i < s_nfiles; i++)
-                    if (ImGui::Selectable(s_files[i], i == s_pick)) s_pick = i;
-                ImGui::EndCombo();
-            }
-            if (running) ImGui::BeginDisabled();
-            if (ImGui::Button("Replay selected")) netplay_request_replay(s_files[s_pick]);
-            if (running) ImGui::EndDisabled();
-        } else {
-            ImGui::SameLine();
-            ImGui::TextDisabled("No replay files yet");
-        }
-        if (running && st.replaying) {
-            if (st.diverged_at == 0xFFFFFFFFu)
-                ImGui::Text("Replay frame %u / %u - matching", st.frame, st.replay_frames);
-            else
-                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f),
-                                   "Replay frame %u / %u - diverged at frame %u",
-                                   st.frame, st.replay_frames, st.diverged_at);
-        }
-        if (st.message[0]) ImGui::TextWrapped("%s", st.message);
-    }
-}
-
-void DrawDebugSection()
-{
-    switch (ResetSaveRow()) {
-    case 1:
-        doa3_auto_capture_set(0);
-        combat_debug_set_flags(0);
-        ClothColliderSetPick(-1);
-        d3d8_debug_views_reset();
-        SetStatus("Debug settings reset to defaults");
-        break;
-    case 2:
-        SetStatus(debug_settings_save() ? "Saved doa3_settings.ini"
-                                        : "Could not write doa3_settings.ini");
-        break;
-    }
-    ImGui::Separator();
-    DrawCombatDebugMenu();   /* hitboxes, hurtboxes, stage hazards */
-    if (ImGui::CollapsingHeader("Frame advance")) {
-        bool paused = g_doa3_frame_pause != 0;
-        if (ImGui::Button(paused ? "Resume (F7)" : "Pause (F7)")) FramePauseToggle();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!paused);
-        if (ImGui::Button("Step one frame (F8)")) FrameStep();
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::TextDisabled("frame %u", g_doa3_frames_presented);
-        bool trace = g_doa3_frame_step_trace != 0;
-        if (ImGui::Checkbox("Trace each stepped frame", &trace))
-            InterlockedExchange(&g_doa3_frame_step_trace, trace ? 1 : 0);
-        HelpMarker("Pause holds the game at the end of a frame, with the sound off; Step lets exactly one "
-                   "more frame run (hold F8 to keep stepping). With the trace option, each stepped frame "
-                   "writes mtrace_manual_*.txt and aa_*.bmp to the Diagnostics folder. F7 and F8 work with "
-                   "this menu closed while the Debug tab is enabled. Not available during online play or "
-                   "while a movie is playing.");
-        ImGui::Spacing();
-        static int s_trace_n = 10;
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
-        ImGui::SliderInt("##trace_n", &s_trace_n, 2, 30, "%d frames");
-        ImGui::SameLine();
-        if (ImGui::Button("Trace the next frames")) {
-            InterlockedExchange(&g_doa3_trace_frames, s_trace_n);
-            SetStatus("The next frames will be traced to the Diagnostics folder");
-        }
-        HelpMarker("Writes a trace and a screenshot for each of the next frames, starting with the next "
-                   "one. Each frame takes about 20 MB at 4x internal resolution.");
-        if (g_doa3_trace_frames > 0) ImGui::TextDisabled("%ld frame(s) left to trace", g_doa3_trace_frames);
-        ImGui::Spacing();
-        int slow = (int)g_doa3_frame_slow_ms;
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
-        if (ImGui::SliderInt("Simulate a slow PC", &slow, 0, 120, slow ? "+%d ms per frame" : "off"))
-            InterlockedExchange(&g_doa3_frame_slow_ms, slow);
-        HelpMarker("Makes every frame take this much longer, with the game's clocks running normally, to "
-                   "reproduce what slower computers see (Omega's KO slowed to about 90 ms per frame on a "
-                   "player's laptop). 80 ms is about 11 frames per second. Not saved; off at every launch.");
-        int rslow = (int)g_doa3_rthread_slow_ms;
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
-        if (ImGui::SliderInt("Simulate a slow GPU thread", &rslow, 0, 30, rslow ? "+%d ms per batch" : "off"))
-            InterlockedExchange(&g_doa3_rthread_slow_ms, rslow);
-        HelpMarker("Delays the thread that turns the game's graphics commands into PC graphics by this much "
-                   "per batch of commands (several per frame), so it falls behind the game as it can on slower "
-                   "computers. Not saved; off at "
-                   "every launch.");
-    }
-    if (ImGui::CollapsingHeader("Vision modes")) {
-        int view = d3d8_debug_view_get();
-        if (ImGui::Combo("Render view", &view, "Normal\0Wireframe\0Vertex colors\0UV checker\0Distance\0"))
-            d3d8_debug_view_set(view);
-        const char *view_help[] = {
-            "Original game rendering.",
-            "Shows triangle edges to inspect meshes and intersecting surfaces.",
-            "Shows vertex lighting/colors without textures or fog.",
-            "Shows the first UV set: red = U, green = V, blue = checker squares.",
-            "Shows distance along the view direction: black is near, white is far."
-        };
-        HelpMarker(view_help[d3d8_debug_view_get()]);
-        if (view == D3D8_DEBUG_DISTANCE) {
-            float range = d3d8_debug_distance_get();
-            if (ImGui::SliderFloat("Distance range", &range, 10, 100000, "%.0f", ImGuiSliderFlags_Logarithmic))
-                d3d8_debug_distance_set(range);
-        }
-        bool backfaces = d3d8_debug_backfaces_get() != 0;
-        if (ImGui::Checkbox("Show backfaces", &backfaces)) d3d8_debug_backfaces_set(backfaces);
-        if (ImGui::Button("Restore normal rendering")) d3d8_debug_views_reset();
-        HelpMarker("Views apply to depth-tested geometry. Transparency and cutouts may appear solid. "
-                   "Backfaces can only reveal geometry submitted by the game. These options are temporary.");
-        if (d3d8_debug_view_error()[0]) ImGui::TextWrapped("%s", d3d8_debug_view_error());
-    }
-    if (ImGui::CollapsingHeader("Diagnostics")) {
-        bool cap = doa3_auto_capture_enabled() != 0;
-        char env_value[8];
-        bool env_forced = GetEnvironmentVariableA("DOA3_AUTO_CAPTURE", env_value, sizeof env_value) > 0;
-        if (env_forced) ImGui::BeginDisabled();
-        if (ImGui::Checkbox("Automatic diagnostic captures", &cap))
-            doa3_auto_capture_set(cap ? 1 : 0);
-        if (env_forced) ImGui::EndDisabled();
-        HelpMarker("Writes developer traces (mtrace_*.txt) and their screenshots (aa_*.bmp) to the "
-                   "Diagnostics folder next to the game while you play, for bug reports. Leave off for "
-                   "normal play. Choose Save to keep this setting for next time.");
-        if (env_forced)
-            ImGui::TextDisabled("Set by the DOA3_AUTO_CAPTURE environment variable for this launch.");
-        ImGui::TextDisabled("Create a trace file: Game > Logging.");
-        if (ImGui::Button("Save the next frame's textures")) {
-            InterlockedExchange(&g_doa3_texdump_request, 1);
-            SetStatus("The next frame's textures will be saved to the Textures folder");
-        }
-        HelpMarker("Saves every texture drawn in the next frame as a .dds file in a Textures folder next "
-                   "to the game, named by its memory address and size. Files are kept between launches.");
-        if (ImGui::Button("Save a game memory snapshot")) {
-            unsigned fr = doa3_save_ram_snapshot();
-            char msg[96];
-            if (fr) _snprintf_s(msg, sizeof msg, _TRUNCATE, "Saved Snapshots\\ram_%06u.bin", fr);
-            else strcpy_s(msg, "Could not write the snapshot");
-            SetStatus(msg);
-        }
-        HelpMarker("Writes the game's 64 MB of memory to a Snapshots folder next to the game (kept between "
-                   "launches). Take two a second apart while a logic bug is showing and two once it is gone, "
-                   "for comparison.");
-    }
-}
-
-/* 0.2.17: Photo Mode tab (from Debug): free camera, hiding the fighters and
- * the HUD, and screenshots. */
-void DrawPhotoModeSection()
-{
-    switch (ResetSaveRow()) {
-    case 1:
-        free_camera_set_enabled(0);
-        free_camera_set_speed(10);
-        free_camera_reset_fov();
-        debug_hide_ui_set(0);
-        debug_hide_player_set(0, 0);
-        debug_hide_player_set(1, 0);
-        debug_screenshot_key_set(VK_F12);
-        g_screenshot_listening = false;
-        SetStatus("Photo Mode settings reset to defaults");
-        break;
-    case 2:
-        SetStatus(debug_settings_save() && debug_screenshot_key_save() ? "Saved doa3_settings.ini"
-                                                                       : "Could not write doa3_settings.ini");
-        break;
-    }
-    ImGui::SeparatorText("Free camera");
-    {
-        bool camera = free_camera_enabled() != 0;
-        if (ImGui::Checkbox("Free camera", &camera)) {
-            if (!free_camera_set_enabled(camera ? 1 : 0))
-                SetStatus("Enter an offline 3D scene before enabling the camera.");
-        }
-        float speed = free_camera_speed();
-        if (ImGui::SliderFloat("Camera speed", &speed, 1.0f, 20.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp))
-            free_camera_set_speed(speed);
-        if (ImGui::Button("Reset to game camera")) free_camera_reset();
-        HelpMarker("Close this menu to fly. Keyboard: WASD move, mouse looks, E/Q up/down, Shift fast, "
-                   "Ctrl slow, Z/C roll (both: level). Controller: left stick moves, right stick looks, RT/LT up/down, "
-                   "D-pad up fast, D-pad down slow, LB/RB roll (both: level). Esc releases the mouse. Untick Free camera to restore the game view. Fighter "
-                   "controls are blocked while flying; the fight keeps running. Camera mode is temporary "
-                   "and unavailable during online play.");
-    }
-    ImGui::SeparatorText("Hide characters and HUD");
-    {
-        ImGui::BeginDisabled(netplay_active() != 0);
-        for (int side = 0; side < 2; ++side) {
-            bool hide = debug_hide_player_get(side) != 0;
-            if (ImGui::Checkbox(side ? "Hide Player 2" : "Hide Player 1", &hide))
-                debug_hide_player_set(side, hide);
-        }
-        ImGui::EndDisabled();
-        HelpMarker("Character visibility is session only. Gameplay and collision boxes stay active.");
-        bool hidden = debug_hide_ui_get() != 0;
-        if (ImGui::Checkbox("Hide UI", &hidden)) debug_hide_ui_set(hidden);
-        HelpMarker("Hides game screen overlays, including HUD and menus. Some fades may also disappear. "
-                   "Escape always opens these settings so you can restore the UI.");
-        ImGui::SeparatorText("Screenshots");
-        PadBinding key = { PADSRC_KEY, debug_screenshot_key_get() };
-        char name[80];
-        pad_binding_label(key, name, sizeof(name));
-        ImGui::Text("Screenshot key: %s (change it in Controls)", name);
-        if (ImGui::Button("Take screenshot")) d3d8_screenshot_request();
-        ImGui::TextWrapped("%s", d3d8_screenshot_status());
-        HelpMarker("Captures the game at its render resolution without this settings menu.");
-    }
-}
-
 static int HumanSide()
 {
     int port = training_human_port();
     if (port < 0) return -1;
     return training_human_side();
-}
-
-void DrawTrainingSection()
-{
-    static int slot=0;
-    static bool loop=false;
-    TrainingStatus status;
-    training_status(&status);
-    if (!training_available()) {
-        ImGui::TextDisabled("Available only in offline Sparring.");
-        return;
-    }
-    DrawMoveInfoToggle();   /* 0.2.18: frame data (was Debug > Fight information) */
-    ImGui::SeparatorText("Dummy input recording");
-    ImGui::TextUnformatted("Record inputs as the dummy to have it play them back.");
-    HelpMarker("Record temporarily gives you control of the dummy; press Escape to finish recording "
-               "or stop playback. Each slot holds up to 10 seconds. Directions replay relative to the "
-               "dummy's facing, so forward stays forward when the fighters switch sides; positions are "
-               "not reset. Recordings last for the current Sparring session; recording "
-               "again replaces the selected slot. Guard, counter-action and counter-hit settings are in "
-               "the game's own Sparring pause menu.");
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4.0f);
-    ImGui::Combo("Slot", &slot, "1\0" "2\0" "3\0");
-    ImGui::SameLine();
-    ImGui::TextDisabled("%.1f / %.0f s", status.length[slot]/60.0f, TRAINING_MAX_FRAMES/60.0f);
-    ImGui::SameLine();
-    ImGui::Checkbox("Loop", &loop);
-    bool ready=training_can_record()!=0;
-    ImGui::BeginDisabled(!ready);
-    if (ImGui::Button("Record dummy") && training_start(TRAINING_RECORD,slot,0)) {
-        g_visible=false;
-        pad_mapping_set_menu_open(0);
-    }
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!status.length[slot]);
-    if (ImGui::Button("Play") && training_start(TRAINING_PLAY,slot,loop)) {
-        g_visible=false;
-        pad_mapping_set_menu_open(0);
-    }
-    ImGui::EndDisabled();
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button("Clear slot")) training_clear(slot);
-    if (!ready) {
-        ImGui::TextDisabled("Not available right now");
-        HelpMarker("Enter a solo Sparring fight, close the game's pause menu, and turn off Exercise "
-                   "and free camera to record or play.");
-    }
-
-    /* Second controller drives the dummy (0.1.12). */
-    ImGui::Spacing();
-    ImGui::SeparatorText("Second controller");
-    {
-        int enabled = 0, port = 1;
-        training_control_get(&enabled, &port);
-        int human = training_human_port();
-        bool tag = training_control_partner() != 0;
-        const char *who = tag ? "Partner" : "Dummy";
-        const char *cpu = tag ? "your controller" : "CPU";
-        bool on = enabled != 0;
-        if (ImGui::Checkbox(tag ? "Controller controls your tag partner###ctrl2" : "Controller controls the dummy###ctrl2", &on))
-            training_control_set(on ? 1 : 0, port);
-        HelpMarker(tag ?
-            "Tag Sparring: the chosen controller plays your tag partner while it is on point, as when "
-            "two players share a team in Tag Battle; you play the other member. Ports follow Controls > "
-            "Player N. The partner goes back to your controller whenever that controller is unplugged." :
-            "Ports follow Controls > Player N. The dummy goes back to the CPU whenever that controller is "
-            "unplugged, and while a recording plays or records.");
-        char preview[48];
-        _snprintf_s(preview, sizeof preview, _TRUNCATE, "Player %d port%s", port + 1,
-                    port == human ? " (yours)" : training_port_connected(port) ? "" : " (not connected)");
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 15.0f);
-        if (ImGui::BeginCombo("Second controller", preview)) {
-            for (int p = 0; p < 4; ++p) {
-                char item[48];
-                _snprintf_s(item, sizeof item, _TRUNCATE, "Player %d port%s", p + 1,
-                            p == human ? " (yours)" : training_port_connected(p) ? "" : " (not connected)");
-                ImGui::BeginDisabled(p == human);
-                if (ImGui::Selectable(item, p == port)) training_control_set(enabled, p);
-                ImGui::EndDisabled();
-            }
-            ImGui::EndCombo();
-        }
-        if (!enabled) ImGui::TextDisabled("%s: %s", who, cpu);
-        else if (training_control_active()) ImGui::TextDisabled("%s: Player %d controller", who, port + 1);
-        else if (port == human) ImGui::TextDisabled("%s: %s (that is your own port)", who, cpu);
-        else if (!training_port_connected(port)) ImGui::TextDisabled("%s: %s (no controller on that port)", who, cpu);
-        else if (tag) ImGui::TextDisabled("Partner: your controller until the fight is running");
-        else ImGui::TextDisabled("Dummy: CPU until the fight is running and this menu is closed");
-    }
-
-    /* Stagger Escape (0.1.12). */
-    ImGui::Spacing();
-    if (g_doa3_state_status) {   /* rollback.31: save state test */
-        ImGui::SeparatorText("Save state (test)");
-        const char *st = g_doa3_state_status == 1 ? "starting" : g_doa3_state_status == 2 ? "running" : "stopped";
-        ImGui::Text("Save state test: %s", st);
-        ImGui::BeginDisabled(g_doa3_state_status != 2);
-        if (ImGui::Button("Save state")) g_doa3_state_request = 1;
-        ImGui::SameLine();
-        if (ImGui::Button("Load state")) g_doa3_state_request = 2;
-        ImGui::EndDisabled();
-        ImGui::TextDisabled("Keyboard: F5 saves, F9 loads (also with this menu closed).");
-        ImGui::Spacing();
-    }
-    ImGui::SeparatorText("Stagger Escape");
-    ImGui::TextUnformatted("Hold how quickly each fighter recovers from a critical stun.");
-    HelpMarker("The critical-stun mash value: each input in a critical stun or guard break adds 3% (up to "
-               "100%) and every idle frame takes 1% (down to 0%); it sets how fast the stun animation "
-               "plays (0% = normal speed, 100% = double). Hold sets the value at the start of every frame, "
-               "and the game applies that frame's input on top.");
-    {
-        int human = HumanSide();
-        for (int side = 0; side < 2; ++side) {
-            int hold = 0; float value = 1.0f;
-            training_stagger_hold_get(side, &hold, &value);
-            ImGui::PushID(side);
-            /* Shown as a percentage: 1.00 (none) = 0 %, 2.00 (max) = 100 %. */
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("Fighter %d%s: %3.0f%%", side + 1,
-                        side == human ? " (you)  " : human >= 0 ? " (dummy)" : "",
-                        (training_stagger_get(side) - 1.0f) * 100.0f);
-            ImGui::SameLine();
-            bool h = hold != 0;
-            if (ImGui::Checkbox("Hold", &h)) training_stagger_hold(side, h ? 1 : 0, value);
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-            float pct = (value - 1.0f) * 100.0f;
-            if (ImGui::SliderFloat("##value", &pct, 0.0f, 100.0f, "%.0f%%"))
-                training_stagger_hold(side, hold, 1.0f + pct / 100.0f);
-            ImGui::PopID();
-        }
-    }
 }
 
 void DrawTrainingBanner()
@@ -1779,79 +1104,6 @@ void DrawTrainingBanner()
         ImGui::Text("%s dummy | Slot %d | %.1fs | Escape: stop",
             status.mode==TRAINING_RECORD ? "Recording" : "Playing",status.slot+1,status.frame/60.0f);
     ImGui::End();
-}
-
-void DrawMenu()
-{
-    const ImGuiViewport *vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
-                                   vp->WorkPos.y + vp->WorkSize.y * 0.5f),
-                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    {   float s = g_menu_scale_built ? g_menu_scale_built / 100.0f : 1.0f;
-        ImGui::SetNextWindowSize(ImVec2(560 * s, 460 * s), g_menu_resize ? ImGuiCond_Always : ImGuiCond_Appearing);
-        g_menu_resize = false; }
-
-    bool open = true;
-    bool debug_visible = false;
-    if (ImGui::Begin(DOA3_GAME_TITLE, &open, ImGuiWindowFlags_NoCollapse)) {
-        if (ImGui::BeginTabBar("##tabs")) {
-            /* 0.2.16: General first; the Online tab is hidden until online
-             * play works on this version of the game. */
-            /* 1.0.2: tab index order (L1 / R1 move through the enabled ones). */
-            auto tab = [&](int index, const char *name) {
-                ImGuiTabItemFlags f = g_tab_request == index ? ImGuiTabItemFlags_SetSelected : 0;
-                if (!ImGui::BeginTabItem(name, nullptr, f)) return false;
-                g_tab_current = index;
-                return true;
-            };
-            if (tab(0, "General")) {
-                DrawGeneralSection();
-                ImGui::EndTabItem();
-            }
-            if (tab(1, "Controls")) {
-                DrawControlsSection();
-                ImGui::EndTabItem();
-            }
-            if (tab(2, "Video")) {
-                DrawVideoSection();
-                ImGui::EndTabItem();
-            }
-            if (tab(3, "Audio")) {
-                DrawAudioSection();
-                ImGui::EndTabItem();
-            }
-            if (tab(4, "Photo Mode")) {
-                debug_visible = true;    /* the screenshot key listener lives here now */
-                DrawPhotoModeSection();
-                ImGui::EndTabItem();
-            }
-            ImGui::BeginDisabled(!training_available());
-            if (tab(5, "Sparring")) {
-                DrawTrainingSection();
-                ImGui::EndTabItem();
-            }
-            ImGui::EndDisabled();
-            /* 0.2.17: Debug is hidden unless DOA3_DEBUG=1 is set, or toggled
-             * for this session with Ctrl+Shift+D while this menu is open. */
-            if (g_debug_tab && tab(6, "Debug")) {
-                DrawDebugSection();
-                ImGui::EndTabItem();
-            }
-            g_tab_request = -1;
-
-            ImGui::EndTabBar();
-        }
-    }
-    ImGui::End();
-    if (!debug_visible || !open) g_screenshot_listening = false;
-
-    if (!open) MenuBack();
-    /* B on a pad leaves the window too (not while a binding is listened for,
-     * an item is being edited, or a popup is open). */
-    else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) && g_listening < 0 &&
-             !g_screenshot_listening && !ImGui::IsAnyItemActive() &&
-             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
-        MenuBack();
 }
 
 /* ── List menu screens (1.0.4) ──────────────────────────────────────────
@@ -1887,13 +1139,9 @@ void SaveScreen(MenuScreen scr)
 {
     int ok = 1;
     switch (scr) {
-    case SCR_DISPLAY: {
-        char v[16];
+    case SCR_DISPLAY:
         ok = video_settings_save();
-        _snprintf_s(v, sizeof v, _TRUNCATE, "%d", g_menu_scale);
-        ok = WritePrivateProfileStringA("General", "MenuScale", v, doa3_settings_ini_path()) && ok;
         break;
-    }
     case SCR_SOUND:
         ok = audio_settings_save();
         break;
@@ -1913,10 +1161,15 @@ void SaveScreen(MenuScreen scr)
     SetStatus(ok ? "Settings saved" : "Could not write doa3_settings.ini");
 }
 
+static bool OnlineMenuBack();
+static void OnlineResetSubpage();
+
 /* Leave the current screen: a list screen saves and returns to the main
  * list; the main list closes the menu. */
 void MenuBack()
 {
+    if (g_screen == SCR_ONLINE && OnlineMenuBack()) return;
+    if (g_screen == SCR_SPARRING && netboot_active()) { g_screen = SCR_ONLINE; return; }   /* 2.0.1.9 */
     /* rollback.256: a netplay game's menu is the Online screen alone (it is
      * put back each frame), so Esc closes it. Before, Esc went "back" to the
      * main list, the Online screen came back the next frame, and only B or
@@ -1939,6 +1192,7 @@ void MenuBack()
 /* Straight to the main list (the 3-second hold), saving the screen left. */
 void MenuToMain()
 {
+    if (g_screen == SCR_ONLINE) OnlineResetSubpage();
     if (g_screen_dirty) SaveScreen(g_screen);
     g_screen_dirty = false;
     g_screen = SCR_MAIN;
@@ -1952,15 +1206,9 @@ void OpenScreen(MenuScreen scr, pm::State &st)
 {
     g_screen = scr;
     g_screen_dirty = false;
+    if (scr == SCR_SOUND) g_sound_devices_dirty = true;
+    if (scr == SCR_ONLINE) OnlineResetSubpage();
     st.Reset();
-}
-
-void OpenClassic(int tab)
-{
-    g_screen = SCR_CLASSIC;
-    g_screen_dirty = false;
-    g_tab_request = tab;
-    g_menu_resize = true;    /* centred again at its size */
 }
 
 static void OnlineDefaultSelection();   /* rollback.249 */
@@ -1977,7 +1225,7 @@ void DrawMainScreen()
     }
     if (pm::Action("Display", "Window type, picture shape, internal resolution, movie range and the performance overlay."))
         OpenScreen(SCR_DISPLAY, g_pm_display);
-    if (pm::Action("Sound", "Overall volume, the game's music, effects and voice levels, and streamer mode."))
+    if (pm::Action("Sound", "Master volume, output device, the game's music, effects and voice levels, and streamer mode."))
         OpenScreen(SCR_SOUND, g_pm_sound);
     if (pm::Action("Controls", "Each player's controller, keys and buttons."))
         OpenScreen(SCR_CONTROLS, g_pm_controls);
@@ -2008,7 +1256,7 @@ void DrawDisplayScreen()
     static const char *const kWindow[] = { "Windowed", "Borderless fullscreen" };
     static const char *const kScale[]  = { "1x (480p)", "2x (960p)", "3x (1440p)", "4x (1920p)", "5x (2400p)" };
     const char *kAspect[VIDEO_ASPECT_COUNT];
-    for (int i = 0; i < VIDEO_ASPECT_COUNT; ++i) kAspect[i] = video_aspect_name(i);
+    for (int i = 0; i < VIDEO_ASPECT_COUNT; ++i) kAspect[i] = video_aspect_name(video_aspect_from_menu_index(i));
 
     pm::Begin(g_pm_display, kMenuTitle, "Display");
     int wm = video_get_window_mode();
@@ -2041,11 +1289,20 @@ void DrawDisplayScreen()
             g_screen_dirty = true;
         }
     }
-    int ar = video_get_aspect();
-    if (pm::Choice("Aspect ratio", ar, kAspect, VIDEO_ASPECT_COUNT,
+    int ar_idx = video_aspect_to_menu_index(video_get_aspect());
+    if (pm::Choice("Aspect ratio", ar_idx, kAspect, VIDEO_ASPECT_COUNT,
                    "The shape of the picture. 4:3 is the original; the wide shapes show more of each scene.")) {
-        video_set_aspect(ar);
+        video_set_aspect(video_aspect_from_menu_index(ar_idx));
         MenuPauseRefresh();
+        g_screen_dirty = true;
+    }
+    static const char *const kOverscan[VIDEO_OVERSCAN_MAX + 1] = {
+        "Off", "0.5%", "1.0%", "1.5%", "2.0%", "2.5%", "3.0%", "3.5%", "4.0%", "4.5%", "5.0%" };
+    int ov = video_get_overscan();
+    if (pm::Choice("Overscan", ov, kOverscan, VIDEO_OVERSCAN_MAX + 1,
+                   "Zooms the game picture by 0.5% to 5% to simulate CRT monitor overscan, hiding edge "
+                   "artifacts such as the original 1-pixel top and left UI gap. Menus and overlays are unaffected.")) {
+        video_set_overscan(ov);
         g_screen_dirty = true;
     }
     int sc = video_get_scale() - 1;
@@ -2079,22 +1336,15 @@ void DrawDisplayScreen()
                    "Frames per second and frame times in the corner (also L3 + Y on a controller). "
                    "For this session only."))
         TogglePerformanceOverlay();
-    int ms = g_menu_scale;
-    /* 1.0.4.26: only the Debug tab still uses the classic window */
-    if (g_debug_tab && pm::Step("Classic menu size", ms, 100, 250, 25, "%d%%",
-                 "The size of the classic window (the Debug tab) and its text.")) {
-        g_menu_scale = ms;
-        g_screen_dirty = true;
-    }
-    if (pm::Action("Reset to defaults", "Borderless fullscreen on the window's monitor, 16:9, 3x, 1x reflections, limited movie range.")) {
+    if (pm::Action("Reset to defaults", "Borderless fullscreen on the window's monitor, 16:9, overscan off, 3x, 1x reflections, limited movie range.")) {
         video_set_monitor(0);   /* rollback.369 */
         video_set_window_mode(VIDEO_BORDERLESS);
         video_set_aspect(VIDEO_ASPECT_16_9);
+        video_set_overscan(0);
         video_set_scale(3);
         video_set_movie_full_range(0);
         video_set_reflection_scale(1);
         MenuPauseRefresh();
-        g_menu_scale = 100;
         ResetPerformanceOverlay();
         g_screen_dirty = true;
         SetStatus("Display settings reset to defaults");
@@ -2103,9 +1353,82 @@ void DrawDisplayScreen()
     pm::End(g_status, kMenuVersion);
 }
 
+/* Shared playback device list for ESC -> Sound and the Spectator / Watch Replay
+ * menu. Refreshed whenever the menu or Sound screen opens (g_sound_devices_dirty)
+ * so hot-plugged USB/Bluetooth headsets appear immediately. */
+static const int kMaxOutDevs = 32;
+static char g_out_dev_specs[kMaxOutDevs + 2][AUDIO_DEVICE_NAME_MAX];
+static char g_out_dev_labels[kMaxOutDevs + 2][64];
+static const char *g_out_dev_ptrs[kMaxOutDevs + 2];
+static int g_out_dev_count = 0;
+
+static void FormatOutputDeviceLabel(const char *spec, char *out, size_t cap, bool missing)
+{
+    if (!spec || !spec[0]) {
+        _snprintf_s(out, cap, _TRUNCATE, "System Default");
+        return;
+    }
+    const char *p = spec;
+    static const char kOalPrefix[] = "OpenAL Soft on ";
+    if (strncmp(p, kOalPrefix, sizeof(kOalPrefix) - 1) == 0)
+        p += sizeof(kOalPrefix) - 1;
+    const size_t max_chars = missing ? 22 : 34;
+    size_t len = strlen(p);
+    if (len > max_chars) {
+        _snprintf_s(out, cap, _TRUNCATE, "%.*s...%s", (int)(max_chars - 3), p,
+                    missing ? " (missing)" : "");
+    } else {
+        _snprintf_s(out, cap, _TRUNCATE, "%s%s", p, missing ? " (missing)" : "");
+    }
+}
+
+static void RefreshOutputDeviceList()
+{
+    if (!g_sound_devices_dirty && g_out_dev_count > 0) return;
+    char raw[kMaxOutDevs][256];
+    int n = oal_enum_output_devices(raw, kMaxOutDevs);
+    g_out_dev_specs[0][0] = '\0';
+    FormatOutputDeviceLabel("", g_out_dev_labels[0], sizeof(g_out_dev_labels[0]), false);
+    g_out_dev_ptrs[0] = g_out_dev_labels[0];
+    g_out_dev_count = 1;
+    for (int i = 0; i < n && g_out_dev_count < kMaxOutDevs + 1; ++i) {
+        _snprintf_s(g_out_dev_specs[g_out_dev_count], sizeof(g_out_dev_specs[g_out_dev_count]), _TRUNCATE, "%s", raw[i]);
+        FormatOutputDeviceLabel(raw[i], g_out_dev_labels[g_out_dev_count], sizeof(g_out_dev_labels[g_out_dev_count]), false);
+        g_out_dev_ptrs[g_out_dev_count] = g_out_dev_labels[g_out_dev_count];
+        g_out_dev_count++;
+    }
+    char cur[AUDIO_DEVICE_NAME_MAX];
+    audio_output_device_get(cur, sizeof(cur));
+    if (cur[0]) {
+        bool found = false;
+        for (int i = 1; i < g_out_dev_count; ++i) {
+            if (strcmp(g_out_dev_specs[i], cur) == 0) { found = true; break; }
+        }
+        if (!found && g_out_dev_count < kMaxOutDevs + 2) {
+            _snprintf_s(g_out_dev_specs[g_out_dev_count], sizeof(g_out_dev_specs[g_out_dev_count]), _TRUNCATE, "%s", cur);
+            FormatOutputDeviceLabel(cur, g_out_dev_labels[g_out_dev_count], sizeof(g_out_dev_labels[g_out_dev_count]), true);
+            g_out_dev_ptrs[g_out_dev_count] = g_out_dev_labels[g_out_dev_count];
+            g_out_dev_count++;
+        }
+    }
+    g_sound_devices_dirty = false;
+}
+
+static int FindCurrentOutputDeviceIndex()
+{
+    char cur[AUDIO_DEVICE_NAME_MAX];
+    audio_output_device_get(cur, sizeof(cur));
+    for (int i = 0; i < g_out_dev_count; ++i) {
+        if (strcmp(g_out_dev_specs[i], cur) == 0) return i;
+    }
+    return 0;
+}
+
 void DrawSoundScreen()
 {
     static const char *const kChannel[3] = { "Music", "Sound effects", "Voice" };
+    RefreshOutputDeviceList();
+
     pm::Begin(g_pm_sound, kMenuTitle, "Sound");
     int volume = audio_get_volume();
     if (pm::Slider("Master volume", volume, 0, 100, 1, "%d%%",
@@ -2113,6 +1436,26 @@ void DrawSoundScreen()
                  "movies). 100% leaves the game unchanged; the default is 50%.")) {
         audio_set_volume(volume);
         g_screen_dirty = true;
+    }
+    {
+        int dev_idx = FindCurrentOutputDeviceIndex();
+        char dev_help[384];
+        const char *full_name = g_out_dev_specs[dev_idx];
+        static const char kOalPrefix[] = "OpenAL Soft on ";
+        if (full_name[0] && strncmp(full_name, kOalPrefix, sizeof(kOalPrefix) - 1) == 0)
+            full_name += sizeof(kOalPrefix) - 1;
+        if (full_name[0]) {
+            _snprintf_s(dev_help, sizeof(dev_help), _TRUNCATE,
+                        "Audio output: %s. Switches live without restarting; choose System Default to use your OS default device.",
+                        full_name);
+        } else {
+            _snprintf_s(dev_help, sizeof(dev_help), _TRUNCATE,
+                        "Playback device for game and movie audio. Switches live without restarting; System Default follows your OS default device at selection time.");
+        }
+        if (pm::Choice("Output device", dev_idx, g_out_dev_ptrs, g_out_dev_count, dev_help)) {
+            audio_output_device_set(g_out_dev_specs[dev_idx]);
+            g_screen_dirty = true;
+        }
     }
     pm::Separator();
     const bool ready = game_audio_available() != 0;
@@ -2136,13 +1479,15 @@ void DrawSoundScreen()
         g_screen_dirty = true;
     }
     if (game_audio_streamer_muting()) pm::Note("A licensed song is muted right now.");
-    if (pm::Action("Reset to defaults", "Master volume 50%, streamer mode off. The game's own levels are not changed.")) {
+    if (pm::Action("Reset to defaults", "Master volume 50%, system default output device, streamer mode off. The game's own levels are not changed.")) {
         audio_set_volume(50);
+        audio_output_device_set("");
         audio_streamer_mode_set(0);
         g_screen_dirty = true;
         SetStatus("Sound settings reset to defaults");
     }
-    if (pm::Action("Back", "Keeps your changes and goes back.") || pm::BackPressed()) MenuBack();
+    if (pm::Action("Back", "Keeps your changes and goes back.") || pm::BackPressed())
+        MenuBack();
     pm::End(g_status, kMenuVersion);
 }
 
@@ -2173,7 +1518,10 @@ DWORD WINAPI Worker(LPVOID)
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrTitle = L"Select your DEAD OR ALIVE 2 ULTIMATE disc image";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&ofn)) {
+    doa3_host_dialog_begin();   /* 2.0.1.29: in front of the game window every time */
+    const BOOL picked = GetOpenFileNameW(&ofn);
+    doa3_host_dialog_end();
+    if (!picked) {
         InterlockedExchange(&g_state, IDLE);
     } else {
         int ok;
@@ -2277,12 +1625,15 @@ DWORD WINAPI Worker(LPVOID)
     HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     memset(&ofn, 0, sizeof ofn);
     ofn.lStructSize = sizeof ofn;
-    ofn.lpstrFilter = L"DEAD OR ALIVE 3++ disc image or costumes.afs (*.xiso, *.iso, *.afs)\0*.xiso;*.iso;*.afs\0All files (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"DEAD OR ALIVE 3++ disc image, release archive or costumes.afs (*.xiso, *.iso, *.rar, *.afs)\0*.xiso;*.iso;*.rar;*.afs\0All files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = L"Select your DEAD OR ALIVE 3++ disc image or its costumes.afs";
+    ofn.lpstrTitle = L"Select your DEAD OR ALIVE 3++ disc image, release archive (.rar) or its costumes.afs";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&ofn)) {
+    doa3_host_dialog_begin();   /* 2.0.1.29: in front of the game window every time */
+    const BOOL picked = GetOpenFileNameW(&ofn);
+    doa3_host_dialog_end();
+    if (!picked) {
         InterlockedExchange(&g_state, IDLE);
     } else {
         int ok;
@@ -2352,8 +1703,8 @@ void Draw(bool busy)
     } else {
         g_remove_confirm = 0;
         if (pm::Action("Import costumes",
-                       "Imports the DEAD OR ALIVE 3++ costumes (costumes.afs) from its disc image, or from the file "
-                       "itself. They are added to the costume lists of both game versions, after any DEAD OR ALIVE 2 "
+                       "Imports the DEAD OR ALIVE 3++ costumes (costumes.afs) from its disc image, its release "
+                       "archive (.rar) or the file itself. They are added to the costume lists of both game versions, after any DEAD OR ALIVE 2 "
                        "ULTIMATE costumes. Requires 150 MB of free space in storage.",
                        !online && !busy && st != PICKING && st != COPYING, value))
             Start();
@@ -2384,19 +1735,22 @@ DWORD WINAPI Worker(LPVOID)
     HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     memset(&ofn, 0, sizeof ofn);
     ofn.lStructSize = sizeof ofn;
-    ofn.lpstrFilter = L"Xbox disc image (*.xiso, *.iso)\0*.xiso;*.iso\0All files (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"DEAD OR ALIVE 3++ disc image or release archive (*.xiso, *.iso, *.rar)\0*.xiso;*.iso;*.rar\0All files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = L"Select your DEAD OR ALIVE 3++ disc image";
+    ofn.lpstrTitle = L"Select your DEAD OR ALIVE 3++ disc image or release archive (.rar)";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&ofn)) {
+    doa3_host_dialog_begin();   /* 2.0.1.29: in front of the game window every time */
+    const BOOL picked = GetOpenFileNameW(&ofn);
+    doa3_host_dialog_end();
+    if (!picked) {
         InterlockedExchange(&g_state, IDLE);
     } else {
         int ok;
         memset(&g_prog, 0, sizeof g_prog);
         InterlockedExchange(&g_state, COPYING);
         ok = doa3pp_install(file, &g_prog, g_err, sizeof g_err);
-        fprintf(stderr, "[DOA3++] install from the disc image: %s%s\n", ok ? "done" : "failed: ", ok ? "" : g_err);
+        fprintf(stderr, "[DOA3++] install: %s%s\n", ok ? "done" : "failed: ", ok ? "" : g_err);
         fflush(stderr);
         g_ver = doa3pp_installed();
         pp3cos::g_imported = doa3pp_costumes_imported();   /* rollback.474: the image's costumes came along */
@@ -2428,7 +1782,7 @@ void Draw()
         LONG64 t = g_prog.bytes_total, d = g_prog.bytes_done;
         _snprintf_s(value, sizeof value, _TRUNCATE, "Installing (%d%%)", t > 0 ? (int)(d * 100 / t) : 0);
     } else if (st == PICKING) {
-        _snprintf_s(value, sizeof value, _TRUNCATE, "Choosing the disc image...");
+        _snprintf_s(value, sizeof value, _TRUNCATE, "Choosing the file...");
     } else if (st == REMOVED) {
         _snprintf_s(value, sizeof value, _TRUNCATE, "Removed");
     } else if (g_ver) {
@@ -2463,9 +1817,9 @@ void Draw()
     } else {
         g_remove_confirm = 0;
         if (pm::Action("Install DEAD OR ALIVE 3++",
-                       "Installs the DEAD OR ALIVE 3++ mod from its disc image, with its costumes when the image "
-                       "has them. The image's other files must be the DEAD OR ALIVE 3 (JAPAN) disc's. Requires "
-                       "600 MB of free space in storage.",
+                       "Installs the DEAD OR ALIVE 3++ mod from its disc image or its release archive (.rar), with "
+                       "its costumes when they are included. A disc image's other files must be the DEAD OR ALIVE 3 "
+                       "(JAPAN) disc's. Requires 600 MB of free space in storage.",
                        !online && st != PICKING && st != COPYING, value))
             Start();
     }
@@ -2506,6 +1860,16 @@ void DrawGameScreen()
             } else {
                 s_restart_armed = 0;
             }
+            {
+                bool sync_saves = doa3_save_sync_enabled() != 0;
+                if (pm::Toggle("Sync saves across versions", sync_saves,
+                               "At boot, if another installed game version (JAPAN, EUROPE or DEAD OR ALIVE 3++) has "
+                               "the most recently modified save, copies that whole save (unlocks, records and "
+                               "settings) over this version's and re-signs it. Takes effect at the next launch.")) {
+                    doa3_save_sync_set_enabled(sync_saves ? 1 : 0);
+                    g_screen_dirty = true;
+                }
+            }
         }
     }
     if (pm::Toggle("Pause while this menu is open", g_pause_in_menu,
@@ -2534,6 +1898,50 @@ void DrawGameScreen()
         }
         if (pm::Action("Check for updates now", "Asks GitHub for the latest release now.", st != 1, value))
             update_check_now();
+        /* 2.1.0.86: download and install it from here (update_install.h) */
+        const int ist = update_install_state();
+        if (st == 3 || ist == UPDATE_INSTALL_READY) {
+            char line[96], label[64];
+            const char *why = "";
+            if (ist == UPDATE_INSTALL_DOWNLOADING || ist == UPDATE_INSTALL_VERIFYING) {
+                unsigned long long done = 0, total = 0;
+                update_install_progress(&done, &total);
+                if (ist == UPDATE_INSTALL_VERIFYING)
+                    _snprintf_s(line, sizeof line, _TRUNCATE, "Checking...");
+                else if (total)
+                    _snprintf_s(line, sizeof line, _TRUNCATE, "%.1f / %.1f MB",
+                                done / 1048576.0, total / 1048576.0);
+                else
+                    _snprintf_s(line, sizeof line, _TRUNCATE, "%.1f MB", done / 1048576.0);
+                if (pm::Action("Cancel the download", "Stops downloading the update.",
+                               ist == UPDATE_INSTALL_DOWNLOADING, line))
+                    update_install_cancel();
+            } else if (ist == UPDATE_INSTALL_READY) {
+                _snprintf_s(label, sizeof label, _TRUNCATE, "Restart and update to %s", update_install_version());
+                const bool online = netboot_active() != 0;
+                if (pm::Action(label,
+                               online ? "Not during an online session. The update installs when you quit."
+                                      : "Closes the game, installs the update and starts the new version. "
+                                        "Otherwise it installs the next time you quit.",
+                               !online, "Ready")) {
+                    update_install_request_restart();
+                    HWND hwnd = d3d8_GetHWND();
+                    if (hwnd) PostMessageA(hwnd, WM_CLOSE, 0, 0);
+                }
+            } else {
+                const bool can = update_install_can_start(&why) != 0;
+                _snprintf_s(label, sizeof label, _TRUNCATE, "Download and install %s", update_check_latest());
+                const char *value = ist == UPDATE_INSTALL_FAILED ? "Failed" : (can ? "" : "Unavailable");
+                if (pm::Action(label,
+                               ist == UPDATE_INSTALL_FAILED ? update_install_message()
+                               : can ? "Downloads the update in the background (checked against its published "
+                                       "checksum and signature). You can keep playing; it installs when you "
+                                       "restart or quit."
+                                     : why,
+                               can, value))
+                    update_install_start();
+            }
+        }
         if (st == 3 && pm::Action("Open the release page", "Opens the new release's page in your browser."))
             ShellExecuteA(NULL, "open", update_check_url(), NULL, NULL, SW_SHOWNORMAL);
     }
@@ -2556,21 +1964,17 @@ void DrawGameScreen()
     pm::Heading("Logging");
     bool on = doa3_log_enabled() != 0;
     if (pm::Toggle("Write log files", on,
-                   "Writes doa3_log.txt next to the game, for bug reports. Takes effect at the next launch.")) {
+                   "Writes doa3_log.txt next to the game for bug reports, or doa3_netplay_log.txt during online "
+                   "play. Starts as soon as it is switched on.")) {
         doa3_log_set_enabled(on ? 1 : 0);
         g_screen_dirty = true;
     }
-    if (pm::Action("Create a trace file",
-                   "Records the next frame's graphics commands (mtrace_manual_*.txt) and a screenshot "
-                   "(aa_*.bmp) in the Diagnostics folder next to the game, for a visual bug on screen now. "
-                   "The folder is emptied at the next launch, so send the files before restarting.")) {
-        InterlockedExchange(&g_doa3_trace_request, 1);
-        SetStatus("The next frame will be traced to the Diagnostics folder");
-    }
+    /* 2.1.0.72 (Matt): Create a trace file moved to Debug > Diagnostics. */
 
-    if (pm::Action("Reset to defaults", "Pausing off, update checks on, every dip switch off, log files off.")) {
+    if (pm::Action("Reset to defaults", "Pausing off, save sync off, update checks on, every dip switch off, log files off.")) {
         g_pause_in_menu = false;
         SetMenuPause(false);
+        doa3_save_sync_set_enabled(0);
         doa3_log_set_enabled(0);
         update_check_set_enabled(1);
         dip_reset();
@@ -3006,14 +2410,25 @@ static void Tag3PP(float x, float y)
     TextC(F.head, 14, x + 20, y + 3, Col(255, 255, 255), "3++");
 }
 /* rollback.432/433/445 (Matt): a room's game, like the 2U tag: JPN, EUR or 3++ */
+/* 2.0.1.30: a tag at any size, h tall (22 is the list's), its text ts;
+ * returns its width */
+static float TagBox(float x, float y, float h, float ts, const char *t, int alpha = 255)
+{
+    const float k = h / 22.0f;
+    float w = TextW(F.head, ts, t) + 16 * k;
+    if (w < 40 * k) w = 40 * k;
+    F.dl->AddRectFilled(P(x, y), P(x + w, y + h), Col(40, 70, 130, 220 * alpha / 255), S(4 * k));
+    TextC(F.head, ts, x + w * 0.5f, y + 3 * k, Col(255, 255, 255, alpha), t);
+    return w;
+}
 static float TagVariant(float x, float y, int v)
 {
-    const char *t = v >= 0 && v < LOBBY_VARIANTS ? lobby_variant_tags[v] : "?";
-    float w = TextW(F.head, 14, t) + 16;
-    if (w < 40) w = 40;
-    F.dl->AddRectFilled(P(x, y), P(x + w, y + 22), Col(40, 70, 130, 220), S(4));
-    TextC(F.head, 14, x + w * 0.5f, y + 3, Col(255, 255, 255), t);
-    return w;
+    return TagBox(x, y, 22, 14, v >= 0 && v < LOBBY_VARIANTS ? lobby_variant_tags[v] : "?");
+}
+/* 2.0.1.30 (Matt): a game version's tag, as the room list shows its rooms' */
+static const char *VersionTagText(int v)
+{
+    return lobby_variant_tags[v == DOA3_VERSION_PLUS ? LOBBY_VARIANT_3PP : v == DOA3_VERSION_PAL ? LOBBY_VARIANT_32 : LOBBY_VARIANT_31];
 }
 /* rollback.463 (Matt): the room / netplay / watching / replay screens use
  * smaller buttons; their label size, set while those screens draw */
@@ -3058,7 +2473,8 @@ static bool Button(const char *id, float x, float y, float w, float h, const cha
 /* rollback.387 (Matt): the viewer's buttons show symbols, drawn (the menu
  * fonts have no such glyphs; SymButton): restart (a looping arrow), pause (||), play
  * (>), fast forward (>>), one frame (|>). Colors as Button's label. */
-enum { ICON_RESTART, ICON_PAUSE, ICON_PLAY, ICON_FF, ICON_STEP, ICON_CAMERA, ICON_UI_ON, ICON_UI_OFF };   /* rollback.388: camera, UI */
+enum { ICON_RESTART, ICON_PAUSE, ICON_PLAY, ICON_FF, ICON_STEP, ICON_CAMERA, ICON_UI_ON, ICON_UI_OFF,   /* rollback.388: camera, UI */
+       ICON_AUDIO, ICON_CONN };   /* 2.1.0.75 (Matt): the sound settings, the info bar. 2.1.0.76: a speaker, a circled i */
 static bool SymButton(const char *id, float x, float y, float w, float h, int icon, std::function<void()> act,
                        bool enabled = true, bool accent = false)
 {
@@ -3099,6 +2515,23 @@ static bool SymButton(const char *id, float x, float y, float w, float h, int ic
         if (icon == ICON_UI_ON) dl->AddRectFilled(P(cx - hs, cy - hs), P(cx + hs, cy + hs), c, S(r * 0.2f));
         else dl->AddRect(P(cx - hs, cy - hs), P(cx + hs, cy + hs), c, S(r * 0.2f), 0, S(r * 0.18f));
         TextC(F.label, r * 1.3f, cx, cy - r * 1.3f * 0.62f, icon == ICON_UI_ON ? (sel ? GlowCol() : Col(0, 0, 0, 230)) : c, "UI");
+        break;
+    }
+    case ICON_AUDIO: {   /* 2.1.0.76 (Matt, from Gultigargar): a speaker, its cone and two sound waves */
+        const float bl = cx - r * 1.25f, cb = cx - r * 0.7f, ct = cx + r * 0.05f, th = r * 0.2f;
+        dl->AddRectFilled(P(bl, cy - r * 0.4f), P(cb, cy + r * 0.4f), c);
+        dl->AddQuadFilled(P(cb, cy - r * 0.4f), P(ct, cy - r), P(ct, cy + r), P(cb, cy + r * 0.4f), c);
+        for (int k = 1; k <= 2; ++k) {
+            dl->PathArcTo(P(ct, cy), S(r * (0.15f + 0.45f * k)), -0.8f, 0.8f, 12);
+            dl->PathStroke(c, 0, S(th));
+        }
+        break;
+    }
+    case ICON_CONN: {    /* 2.1.0.76 (Matt): information, a circled i (was two arrows) */
+        const float rr = r * 1.15f, th = r * 0.18f, bw = r * 0.13f;
+        dl->AddCircle(P(cx, cy), S(rr), c, 28, S(th));
+        dl->AddCircleFilled(P(cx, cy - r * 0.52f), S(r * 0.15f), c, 12);
+        dl->AddRectFilled(P(cx - bw, cy - r * 0.22f), P(cx + bw, cy + r * 0.62f), c);
         break;
     }
     case ICON_RESTART: {
@@ -3365,20 +2798,27 @@ static void End()
         ImVec2 cc((c.a.x + c.b.x) * 0.5f, (c.a.y + c.b.y) * 0.5f);
         int best = -1;
         float best_d = FLT_MAX;
-        for (int i = 0; i < n; ++i) {
-            if (i == cur) continue;
-            const Item &t = F.items[i];
-            ImVec2 tc((t.a.x + t.b.x) * 0.5f, (t.a.y + t.b.y) * 0.5f);
-            float dx = tc.x - cc.x, dy = tc.y - cc.y, d;
-            if (F.up || F.down) {
-                if (F.up ? dy >= -1 : dy <= 1) continue;
-                d = fabsf(dy) + fabsf(dx) * 2.5f;
-            } else {
-                if (fabsf(dy) > (c.b.y - c.a.y) * 0.6f) continue;   /* along the same line */
-                if (F.left ? dx >= -1 : dx <= 1) continue;
-                d = fabsf(dx);
+        for (int pass = 0; pass < ((F.left || F.right) ? 2 : 1) && best < 0; ++pass) {
+            for (int i = 0; i < n; ++i) {
+                if (i == cur) continue;
+                const Item &t = F.items[i];
+                ImVec2 tc((t.a.x + t.b.x) * 0.5f, (t.a.y + t.b.y) * 0.5f);
+                float dx = tc.x - cc.x, dy = tc.y - cc.y, d;
+                if (F.up || F.down) {
+                    if (F.up ? dy >= -1 : dy <= 1) continue;
+                    d = fabsf(dy) + fabsf(dx) * 2.5f;
+                } else {
+                    if (F.left ? dx >= -1 : dx <= 1) continue;
+                    if (pass == 0) {
+                        if (fabsf(dy) > (c.b.y - c.a.y) * 0.6f) continue;   /* along the same line */
+                        d = fabsf(dx);
+                    } else {
+                        if (fabsf(dx) <= fabsf(dy) * 0.5f) continue;        /* cross-column fallback (e.g. room Kick buttons) */
+                        d = fabsf(dx) + fabsf(dy) * 2.5f;
+                    }
+                }
+                if (d < best_d) { best_d = d; best = i; }
             }
-            if (d < best_d) { best_d = d; best = i; }
         }
         if (best >= 0) g_op_sel = F.items[best].id;
     }
@@ -3417,12 +2857,30 @@ static void EntryTyped(const char *allowed, int max, bool upper)
     if (osc::F.paste) { const char *clip = ImGui::GetClipboardText(); EntryAdd(allowed, max, clip, upper); }
 }
 
+/* Joining or creating a room needs a player name. Without one, the name page
+ * opens first; saving it continues to where the player was going, and
+ * leaving the name page any other way drops that. */
+static std::function<void()> g_after_name;
+static const char *g_after_name_why = "";
+
 static void OpGo(OnlinePage p)
 {
+    if (p != OP_NAME) g_after_name = nullptr;
     g_op = p;
+    g_op_typing = false;
     g_op_problem[0] = 0;
     g_op_sel.clear();
     lobby_clear_message();
+}
+
+static bool HaveName() { return lobby_name()[0] != 0; }
+static void WithName(const char *why, std::function<void()> then)
+{
+    if (HaveName()) { then(); return; }
+    g_op_text[0] = 0;
+    OpGo(OP_NAME);
+    g_after_name = std::move(then);
+    g_after_name_why = why;
 }
 
 /* rollback.249: the Online screen opens on Create room */
@@ -3430,6 +2888,13 @@ static void OnlineDefaultSelection() { if (g_op == OP_MAIN) g_op_sel = "act:crea
 
 static void OpConnect(uint32_t session, const char *code, int mode, bool priv, const char *name, int version = -1)
 {
+    if (mode == LOBBY_JOIN && !HaveName()) {
+        std::string c = code ? code : "", n = name ? name : "";
+        WithName("Set your player name before you join a room.", [session, c, mode, priv, n, version] {
+            OpConnect(session, c.c_str(), mode, priv, n.c_str(), version);
+        });
+        return;
+    }
     /* rollback.445: a room of another installed version: the restarts for it
      * run that version, and the lobby hears that variant first */
     netboot_set_session_version(version);
@@ -3484,17 +2949,20 @@ static void PageName()
         if (!nm[0]) { _snprintf_s(g_op_problem, sizeof g_op_problem, _TRUNCATE, "Type a name first."); return; }
         lobby_set_name(nm);
         SetStatus("Name saved");
+        std::function<void()> next = std::move(g_after_name);
         OpGo(OP_MAIN);
+        if (next) next();
     };
     if (F.done) save();
     TextC(F.title, 44, 640, 90, Col(255, 255, 255), "YOUR NAME");
-    TextC(F.text, 20, 640, 150, kDim, "What others see in the lobby.");
+    if (g_after_name) TextC(F.text, 20, 640, 150, kWarn, g_after_name_why);
+    else TextC(F.text, 20, 640, 150, kDim, "What others see in the lobby.");
     Boxes(640, 200, g_op_text, LOBBY_NAME_LEN, 54, true);
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadL3, false)) g_name_caps = !g_name_caps;   /* rollback.249 */
     Keypad(g_name_caps ? kNamePad : kNamePadLower, 13, 640, 300, 52, [](char c) { char s[2] = { c, 0 }; EntryAdd(kNameChars, LOBBY_NAME_LEN, s, false); },
            EntryDel, save, [] { g_name_caps = !g_name_caps; }, g_name_caps);
     if (g_op_problem[0]) TextC(F.text, 18, 640, 600, kBad, g_op_problem);
-    static const char *const hk[] = { "Type", "letters", "Backspace", "delete", "Enter", "save", "Esc", "close" };
+    static const char *const hk[] = { "Type", "letters", "Backspace", "delete", "Enter", "save", "Esc", "cancel" };
     static const char *const hp[] = { "A", "type", "X", "delete", "L3", "caps", "Start", "save", "B", "cancel" };
     Hints(F.pad ? hp : hk, F.pad ? 5 : 4);
     if (F.back) OpGo(OP_MAIN);
@@ -3519,7 +2987,7 @@ static void PageCode()
     Keypad(kCodeChars, 11, 640, 320, 56, [](char c) { char s[2] = { c, 0 }; EntryAdd(kCodeChars, LOBBY_CODE_LEN, s, true); },
            EntryDel, nullptr);
     if (g_op_problem[0]) TextC(F.text, 18, 640, 560, kBad, g_op_problem);
-    static const char *const hk[] = { "Type", "the code", "Ctrl+V", "paste", "Backspace", "delete", "Esc", "close" };
+    static const char *const hk[] = { "Type", "the code", "Ctrl+V", "paste", "Backspace", "delete", "Esc", "back" };
     static const char *const hp[] = { "A", "type", "X", "delete", "Y", "paste", "B", "back" };
     Hints(F.pad ? hp : hk, 4);
     if (F.back) OpGo(OP_MAIN);
@@ -3636,7 +3104,7 @@ static void PagePin()
     }
     Button("pin:submit", 490, 420, 300, 56, "Submit", go, true, true);
     if (g_op_problem[0]) TextC(F.text, 18, 640, 500, kBad, g_op_problem);
-    static const char *const hk[] = { "Up/Down", "digit", "Left/Right", "move", "Enter", "submit", "Esc", "close" };
+    static const char *const hk[] = { "Up/Down", "digit", "Left/Right", "move", "Enter", "submit", "Esc", "back" };
     static const char *const hp[] = { "Up/Down", "digit", "Left/Right", "move", "A", "to Submit", "B", "back" };
     Hints(F.pad ? hp : hk, 4);
     if (F.back) OpGo(OP_MAIN);
@@ -3715,10 +3183,25 @@ static int TypeIcon(int type)
 /* rollback.465 (Matt): Y on the open room brings this page back as Room
  * options: Done in place of Create room, and no fewer players than are in */
 static bool g_room_edit;
+static bool g_create_pin_show;
+/* 2.0.1.21: the GAME VERSION chosen on Create room (DOA3_VERSION_*; -1 the
+ * running one), and the version the open room was made with */
+static int g_create_version = -1, g_room_version = -1;
+/* the version row's pictures. 2.0.1.30 (Matt): the room list's tags (JPN,
+ * 3++) in place of Japan's flag and a boxed "++", which read as the
+ * player's country; centred on (cx, cy), h tall */
+static void VersionMark(int v, float cx, float cy, float h, int alpha)
+{
+    using namespace osc;
+    const char *t = VersionTagText(v);
+    const float ts = h * 14 / 22.0f, k = h / 22.0f;
+    float w = TextW(F.head, ts, t) + 16 * k;
+    if (w < 40 * k) w = 40 * k;
+    TagBox(cx - w * 0.5f, cy - h * 0.5f, h, ts, t, alpha);
+}
 static void PageCreate()
 {
     using namespace osc;
-    static bool s_pin_show;
     bool priv = netplay_host_private() != 0;
     int type = netplay_room_type(), players = netplay_room_players();
     int min_players = 2;
@@ -3802,16 +3285,50 @@ static void PageCreate()
         }
     };
     auto clicked_left = [](float xmid) { return F.mouse.x < P(xmid, 0).x; };
+    /* 2.0.1.21 (Matt): with DEAD OR ALIVE 3++ installed too, a GAME VERSION
+     * row (JAPAN or ++); the players and the room types shrink to 0.8 to
+     * make room for it, and nothing below them moves. 2.0.1.22 (Matt): the
+     * row is the first on the page, and starts on the version the game was
+     * started with (offline), not the one running. Left / Right pick JAPAN or
+     * ++ as they pick Public or Private. The room's version can be chosen
+     * when it is created; Room options show it locked (the lobby has it). */
+    const bool ver_row = doa3pp_installed() != nullptr;
+    const float zs = ver_row ? 0.8f : 1.0f;   /* the players' and room types' pictures */
+    const int run_ver = doa3_version_running();
+    int ver = g_room_edit ? (g_room_version >= 0 ? g_room_version : run_ver)
+                          : (ver_row && g_create_version >= 0 ? g_create_version : doa3_version_home());
+    if (ver != DOA3_VERSION_PLUS) ver = DOA3_VERSION_JAPAN;
+    if (ver_row) {
+        TextC(F.head, 16, 640, 82, kDim, "GAME VERSION");
+        const bool can = !g_room_edit;
+        /* 2.0.1.23 (Matt): the page opens with the chosen version selected
+         * (it opened on JAPAN, glowing beside a chosen ++) */
+        if (can && g_op_sel.empty()) g_op_sel = ver == DOA3_VERSION_PLUS ? "create:plus" : "create:japan";
+        if (can && !g_pin_edit && !F.modal && (Selected("create:japan") || Selected("create:plus")) && (F.left || F.right)) {
+            g_create_version = F.right ? DOA3_VERSION_PLUS : DOA3_VERSION_JAPAN;
+            g_op_sel = F.right ? "create:plus" : "create:japan";
+            ver = g_create_version;
+            F.left = F.right = false;
+        }
+        const float bw = 150, bh = 38, by = 100;
+        static const int kVer[2] = { DOA3_VERSION_JAPAN, DOA3_VERSION_PLUS };
+        for (int i = 0; i < 2; ++i) {
+            const int v = kVer[i];
+            const float bx = i ? 647.0f : 633.0f - bw;
+            Button(i ? "create:plus" : "create:japan", bx, by, bw, bh, "", [v] { g_create_version = v; }, can, ver == v);
+            VersionMark(v, bx + bw * 0.5f, by + bh * 0.5f, 28, can || ver == v ? 255 : 110);
+        }
+    }
     {   /* the players: 2 -> 3 -> 4 -> 2 */
         char head[24];
         _snprintf_s(head, sizeof head, _TRUNCATE, "PLAYERS: %d", players);
-        TextC(F.head, 16, 640, 92, kDim, head);
+        TextC(F.head, 16, 640, ver_row ? 148.0f : 92.0f, kDim, head);
         auto set_players = [type, four_ok, min_players](int n) {
             if (n < min_players) n = 4;   /* rollback.465: in Room options, not below the players in */
             if (n > 4) n = min_players;
             netplay_set_room_kind(n >= 3 && !four_ok(type) ? LOBBY_TYPE_FREEPLAY : type, n);   /* rollback.334 */
         };
-        const float x0 = 248, x1 = 1032, y0 = 112, y1 = 210;
+        const float x0 = 248, x1 = 1032, y0 = ver_row ? 166.0f : 112.0f, y1 = ver_row ? 242.0f : 210.0f;
         bool sel = take("create:players", x0, y0, x1, y1, [players, set_players] { set_players(players + 1); });
         if (sel && F.clicked && F.mouse.y >= P(0, y0).y && F.mouse.y < P(0, y1).y) {   /* the arrows' ends */
             if (clicked_left(x0 + 90)) F.pending = [players, set_players] { set_players(players - 1); };
@@ -3827,7 +3344,7 @@ static void PageCreate()
         static int s_shown = 0;
         static double s_pop[4];
         static float s_x[4];
-        const float step = 164;
+        const float step = 164 * zs;
         for (int k = 0; k < players; ++k) {
             float tx = 640 + (k - (players - 1) * 0.5f) * step;
             if (k >= s_shown) { s_pop[k] = s_shown ? now : -1.0; s_x[k] = tx; }
@@ -3839,6 +3356,7 @@ static void PageCreate()
         for (int k = 0; k < players; ++k) {
             float t = (float)((now - s_pop[k]) / 0.18), sc = 1.0f;
             if (t < 1.0f) { float u = (t < 0 ? 0 : t) - 1.0f; sc = 1.0f + 2.7f * u * u * u + 1.7f * u * u; }   /* a little past full size */
+            sc *= zs;
             float cx = s_x[k], hw = 62 * sc, hh = 41.5f * sc;   /* the front view: 212 x 142 of the 256 x 256 picture */
             if (pad.id)
                 F.dl->AddImage(ImTextureRef(pad.id), P(cx - hw, cy - hh), P(cx + hw, cy + hh), ImVec2(0, 0), ImVec2(212 / 256.0f, 142 / 256.0f));
@@ -3858,7 +3376,7 @@ static void PageCreate()
     {   /* the room type: a carousel, the chosen one in the middle, the rest
          * smaller and fading out to the ends; types a room this size cannot
          * have are dimmed and skipped */
-        TextC(F.head, 16, 640, 222, kDim, "ROOM TYPE");
+        TextC(F.head, 16, 640, ver_row ? 250.0f : 222.0f, kDim, "ROOM TYPE");
         static const int kRing[] = { LOBBY_TYPE_FREEPLAY, LOBBY_TYPE_SINGLES, LOBBY_TYPE_TAG,   /* Matt's order: */
                                      LOBBY_TYPE_SPARRING, LOBBY_TYPE_TIMEATTACK, LOBBY_TYPE_SURVIVAL };   /* the two-player ones last */
         const int nr = (int)(sizeof kRing / sizeof kRing[0]);
@@ -3871,7 +3389,7 @@ static void PageCreate()
                 if (ok(t)) { netplay_set_room_kind(t, players); return; }
             }
         };
-        const float x0 = 248, x1 = 1032, y0 = 242, y1 = 378;
+        const float x0 = 248, x1 = 1032, y0 = ver_row ? 268.0f : 242.0f, y1 = 378.0f;
         bool sel = take("create:type", x0, y0, x1, y1, [step_to] { step_to(1); });
         if (sel && !g_pin_edit && (F.left || F.right)) {
             int dir = F.right ? 1 : -1;
@@ -3887,7 +3405,7 @@ static void PageCreate()
         s_pos += d * (dt * 12 > 1 ? 1 : dt * 12);
         if (s_pos < 0) s_pos += nr;
         if (s_pos >= nr) s_pos -= nr;
-        const float sp = 150, cxm = 640, cym = 292;
+        const float sp = 150 * zs, cxm = 640, cym = ver_row ? 312.0f : 292.0f;
         int pick = -1;
         float pick_d = FLT_MAX;
         for (int pass = 0; pass < 2; ++pass)   /* the far ones first, the middle one on top */
@@ -3897,7 +3415,7 @@ static void PageCreate()
                 while (off < -nr * 0.5f) off += nr;
                 float ao = fabsf(off);
                 if ((pass == 0) != (ao >= 0.5f) || ao > 2.6f) continue;
-                float sc = 1.0f - 0.24f * (ao < 2 ? ao : 2.0f);
+                float sc = (1.0f - 0.24f * (ao < 2 ? ao : 2.0f)) * zs;
                 float fade = ao < 1.4f ? 1.0f : 1.0f - (ao - 1.4f) / 1.2f;
                 if (fade <= 0) continue;
                 int t = kRing[i];
@@ -3987,7 +3505,7 @@ static void PageCreate()
         Button("create:pin", bx - 8, 472, bw + 16, box + 8, "", [] {
             if (g_pin_edit) PinEditEnd(true); else PinEditBegin();
         });
-        DigitSlots(0, bx, 476, box, gap, g_op_hostpin, g_pin_edit ? g_pin_digit : -1, !s_pin_show && !g_pin_edit);   /* rollback.365 */
+        DigitSlots(0, bx, 476, box, gap, g_op_hostpin, g_pin_edit ? g_pin_digit : -1, !g_create_pin_show && !g_pin_edit);   /* rollback.365 */
         if (g_pin_edit) {   /* the arrows over the digit being set; the mouse may click them or a digit */
             float x = bx + g_pin_digit * (box + gap), cx = x + box * 0.5f;
             ImU32 c = kAccent;
@@ -4008,7 +3526,7 @@ static void PageCreate()
             }
         }
         float sx = bx - 8 + bw + 16 + 28;
-        Button("create:show", sx, 476, 160, 56, s_pin_show ? "Hide" : "Show", [] { s_pin_show = !s_pin_show; });
+        Button("create:show", sx, 476, 160, 56, g_create_pin_show ? "Hide" : "Show", [] { g_create_pin_show = !g_create_pin_show; });
         Toggle("create:replay", rx, 476, 56, rl, rp, [rp] {   /* rollback.246: a switch */
             netplay_set_replay_private(rp ? 0 : 1);
             netplay_settings_save();
@@ -4017,9 +3535,9 @@ static void PageCreate()
               g_pin_edit ? "Up / Down change the digit, Left / Right move, or type the digits; A / Enter keeps the PIN." :
               rp ? "A / Enter on the PIN changes it. Private replay: spectators and replay viewers need the PIN too."
                  : "A / Enter on the PIN changes it. Anyone may watch the match and its replay; only players need the PIN.");
-        if (!g_pin_edit && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) s_pin_show = !s_pin_show;
+        if (!g_pin_edit && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) g_create_pin_show = !g_create_pin_show;
     }
-    Button("create:go", 440, 588, 400, 42, g_room_edit ? "Done" : "Create room", [] {
+    Button("create:go", 440, 588, 400, 42, g_room_edit ? "Done" : "Create room", [ver, run_ver] {
         PinEditEnd(true);
         if (netplay_host_private() && PinValue(g_op_hostpin) < 0) { SetStatus("Set a 4-digit PIN first"); return; }
         if (g_room_edit) {   /* rollback.465: the open room takes the new options */
@@ -4029,7 +3547,17 @@ static void PageCreate()
             OpGo(OP_MAIN);
             return;
         }
-        netplay_host(netplay_port());
+        lobby_announce_next_host();     /* 2.0.1.36: a public room is told to the games offline (server 6) */
+        netplay_host(netplay_port());   /* (resets the room's version to the running one) */
+        g_room_version = ver;
+        if (ver != run_ver) {   /* 2.0.1.21: a room of the other installed version: the lobby
+                                 * lists it as that version, and the restart into the match
+                                 * runs it, as joining such a room does (OpConnect) */
+            netboot_set_session_version(ver);
+            lobby_set_variant(ver == DOA3_VERSION_PLUS ? LOBBY_VARIANT_3PP : LOBBY_VARIANT_31);
+            fprintf(stderr, "[ONLINE] hosting a %s room\n", doa3_version_title(ver));
+            fflush(stderr);
+        }
         SetStatus("Opening a room...");
         OpGo(OP_MAIN);
     }, true, true);
@@ -4037,7 +3565,10 @@ static void PageCreate()
      * took Down from the room types past Public / Private to Create room) */
     if (!g_pin_edit && !F.modal && (F.up || F.down)) {
         const char *to = nullptr, *who = priv ? "create:private" : "create:public";
-        if (Selected("create:players") && F.down) to = "create:type";
+        /* 2.0.1.22: the version row above the players */
+        const char *vrow = ver_row && !g_room_edit ? (ver == DOA3_VERSION_PLUS ? "create:plus" : "create:japan") : nullptr;
+        if (Selected("create:japan") || Selected("create:plus")) { if (F.down) to = "create:players"; }
+        else if (Selected("create:players")) to = F.down ? "create:type" : vrow;
         else if (Selected("create:type")) to = F.up ? "create:players" : who;
         else if ((Selected("create:public") || Selected("create:private")) && F.up) to = "create:type";
         else if ((Selected("create:public") || Selected("create:private")) && F.down) to = priv ? "create:pin" : "create:go";   /* rollback.364 */
@@ -4045,7 +3576,7 @@ static void PageCreate()
         if (to) { g_op_sel = to; F.up = F.down = false; }
     }
     if (g_pin_edit) {
-        static const char *const hk[] = { "Up/Down", "change", "0-9", "type", "Enter", "keep", "Esc", "close" };
+        static const char *const hk[] = { "Up/Down", "change", "0-9", "type", "Enter", "keep", "Esc", "undo" };
         static const char *const hp[] = { "Up/Down", "change", "Left/Right", "digit", "A", "keep", "B", "undo" };
         Hints(F.pad ? hp : hk, 4);
     } else {
@@ -4055,8 +3586,11 @@ static void PageCreate()
         static const char *const hpp[] = { "Left/Right", "players", "Up/Down", "choose", "B", "back" };
         static const char *const hkt[] = { "Left/Right", "room type", "Up/Down", "choose", "Backspace", "back" };   /* rollback.345 */
         static const char *const hpt[] = { "Left/Right", "room type", "Up/Down", "choose", "B", "back" };
+        static const char *const hkv[] = { "Left/Right", "game version", "Up/Down", "choose", "Backspace", "back" };   /* 2.0.1.21 */
+        static const char *const hpv[] = { "Left/Right", "game version", "Up/Down", "choose", "B", "back" };
         if (Selected("create:players")) Hints(F.pad ? hpp : hkp, 3);
         else if (Selected("create:type")) Hints(F.pad ? hpt : hkt, 3);
+        else if (Selected("create:japan") || Selected("create:plus")) Hints(F.pad ? hpv : hkv, 3);
         else Hints(F.pad ? hp : hk, F.pad ? 4 : 3);
     }
     if (g_pin_edit) {   /* the editor keeps the selection; a click elsewhere keeps the PIN */
@@ -4067,7 +3601,7 @@ static void PageCreate()
         else g_op_sel = "create:pin";
     }
     if (back) {
-        s_pin_show = false;
+        g_create_pin_show = false;
         if (g_room_edit) { netplay_host_update_lobby(); g_room_edit = false; }   /* rollback.465: Back keeps the changes too */
         OpGo(OP_MAIN);
     }
@@ -4205,13 +3739,27 @@ static void PageMain(const lobby_info &li, const npl_status &nl)
      * name in one row (the input delay is on the room's page now) */
     /* rollback.225: both always pressable; without the lobby a room still opens (listed once it answers, and
      * its direct code works meanwhile), and a code says why it cannot be used */
-    Button("act:create", 60, 140, 278, 58, "Create room", [] { g_op_hostpin[0] = 0; OpGo(OP_CREATE); });
+    Button("act:create", 60, 140, 278, 58, "Create room", [] {
+        WithName("Set your player name before you create a room.", [] {
+            g_op_hostpin[0] = 0;
+            g_create_version = -1;   /* 2.0.1.22: the version row starts on the version started with */
+            OpGo(OP_CREATE);
+        });
+    });
     bool online = li.online;
     Button("act:code", 354, 140, 278, 58, "Enter code", [online] {
         if (!online) { SetStatus("The lobby is not reachable, so room codes cannot be used now."); return; }
-        g_op_text[0] = 0; OpGo(OP_CODE);
+        WithName("Set your player name before you join a room.", [] { g_op_text[0] = 0; OpGo(OP_CODE); });
     });
     Button("act:replays", 648, 140, 278, 58, "Replays", [] { OpGo(OP_REPLAYS); });   /* rollback.244: was More; rollback.349: no icon (the only one in the row) */
+    {   /* 2.0.1.36 (Matt): offline, a notice when someone makes a public room */
+        const char *lab = "NOTIFICATIONS";
+        bool on = netplay_notifications() != 0;
+        Toggle("notify", 1220 - ToggleW(lab), 86, 44, lab, on, [on] {
+            netplay_set_notifications(on ? 0 : 1);
+            netplay_settings_save();
+        });
+    }
     {   /* the name (was a chip at the top right) */
         char who[48];
         const char *nm = lobby_name();
@@ -4253,9 +3801,16 @@ static void PageMain(const lobby_info &li, const npl_status &nl)
         auto rank = [](int st) { return st == 1 ? 0 : st == 2 ? 1 : st == 3 ? 2 : 3; };
         bool oa = a->variant != LOBBY_VARIANT_UNKNOWN && a->variant != LOBBY_VARIANT_THIS,
              ob = b->variant != LOBBY_VARIANT_UNKNOWN && b->variant != LOBBY_VARIANT_THIS;   /* rollback.432: other games last */
-        if (oa != ob) return ob;
+        /* 2.0.1.25 (Matt): the status first, so every open room shows first
+         * whatever its version; within each status the running version's
+         * rooms first */
+        /* 2.0.1.32 (Matt): then public rooms before private ones (most players
+         * have no PIN), then the version, then the type; ties keep the
+         * server's order (oldest room first) */
         int ra = rank(a->state), rb = rank(b->state);
         if (ra != rb) return ra < rb;
+        if ((a->priv != 0) != (b->priv != 0)) return b->priv != 0;
+        if (oa != ob) return ob;
         return a->type < b->type;
     });
     {   char cnt[64];
@@ -4267,16 +3822,38 @@ static void PageMain(const lobby_info &li, const npl_status &nl)
     const float tx = 60, tw = 1160, ty = 280, rh = 44;
     Text(F.head, 16, tx + 118, ty, kDim, "HOST");   /* rollback.360: after the lock's column; rollback.448: and the game's tag */
     Text(F.head, 16, tx + 380, ty, kDim, "TYPE");
-    Text(F.head, 16, tx + 660, ty, kDim, "STATUS");
-    Text(F.head, 16, tx + 940, ty, kDim, "WATCHING");
+    Text(F.head, 16, tx + 700, ty, kDim, "PLAYERS");   /* 2.0.1.24 (Matt): in / the room's size */
+    Text(F.head, 16, tx + 820, ty, kDim, "STATUS");
+    Text(F.head, 16, tx + 980, ty, kDim, "WATCHING");
     F.dl->AddLine(P(tx, ty + 26), P(tx + tw, ty + 26), kBoxLine, S(1));
     static int s_first;
-    const int per = 5;
+    const int per = 6;   /* 2.0.1.33 (Matt): six rows fit (was 5) */
     int sel_row = -1;
-    for (int i = 0; i < (int)rows.size(); ++i) {
+    auto row_id = [&rows](int i) {
         char id[24];
         _snprintf_s(id, sizeof id, _TRUNCATE, "room:%08X", rows[i]->session);
-        if (g_op_sel == id) sel_row = i;
+        return std::string(id);
+    };
+    for (int i = 0; i < (int)rows.size(); ++i)
+        if (g_op_sel == row_id(i)) sel_row = i;
+    /* 2.0.1.24 (Matt): more than 5 rooms scroll. Only the rows shown are
+     * buttons, so Up / Down at the first or last one shown take the next
+     * room; the mouse wheel over the table scrolls it (the selection kept
+     * among the rows shown). */
+    const int nrows = (int)rows.size();
+    if (sel_row >= 0 && !F.modal) {
+        if (F.down && sel_row == s_first + per - 1 && sel_row + 1 < nrows) { g_op_sel = row_id(++sel_row); F.down = false; }
+        else if (F.up && sel_row == s_first && sel_row > 0) { g_op_sel = row_id(--sel_row); F.up = false; }
+    }
+    {   const float wheel = ImGui::GetIO().MouseWheel;
+        const ImVec2 a = P(tx, ty + 34), b2 = P(tx + tw + 24, ty + 34 + per * (rh + 6));
+        if (wheel != 0 && !F.modal && nrows > per && F.mouse.x >= a.x && F.mouse.x < b2.x && F.mouse.y >= a.y && F.mouse.y < b2.y) {
+            s_first += wheel > 0 ? -1 : 1;
+            if (s_first > nrows - per) s_first = nrows - per;
+            if (s_first < 0) s_first = 0;
+            if (sel_row >= 0 && sel_row < s_first) g_op_sel = row_id(sel_row = s_first);
+            if (sel_row >= s_first + per) g_op_sel = row_id(sel_row = s_first + per - 1);
+        }
     }
     if (sel_row >= 0) {
         if (sel_row < s_first) s_first = sel_row;
@@ -4284,6 +3861,7 @@ static void PageMain(const lobby_info &li, const npl_status &nl)
     }
     if (s_first > (int)rows.size() - per) s_first = (int)rows.size() - per;
     if (s_first < 0) s_first = 0;
+    const bool pp_have = doa3pp_installed() != nullptr;   /* 2.0.1.26: once a frame */
     for (int i = s_first; i < (int)rows.size() && i < s_first + per; ++i) {
         const lobby_entry &e = *rows[i];
         char id[24];
@@ -4291,6 +3869,10 @@ static void PageMain(const lobby_info &li, const npl_status &nl)
         float y = ty + 34 + (i - s_first) * (rh + 6);
         lobby_entry copy = e;
         const bool other = e.variant != LOBBY_VARIANT_UNKNOWN && e.variant != LOBBY_VARIANT_THIS;   /* rollback.432: another game's room, not joinable */
+        /* 2.0.1.26 (Matt): another version's room whose version is installed
+         * can be joined (switching to it, rollback.445): it shows Join /
+         * Watch and is not dimmed */
+        const bool other_have = other && (e.variant == LOBBY_VARIANT_31 || (e.variant == LOBBY_VARIANT_3PP && pp_have));
         bool sel = Button(id, tx, y, tw, rh, "", [copy, other] {
             if (other) {
                 /* rollback.445 (Matt): a version that is installed: ask to switch to it
@@ -4317,7 +3899,7 @@ static void PageMain(const lobby_info &li, const npl_status &nl)
             bool watch = copy.state >= 2;   /* rollback.244: watching a private room may need no PIN */
             OpConnect(copy.session, "", watch ? LOBBY_WATCH : LOBBY_JOIN, copy.priv != 0 && !(watch && copy.watch_open), copy.name);
         });
-        ImU32 tc = other ? kDim : sel ? Col(255, 255, 255) : kText;
+        ImU32 tc = other && !other_have ? kDim : sel ? Col(255, 255, 255) : kText;
         /* rollback.360 (Matt): a private room's lock in its own column before
          * the host (was "[PIN]" after the name); faint when the match can be
          * watched without the PIN (was "[PIN to play]"). Without the picture,
@@ -4341,16 +3923,41 @@ static void PageMain(const lobby_info &li, const npl_status &nl)
         const char *st = e.state == 3 ? "Finished (watch from the start)" : e.state == 2 ? "In a match" : "Open";
         ImU32 dot = e.state == 2 ? kWarn : e.state == 3 ? kDim : kGood;
         {   char k[48];
-            _snprintf_s(k, sizeof k, _TRUNCATE, "%s%s", lobby_type_names[e.type < LOBBY_TYPES ? e.type : 0], e.players == 4 ? "  (4P)" : e.players == 3 ? "  (3P)" : "");
+            _snprintf_s(k, sizeof k, _TRUNCATE, "%s", lobby_type_names[e.type < LOBBY_TYPES ? e.type : 0]);   /* 2.0.1.24: the size is under PLAYERS (was "(4P)") */
             float kx = tx + 380;   /* rollback.348: the type's icon before it */
             if (IconTile(TypeIcon(e.type < LOBBY_TYPES ? e.type : 0), kx, y + 6, rh - 12)) kx += rh - 12 + 10;
             Text(F.text, 18, kx, y + 11, tc, k);
             if (e.d2 && e.state >= 2) Tag2U(kx + TextW(F.text, 18, k) + 10, y + 11); }   /* rollback.402 */
         if (e.state == 3) st = "Finished";
-        F.dl->AddCircleFilled(P(tx + 666, y + rh * 0.5f), S(5), dot, 12);
-        Text(F.text, 18, tx + 680, y + 11, tc, st);
-        if (e.specs) { char w[8]; _snprintf_s(w, sizeof w, _TRUNCATE, "%d", e.specs); Text(F.text, 18, tx + 960, y + 11, tc, w); }
-        if (other) continue;   /* rollback.432-435: no Join / Watch (Matt); pressing it gives the reason */
+        {   /* 2.0.1.24: players in / the room's size. 2.0.1.31 (Matt): as Create
+             * room's Public people, one per seat left to right: white for each
+             * player in, grey at 50% (2.0.1.34: was 80%, too lit) for each free seat (all grey when the lobby
+             * does not say: a server before 5, a finished session) */
+            UiSprite edge = ui_sprite(kSprPeople, kTexPersonEdge, 16, 32), body = ui_sprite(kSprPeople, kTexPerson, 16, 32);
+            const int seats = e.players >= 2 && e.players <= 4 ? e.players : 2, in = e.in < seats ? e.in : seats;
+            if (edge.id && body.id) {
+                const ImVec2 uv1(14 / 16.0f, 26 / 32.0f);   /* the figure, 14 x 26 */
+                const float h = 26, w = h * 14 / 26.0f, gap = 5, top = y + (rh - h) * 0.5f;
+                const int dim = other && !other_have ? 140 : 255;   /* as the row's text dims */
+                for (int k = 0; k < seats; ++k) {
+                    const bool here = k < in;
+                    const int a = (here ? 255 : 128) * dim / 255;
+                    const float x = tx + 704 + k * (w + gap);
+                    F.dl->AddImage(ImTextureRef(edge.id), P(x, top), P(x + w, top + h), ImVec2(0, 0), uv1, Col(255, 255, 255, a));
+                    F.dl->AddImage(ImTextureRef(body.id), P(x, top), P(x + w, top + h), ImVec2(0, 0), uv1,
+                                   here ? Col(255, 255, 255, a) : Col(170, 170, 170, a));
+                }
+            } else {
+                char pl[16];
+                if (e.in) _snprintf_s(pl, sizeof pl, _TRUNCATE, "%d/%d", e.in, e.players);
+                else _snprintf_s(pl, sizeof pl, _TRUNCATE, "-/%d", e.players);
+                Text(F.text, 18, tx + 720, y + 11, tc, pl);
+            }
+        }
+        F.dl->AddCircleFilled(P(tx + 826, y + rh * 0.5f), S(5), dot, 12);
+        Text(F.text, 18, tx + 840, y + 11, tc, st);
+        if (e.specs) { char w[8]; _snprintf_s(w, sizeof w, _TRUNCATE, "%d", e.specs); Text(F.text, 18, tx + 1000, y + 11, tc, w); }
+        if (other && !other_have) continue;   /* rollback.432-435: no Join / Watch (Matt); pressing it gives the reason */
         const char *act = e.state >= 2 ? "Watch" : "Join";
         float ax = tx + tw - 16 - TextW(F.label, 18, act);
         Text(F.label, 18, ax, y + 11, sel ? Col(255, 255, 255) : kAccent, act);
@@ -4365,13 +3972,21 @@ static void PageMain(const lobby_info &li, const npl_status &nl)
         TextC(F.label, 24, 640, 400, !li.configured || !li.online ? kWarn : kText, big);
         TextC(F.text, 18, 640, 440, kDim, detail);
     } else if ((int)rows.size() > per) {
+        {   /* 2.0.1.24: a scroll bar beside the rows */
+            const float top = ty + 34, h = per * (rh + 6) - 6, x = tx + tw + 10;
+            const float th = h * per / (float)rows.size(), off = (h - th) * s_first / (float)((int)rows.size() - per);
+            F.dl->AddRectFilled(P(x, top), P(x + 6, top + h), Col(255, 255, 255, 30), S(3));
+            F.dl->AddRectFilled(P(x, top + off), P(x + 6, top + off + th), Col(255, 255, 255, 140), S(3));
+        }
         char more[48];
         _snprintf_s(more, sizeof more, _TRUNCATE, "%d-%d of %d", s_first + 1, s_first + per < (int)rows.size() ? s_first + per : (int)rows.size(), (int)rows.size());
         Text(F.text, 16, 1220 - TextW(F.text, 16, more), 640, kDim, more);
     }
-    if (li.message[0]) TextC(F.text, 18, 640, 600, kWarn, li.message);
-    else if (nl.event[0]) TextC(F.text, 18, 640, 600, kWarn, nl.event);   /* a join that did not get through */
-    static const char *const hk[] = { "Arrows", "choose", "Enter", "select", "1-4", "filter", "Esc", "close" };
+    /* 2.0.1.33: under the sixth row (was 600), the status line under it */
+    if (li.message[0]) TextC(F.text, 18, 640, 618, kWarn, li.message);
+    else if (nl.event[0]) TextC(F.text, 18, 640, 618, kWarn, nl.event);   /* a join that did not get through */
+    g_status_y = 642.0f;
+    static const char *const hk[] = { "Arrows", "choose", "Enter", "select", "1-4", "filter", "Esc", "back" };
     static const char *const hp[] = { "D-pad", "choose", "A", "select", "LB/RB", "filter", "B", "back" };
     Hints(F.pad ? hp : hk, 4);
     if (F.back) MenuBack();
@@ -4408,6 +4023,7 @@ static void CopyButton(const char *id, float x, float y, float sz, std::function
  * the Create a room page again, changing the open room. */
 static void PageSession(const npl_status &nl, const lobby_info &li)
 {
+    if (nl.is_host) ReadyNoticesReset();   /* 2.0.1.40: the host has seen who is ready */
     using namespace osc;
     g_op_typing = false;
     g_room_edit = false;
@@ -4433,7 +4049,21 @@ static void PageSession(const npl_status &nl, const lobby_info &li)
         TextC(F.title, 40, 640, 200, Col(255, 255, 255), t);
         TextC(F.text, 18, 640, 290, kDim, "Reaching the host's game (directly, through both routers)...");
         Button("join:stop", 540, 486, 200, 44, "Cancel joining", [] { netplay_disconnect(); });   /* rollback.350: was Stop */
-        if (nl.event[0]) TextC(F.text, 18, 640, 560, kWarn, nl.event);
+        {   /* 2.1.0.45 (Matt, for Gultigargar): the attempt in plain words and how long it
+             * has run (was the event line "Connecting to X (2 addresses)..." in the
+             * warning color, read as a failure while a slow NAT was still getting through) */
+            static ULONGLONG s_t0;
+            static int s_frame = -10;   /* this page's last frame: counting from when it appears */
+            const ULONGLONG now = GetTickCount64();
+            const int f = ImGui::GetFrameCount();
+            if (f - s_frame > 2) s_t0 = now;
+            s_frame = f;
+            char a[96];
+            _snprintf_s(a, sizeof a, _TRUNCATE, "Attempting to connect to %s... %u s",
+                        nl.peer_name[0] ? nl.peer_name : g_op_joining[0] ? g_op_joining : "the host",
+                        (unsigned)((now - s_t0) / 1000));
+            TextC(F.text, 18, 640, 560, kDim, a);
+        }
         static const char *const hk[] = { "Arrows", "choose", "Enter", "select", "Esc", "close the menu" };
         static const char *const hp[] = { "D-pad", "choose", "A", "select", "B", "close the menu" };
         Hints(F.pad ? hp : hk, 3);
@@ -4451,10 +4081,12 @@ static void PageSession(const npl_status &nl, const lobby_info &li)
     if (host) {
         if (li.configured) {
             Text(F.head, 15, lx, 40, kDim, "ROOM CODE");
+            /* 2.0.1.20 (Matt): the copy square left of the code, the code after it */
             const float box = 52, gap = box * 0.18f, w = LOBBY_CODE_LEN * box + (LOBBY_CODE_LEN - 1) * gap + box * 0.5f;
-            Boxes(lx + w * 0.5f, 64, li.host_on ? li.code : "", LOBBY_CODE_LEN, box, false, 3);
+            const float cx = lx + box + 14;
+            Boxes(cx + w * 0.5f, 64, li.host_on ? li.code : "", LOBBY_CODE_LEN, box, false, 3);
             if (li.host_on)
-                CopyButton("room:copy", lx + w + 14, 64, box, [li] { ImGui::SetClipboardText(li.code); SetStatus("Room code copied"); });
+                CopyButton("room:copy", lx, 64, box, [li] { ImGui::SetClipboardText(li.code); SetStatus("Room code copied"); });
         } else {   /* rollback.244: no lobby server: the direct code */
             Text(F.head, 15, lx, 40, kDim, "DIRECT CODE");
             Text(F.text, 17, lx, 74, kDim, "No lobby server: give the other player");
@@ -4465,9 +4097,15 @@ static void PageSession(const npl_status &nl, const lobby_info &li)
         Text(F.head, 15, lx, 40, kDim, "ROOM");
         Text(F.title, 30, lx, 62, Col(255, 255, 255), nl.peer_name[0] ? nl.peer_name : "The host's room");
     }
-    {   /* the room type: its icon and name */
-        Text(F.head, 15, lx, 140, kDim, "ROOM TYPE");
-        const float ic = 84, y = 162;
+    {   /* 2.0.1.30 (Matt): the room's game version, tagged as the room list tags it */
+        const int v = netboot_session_version();
+        Text(F.head, 15, lx, 134, kDim, "GAME VERSION");
+        const float w = TagBox(lx, 156, 28, 18, VersionTagText(v));
+        Text(F.label, 20, lx + w + 12, 158, Col(255, 255, 255), doa3_version_title(v));
+    }
+    {   /* the room type: its icon and name (2.0.1.30: smaller, under the version) */
+        Text(F.head, 15, lx, 202, kDim, "ROOM TYPE");
+        const float ic = 72, y = 224;
         F.dl->AddRectFilled(P(lx, y), P(lx + ic, y + ic), Col(176, 188, 210, 235), S(9));
         UiSprite t = type >= 0 ? ui_sprite(kSprIcons, TypeIcon(type), 128, 128) : UiSprite{};
         if (t.id) F.dl->AddImage(ImTextureRef(t.id), P(lx + 2, y + 2), P(lx + ic - 2, y + ic - 2));
@@ -4477,19 +4115,19 @@ static void PageSession(const npl_status &nl, const lobby_info &li)
             for (const char *c = lobby_type_names[type]; *c && k + 1 < sizeof up; ++c) up[k++] = (*c >= 'a' && *c <= 'z') ? (char)(*c - 32) : *c;
             up[k] = 0;
         }
-        Text(F.label, 24, lx + ic + 18, y + 26, Col(255, 255, 255), up);
+        Text(F.label, 24, lx + ic + 18, y + 20, Col(255, 255, 255), up);
     }
     if (host) {   /* privacy */
         const bool priv = netplay_host_private() != 0;
-        Text(F.head, 15, lx, 270, kDim, "ROOM PRIVACY");
+        Text(F.head, 15, lx, 314, kDim, "ROOM PRIVACY");
         UiSprite lk = ui_sprite(kSprIcons, kTexLock, 64, 64);
         if (priv) {
             static bool s_show;
-            if (lk.id) F.dl->AddImage(ImTextureRef(lk.id), P(lx, 296), P(lx + 26, 322));
+            if (lk.id) F.dl->AddImage(ImTextureRef(lk.id), P(lx, 340), P(lx + 26, 366));
             char p[48];
             if (s_show) _snprintf_s(p, sizeof p, _TRUNCATE, "Private  -  PIN %04d", netplay_host_pin());
             else _snprintf_s(p, sizeof p, _TRUNCATE, "Private  -  PIN ****");
-            Button("host:pin", lx + 34, 292, 250, 34, p, [] { s_show = !s_show; });   /* shows / hides the PIN */
+            Button("host:pin", lx + 34, 336, 250, 34, p, [] { s_show = !s_show; });   /* shows / hides the PIN */
         } else {
             UiSprite edge = ui_sprite(kSprPeople, kTexPersonEdge, 16, 32), body = ui_sprite(kSprPeople, kTexPerson, 16, 32);
             if (edge.id && body.id) {
@@ -4499,21 +4137,22 @@ static void PageSession(const npl_status &nl, const lobby_info &li)
                     F.dl->AddImage(ImTextureRef(edge.id), P(cx - w * 0.5f, top), P(cx + w * 0.5f, top + h), ImVec2(0, 0), uv1);
                     F.dl->AddImage(ImTextureRef(body.id), P(cx - w * 0.5f, top), P(cx + w * 0.5f, top + h), ImVec2(0, 0), uv1, tint);
                 };
-                for (int side = -1; side <= 1; side += 2) person(lx + 14 + side * 11, 298, 21, Col(170, 170, 170));
-                person(lx + 14, 296, 26, Col(255, 255, 255));
+                for (int side = -1; side <= 1; side += 2) person(lx + 14 + side * 11, 342, 21, Col(170, 170, 170));
+                person(lx + 14, 340, 26, Col(255, 255, 255));
             }
-            Text(F.label, 18, lx + 40, 298, kText, "PUBLIC");
+            Text(F.label, 18, lx + 40, 342, kText, "PUBLIC");
         }
         if (li.wrong_pins) {
             char w[80];
             _snprintf_s(w, sizeof w, _TRUNCATE, "%d wrong PIN %s for your room.", li.wrong_pins, li.wrong_pins == 1 ? "try" : "tries");
-            Text(F.text, 16, lx, 334, kWarn, w);
+            Text(F.text, 16, lx, 376, kWarn, w);
         }
-        Button("room:opts", lx, 364, 200, 40, "Room options", [] { g_room_edit = true; g_op_hostpin[0] = 0; g_op = OP_CREATE; g_op_sel = "create:players"; });
+        /* 2.0.1.35 (Matt): under Start netplay (they swapped places) */
+        Button("room:opts", lx, 460, 200, 40, "Room options", [] { g_room_edit = true; g_op_hostpin[0] = 0; g_op = OP_CREATE; g_op_sel = "create:players"; });
         if (!F.modal && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) { g_room_edit = true; g_op_hostpin[0] = 0; g_op = OP_CREATE; g_op_sel = "create:players"; }
     }
     if ((nl.d2_all || nl.ppp_all) && !open)   /* rollback.480: and the 3++ ones */
-        Text(F.text, 16, lx, host ? 418 : 270, kGood, nl.d2_all && nl.ppp_all ? "DOA2U and 3++ costumes enabled." :
+        Text(F.text, 16, lx, host ? 570 : 314, kGood, nl.d2_all && nl.ppp_all ? "DOA2U and 3++ costumes enabled." :
              nl.d2_all ? "DOA2U costumes enabled." : "3++ costumes enabled.");
 
     /* ---- right: the players ---- */
@@ -4632,19 +4271,22 @@ static void PageSession(const npl_status &nl, const lobby_info &li)
         }
         TextC(F.text, 17, 640, 462, wc, w);   /* rollback.466 (Matt): the messages over the buttons */
     }
+    /* 2.0.1.30 (Matt): the buttons in the left column, under Room options
+     * (they were centred under the message) */
+    const float by0 = 456, by1 = 512;
     if (host) {
         bool go = !open && (np >= 3 ? nl.all_ready != 0 : nl.peer_ready != 0);
-        Button("conn:start", 432, 556, 200, 44, "Start netplay", [] { netplay_start_netboot(); }, go, true);
+        Button("conn:start", lx, 404, 200, 44, "Start netplay", [] { netplay_start_netboot(); }, go, true);
         if (open)
-            Button("host:stop", 648, 556, 200, 44, "Close room", [] {   /* rollback.350: was Stop; rollback.374: asked first */
+            Button("host:stop", lx, by1, 200, 44, "Close room", [] {   /* rollback.350: was Stop; rollback.374: asked first */
                 osc::Ask("Are you sure you want to close your room?", [] { netplay_disconnect(); });
             }, true, false, true);
     } else {
         bool rdy = nl.my_ready != 0;
-        Button("conn:ready", 432, 556, 200, 44, rdy ? "Unready" : "Ready up", [rdy] { netplay_set_ready(rdy ? 0 : 1); }, true, !rdy);
+        Button("conn:ready", lx, by0, 200, 44, rdy ? "Unready" : "Ready up", [rdy] { netplay_set_ready(rdy ? 0 : 1); }, true, !rdy);
     }
     if (!open)
-        Button("conn:stop", 648, 556, 200, 44, host ? "Close room" : "Leave room", [host] {   /* rollback.364: asked first */
+        Button("conn:stop", lx, by1, 200, 44, host ? "Close room" : "Leave room", [host] {   /* rollback.364: asked first */
             osc::Ask(host ? "Are you sure you want to close your room?" : "Are you sure you want to leave this room?", [] { netplay_disconnect(); });
         }, true, false, true);
     if (nl.event[0]) TextC(F.text, 16, 640, 488, kWarn, nl.event);
@@ -4667,6 +4309,7 @@ static void PageSession(const npl_status &nl, const lobby_info &li)
 /* rollback.237: a netplay game's menu is this screen alone, drawn like the
  * offline Online screen (osc) rather than the list. The session's state,
  * the room code for spectators, the connection bar, and leaving. */
+static bool s_net_audio;   /* 2.1.0.75: the sound rows shown (speaker button); off each session */
 static void DrawOnlineNetplayScreen()
 {
     using namespace osc;
@@ -4694,7 +4337,7 @@ static void DrawOnlineNetplayScreen()
             _snprintf_s(d, sizeof d, _TRUNCATE, "Input delay: yours %d", hi.delay);
         TextC(F.text, 18, 640, 185, kText, d);
     }
-    {
+    if (!spectator && !replay) {
         char st[160];
         ImU32 c = kGood;
         if (hi.gone) { _snprintf_s(st, sizeof st, _TRUNCATE, "The other player has left: netplay has ended."); c = kWarn; }
@@ -4702,6 +4345,11 @@ static void DrawOnlineNetplayScreen()
         else if (hi.stalling) { _snprintf_s(st, sizeof st, _TRUNCATE, "Waiting for the other player..."); c = kWarn; }
         else _snprintf_s(st, sizeof st, _TRUNCATE, "In sync.");
         TextC(F.text, 18, 640, 220, c, st);
+    } else if (spectator) {
+        if (hi.gone || netboot_view_ended()) TextC(F.text, 18, 640, 220, kDim, "Match ended.");
+        else if (hi.stalling) TextC(F.text, 18, 640, 220, kWarn, "Buffering...");
+    } else if (netboot_view_ended()) {
+        TextC(F.text, 18, 640, 220, kDim, "Replay ended.");
     }
     if (netboot_room_code()[0]) {   /* rollback.220: the lobby room, open for spectators */
         char w[48];
@@ -4725,10 +4373,10 @@ static void DrawOnlineNetplayScreen()
         const bool ended = viewer || hi.gone;
         const int saving = spectator ? netboot_spec_saving() : 0;   /* 0 no, 1 saving, 2 saved */
         const bool room = netboot_room_code()[0] != 0, direct = netboot_spectate_code()[0] != 0;
+        const bool spar = !ended && training_coop_menu() != 0;   /* 2.0.1.9: CO-OP Sparring's tools */
         const float bh = 44, iw = 72, y = 572;   /* rollback.468 (Matt): low, the hint line just over the key hints (was 480) */
         float gap = 14, group = 30, pad = 36;
         const char *l_save = saving == 2 ? "Replay saved" : saving ? "Saving replay..." : "Save replay";
-        const char *l_hud = g_net_hud ? "Connection bar: On" : "Connection bar: Off";
         const char *l_leave = ended ? (replay && !spectator ? "Close replay" : "Return to offline") : "Leave netplay";
         auto bw = [&pad](const char *t) {
             char up[96]; size_t i = 0;
@@ -4737,25 +4385,31 @@ static void DrawOnlineNetplayScreen()
             float w = TextW(F.label, 16, up) + pad;
             return w < 120 ? 120.0f : w;
         };
-        float w_save, w_hud, w_room, w_direct, w_leave, total;
+        float w_save, w_room, w_direct, w_leave, w_spar, total;
         int ni = viewer ? 2 + (photo ? 1 : 0) + (restart ? 1 : 0) : 0;
         for (int pass = 0; pass < 2; ++pass) {   /* the second, tighter, when the row is wider than the screen's 1180 */
             int n = 0;
-            w_save = bw("Saving replay..."); w_hud = bw("Connection bar: Off"); w_room = bw("Copy room code");
-            w_direct = bw("Copy direct code"); w_leave = bw(l_leave);
+            w_save = bw("Saving replay..."); w_room = bw("Copy room code");
+            w_direct = bw("Copy direct code"); w_leave = bw(l_leave); w_spar = bw("Sparring");
             total = 0;
+            if (spar) { total += w_spar; ++n; }
             if (spectator) { total += w_save; ++n; }
             total += ni * iw; n += ni;
-            total += w_hud + w_leave + (room ? w_room : 0) + (direct ? w_direct : 0);
-            n += 2 + (room ? 1 : 0) + (direct ? 1 : 0);
+            total += 2 * iw + w_leave + (room ? w_room : 0) + (direct ? w_direct : 0);   /* sound, info bar */
+            n += 3 + (room ? 1 : 0) + (direct ? 1 : 0);
             total += (n - 1) * gap + (viewer ? 2.0f : 1.0f) * (group - gap);   /* rollback.468: Connection bar | the viewer's | the rest */
             if (total <= 1180.0f) break;
             gap = 8; group = 16; pad = 20;
         }
         float x = 640 - total * 0.5f;
-        float x_save = 0, x_ui = 0, x_pause, x_ff, x_restart = 0;
-        const float x_hud = x;   /* rollback.468 (Matt): Connection bar first, at the left */
-        x += w_hud + group;
+        float x_save = 0, x_ui = 0, x_pause, x_ff, x_restart = 0, x_spar = 0;
+        /* rollback.468 (Matt): Connection bar first, at the left; 2.1.0.75: after the sound button.
+         * 2.1.0.76 (Matt, from Gultigargar): the info button back at the far left, sound after it */
+        const float x_hud = x;
+        x += iw + gap;
+        const float x_aud = x;
+        x += iw + group;
+        if (spar) { x_spar = x; x += w_spar + gap; }
         if (spectator) { x_save = x; x += w_save + gap; }
         if (photo) { x_ui = x; x += iw + gap; }
         x_pause = x; x += viewer ? iw + gap : 0;
@@ -4781,7 +4435,168 @@ static void DrawOnlineNetplayScreen()
             if (restart)
                 SymButton("view:restart", x_restart, y, iw, bh, ICON_RESTART, [] { netboot_restart_replay(); });
         }
-        Button("net:hud", x_hud, y, w_hud, bh, l_hud, [] { g_net_hud = !g_net_hud; });
+        /* 2.1.0.75 (Matt): the info / connection bar as a symbol, lit while it shows */
+        SymButton("net:hud", x_hud, y, iw, bh, ICON_CONN, [] { g_net_hud = !g_net_hud; }, true, g_net_hud);
+        SymButton("net:audio", x_aud, y, iw, bh, ICON_AUDIO, [] {
+            s_net_audio = !s_net_audio;
+            if (!s_net_audio) g_op_sel = "net:audio";   /* not left on a row that is gone */
+        }, true, s_net_audio);
+        /* Master volume slider & Output device selector (persisted to
+         * doa3_settings.ini like the Sound menu). 2.1.0.75 (Matt): shown by the
+         * speaker button, for the players too. Registered after view:pause so
+         * opening the menu with nothing selected still starts on Pause. */
+        if (s_net_audio) {
+        {
+            const float vx = 360.0f, vy = 414.0f, vw = 560.0f, vh = 44.0f;
+            const float track_x = vx + 188.0f, track_w = 248.0f, track_h = 8.0f;
+            const float track_y = vy + (vh - track_h) * 0.5f;
+            int vol = audio_get_volume();
+            static bool s_vol_drag = false;
+
+            Item it;
+            it.id = "view:vol";
+            it.a = P(vx, vy);
+            it.b = P(vx + vw, vy + vh);
+            const bool can_take = Takes("view:vol");
+            const bool hover = F.mouse.x >= it.a.x && F.mouse.x < it.b.x && F.mouse.y >= it.a.y && F.mouse.y < it.b.y;
+            if (can_take) {
+                it.act = [] {};
+                F.items.push_back(it);
+                if (hover && (ImGui::GetIO().MouseDelta.x != 0.0f || ImGui::GetIO().MouseDelta.y != 0.0f))
+                    g_op_sel = "view:vol";
+            }
+            const bool sel = can_take && Selected("view:vol");
+
+            ImVec2 ta = P(track_x, vy), tb = P(track_x + track_w, vy + vh);
+            const bool track_hover = F.mouse.x >= ta.x - S(8) && F.mouse.x <= tb.x + S(8) &&
+                                     F.mouse.y >= ta.y && F.mouse.y < tb.y;
+            int new_vol = vol;
+            bool save_now = false;
+
+            if (sel && !F.modal) {
+                if (F.left) {
+                    new_vol = vol > 0 ? vol - 1 : 0;
+                    F.left = false;
+                    save_now = (new_vol != vol);
+                } else if (F.right) {
+                    new_vol = vol < 100 ? vol + 1 : 100;
+                    F.right = false;
+                    save_now = (new_vol != vol);
+                }
+            }
+            if (can_take && F.clicked && hover) {
+                g_op_sel = "view:vol";
+                if (track_hover) {
+                    s_vol_drag = true;
+                } else if (F.mouse.x >= tb.x) {
+                    const float mid = tb.x + (it.b.x - tb.x) * 0.5f;
+                    new_vol = F.mouse.x < mid ? (vol > 0 ? vol - 1 : 0) : (vol < 100 ? vol + 1 : 100);
+                    save_now = (new_vol != vol);
+                }
+            }
+            if (s_vol_drag) {
+                if (!can_take || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    s_vol_drag = false;
+                    save_now = true;
+                } else {
+                    float t = (F.mouse.x - ta.x) / (tb.x - ta.x);
+                    if (t < 0.0f) t = 0.0f;
+                    if (t > 1.0f) t = 1.0f;
+                    new_vol = (int)(t * 100.0f + 0.5f);
+                }
+            }
+            if (new_vol != vol) {
+                audio_set_volume(new_vol);
+                vol = new_vol;
+            }
+            if (save_now) audio_settings_save();
+
+            const ImU32 bg = sel ? GlowCol(false) : Col(0, 0, 0, 150);
+            F.dl->AddRectFilled(it.a, it.b, bg, S(6));
+            if (!sel) F.dl->AddRect(it.a, it.b, kBoxLine, S(6), 0, S(1.2f));
+            const ImU32 tc = sel ? Col(255, 255, 255) : kText;
+            Text(F.label, 16, vx + 18.0f, vy + (vh - 16.0f * 1.3f) * 0.5f, tc, "MASTER VOLUME");
+
+            const ImVec2 bar_a = P(track_x, track_y);
+            const ImVec2 bar_b = P(track_x + track_w, track_y + track_h);
+            F.dl->AddRectFilled(bar_a, bar_b, sel ? Col(0, 0, 0, 120) : Col(255, 255, 255, 42), S(4));
+            const float fill_w = track_w * ((float)vol / 100.0f);
+            if (fill_w > 0.0f) {
+                F.dl->AddRectFilled(bar_a, P(track_x + fill_w, track_y + track_h),
+                                    sel ? Col(255, 255, 255, 240) : kAccent, S(4));
+            }
+            const float knob_x = track_x + fill_w;
+            F.dl->AddCircleFilled(P(knob_x, track_y + track_h * 0.5f), S(6.5f),
+                                  sel ? Col(255, 255, 255) : kText, 16);
+
+            char pct[24];
+            _snprintf_s(pct, sizeof(pct), _TRUNCATE, "<  %d%%  >", vol);
+            const float pw = TextW(F.label, 16, pct);
+            Text(F.label, 16, vx + vw - 16.0f - pw, vy + (vh - 16.0f * 1.3f) * 0.5f, tc, pct);
+        }
+        {
+            RefreshOutputDeviceList();
+            const float dx = 360.0f, dy = 468.0f, dw = 560.0f, dh = 44.0f;
+            int dev_idx = FindCurrentOutputDeviceIndex();
+            auto step_device = [](int delta) {
+                if (g_out_dev_count <= 0) return;
+                int idx = FindCurrentOutputDeviceIndex();
+                idx = (idx + delta + g_out_dev_count) % g_out_dev_count;
+                audio_output_device_set(g_out_dev_specs[idx]);
+                audio_settings_save();
+            };
+
+            Item it;
+            it.id = "view:outdev";
+            it.a = P(dx, dy);
+            it.b = P(dx + dw, dy + dh);
+            const bool can_take = Takes("view:outdev");
+            const bool hover = F.mouse.x >= it.a.x && F.mouse.x < it.b.x && F.mouse.y >= it.a.y && F.mouse.y < it.b.y;
+            if (can_take) {
+                it.act = [step_device] { step_device(+1); };
+                F.items.push_back(it);
+                if (hover && (ImGui::GetIO().MouseDelta.x != 0.0f || ImGui::GetIO().MouseDelta.y != 0.0f))
+                    g_op_sel = "view:outdev";
+            }
+            const bool sel = can_take && Selected("view:outdev");
+
+            if (sel && !F.modal) {
+                if (F.left) {
+                    step_device(-1);
+                    F.left = false;
+                    dev_idx = FindCurrentOutputDeviceIndex();
+                } else if (F.right) {
+                    step_device(+1);
+                    F.right = false;
+                    dev_idx = FindCurrentOutputDeviceIndex();
+                }
+            }
+            if (can_take && F.clicked && hover) {
+                g_op_sel = "view:outdev";
+                const float val_left = P(dx + 188.0f, dy).x;
+                const float mid = val_left + (it.b.x - val_left) * 0.5f;
+                step_device((F.mouse.x >= val_left && F.mouse.x < mid) ? -1 : +1);
+                dev_idx = FindCurrentOutputDeviceIndex();
+            }
+
+            const ImU32 bg = sel ? GlowCol(false) : Col(0, 0, 0, 150);
+            F.dl->AddRectFilled(it.a, it.b, bg, S(6));
+            if (!sel) F.dl->AddRect(it.a, it.b, kBoxLine, S(6), 0, S(1.2f));
+            const ImU32 tc = sel ? Col(255, 255, 255) : kText;
+            Text(F.label, 16, dx + 18.0f, dy + (dh - 16.0f * 1.3f) * 0.5f, tc, "OUTPUT DEVICE");
+
+            char val[96];
+            _snprintf_s(val, sizeof(val), _TRUNCATE, "<  %s  >",
+                        (dev_idx >= 0 && dev_idx < g_out_dev_count) ? g_out_dev_labels[dev_idx] : "System Default");
+            const float vw_txt = TextW(F.label, 16, val);
+            const float val_x = dx + dw - 16.0f - vw_txt;
+            Text(F.label, 16, val_x < dx + 182.0f ? dx + 182.0f : val_x,
+                 dy + (dh - 16.0f * 1.3f) * 0.5f, tc, val);
+        }
+        }   /* s_net_audio */
+
+        if (spar)
+            Button("net:spar", x_spar, y, w_spar, bh, "Sparring", [] { OpenScreen(SCR_SPARRING, g_pm_sparring); });
         if (room) {
             Button("net:room", x, y, w_room, bh, "Copy room code", [] {
                 ImGui::SetClipboardText(netboot_room_code()); SetStatus("Room code copied"); });
@@ -4817,6 +4632,47 @@ static void DrawOnlineNetplayScreen()
     const bool back = F.back;
     osc::End();
     if (back) doa3_ui_toggle();
+}
+
+static bool OnlineMenuBack()
+{
+    if (osc::g_modal.on) { osc::ModalClose(); return true; }
+    if (netboot_active()) return false;
+    if (g_op == OP_CREATE && g_pin_edit) { PinEditEnd(false); g_op_typing = false; return true; }
+    npl_status nl;
+    netplay_get(&nl);
+    if (nl.state != NPL_OFFLINE && g_op == OP_CREATE && g_room_edit && nl.is_host) {
+        g_create_pin_show = false;
+        netplay_host_update_lobby();
+        g_room_edit = false;
+        OpGo(OP_MAIN);
+        return true;
+    }
+    if (nl.state != NPL_OFFLINE && g_op != OP_REPLAYS) {
+        if (g_op != OP_MAIN) OpGo(OP_MAIN);
+        return false;
+    }
+    if (g_op != OP_MAIN) {
+        g_create_pin_show = false;
+        OpGo(OP_MAIN);
+        return true;
+    }
+    return false;
+}
+
+static void OnlineResetSubpage()
+{
+    if (osc::g_modal.on) osc::ModalClose();
+    if (g_pin_edit) PinEditEnd(false);
+    if (g_room_edit) {
+        npl_status nl;
+        netplay_get(&nl);
+        if (nl.state != NPL_OFFLINE && nl.is_host) netplay_host_update_lobby();
+        g_room_edit = false;
+    }
+    g_create_pin_show = false;
+    g_op_typing = false;
+    if (g_op != OP_MAIN) OpGo(OP_MAIN);
 }
 
 void DrawLobbyScreen() { g_screen = SCR_ONLINE; OpGo(OP_MAIN); }
@@ -4863,6 +4719,10 @@ void DrawOnlineScreen()
     }
     osc::Begin();
     if (netplay_take_kicked()) { g_op = OP_MAIN; osc::Notice("The host removed you from the room. You can still watch its match from the lobby."); }   /* rollback.333 */
+    if (netplay_take_files_refused()) {   /* 2.0.1.42 (Matt): found before the restart, not after it */
+        g_op = OP_MAIN;
+        osc::Notice("You could not join the room: your game files are not the same as the host's.");
+    }
     if (nl.state == NPL_OFFLINE) g_room_edit = false;   /* rollback.465 */
     if (nl.state != NPL_OFFLINE && g_op == OP_CREATE && g_room_edit && nl.is_host) PageCreate();   /* Room options */
     else if (nl.state != NPL_OFFLINE && g_op != OP_REPLAYS) PageSession(nl, li);
@@ -5114,6 +4974,13 @@ void DrawDebugScreen()
                                     "to the Diagnostics folder while you play, for bug reports. Leave off "
                                     "for normal play. Choose Save to keep it for next time.", !env_forced))
             doa3_auto_capture_set(cap ? 1 : 0);
+        if (pm::Action("Create a trace file",
+                       "Records the next frame's graphics commands (mtrace_manual_*.txt) and a screenshot "
+                       "(aa_*.bmp) in the Diagnostics folder next to the game, for a visual bug on screen now. "
+                       "The folder is emptied at the next launch, so send the files before restarting.")) {
+            InterlockedExchange(&g_doa3_trace_request, 1);
+            SetStatus("The next frame will be traced to the Diagnostics folder");
+        }
         if (pm::Action("Save the next frame's textures",
                        "Saves every texture drawn in the next frame as a .dds file in a Textures folder next "
                        "to the game, named by its memory address and size.")) {
@@ -5129,7 +4996,6 @@ void DrawDebugScreen()
             else strcpy_s(msg, "Could not write the snapshot");
             SetStatus(msg);
         }
-        pm::Note("Trace files: Game > Logging.");
     }
 
     pm::Separator();
@@ -5138,6 +5004,7 @@ void DrawDebugScreen()
     if (pm::Action("Reset to defaults", "Overlays off, normal rendering, automatic captures off.")) {
         doa3_auto_capture_set(0);
         combat_debug_set_flags(0);
+        g_sparring_panes = 0;
         ClothColliderSetPick(-1);
         d3d8_debug_views_reset();
         SetStatus("Debug settings reset to defaults");
@@ -5153,22 +5020,51 @@ void DrawSparringScreen()
     static int slot = 0;
     static bool loop = false;
     pm::Begin(g_pm_sparring, kMenuTitle, "Sparring");
-    if (!training_available()) {
-        pm::Note("Available only in an offline Sparring fight.");
+    const bool coop = training_coop_menu() != 0;   /* 2.0.1.9: CO-OP Sparring in netplay */
+    if (!training_available() && !coop) {
+        pm::Note("Available only in an offline Sparring fight, or in CO-OP Sparring online.");
         if (pm::Action("Back", "Goes back.") || pm::BackPressed()) MenuBack();
         pm::End(g_status, kMenuVersion);
         return;
     }
-    const bool online = netplay_active() != 0;
+    const bool online = netplay_active() != 0 && !coop;
     {
-        unsigned flags = combat_debug_flags();
-        bool frames = (flags & COMBAT_FRAMES) != 0;
-        if (pm::Toggle("Show Move Info", frames,
-                       "Each attack's base startup (first active frame), active duration and recovery, beside "
-                       "the observed strike frames: blue startup, red active, yellow recovery, gray missing "
-                       "samples. Cancels shorten the observation, not the base timing. Hit/block advantage is "
-                       "not measured yet.", !online))
-            combat_debug_set_flags(frames ? (flags | COMBAT_FRAMES) : (flags & ~COMBAT_FRAMES));
+        int view = CombatMoveInfoView();
+        if (pm::Choice("Show Skill Info", view, CombatMoveInfoViewNames(), CombatMoveInfoViewCount(),
+                       "DOA5/6-style Skill Info panel showing frame data (startup / active / recovery) "
+                       "for the current move and the whole string, critical damage, advantage on hit/guard, status, facing, and move type. "
+                       "LEFT shows Player 1, RIGHT Player 2.", !online))
+            CombatMoveInfoSetView(view);
+        unsigned flags = combat_debug_stored_flags();
+        bool meter = (combat_debug_flags() & COMBAT_FRAME_METER) != 0;
+        if (pm::Toggle("Show Frame Meter", meter,
+                       "160-frame 2-row phase meter (startup, active, recovery, hit stun, guard stun, "
+                       "knockdown) with live startup, total frames, and advantage summary.",
+                       !online))
+            combat_debug_set_flags(meter ? (flags | COMBAT_FRAME_METER) : (flags & ~COMBAT_FRAME_METER));
+    }
+    if (coop) {   /* 2.0.1.9: online, the panes are each player's own; Stagger Escape is shared */
+        pm::Heading("Stagger Escape");
+        const int cpu = training_coop_stagger_side();
+        for (int side = 0; side < 2; ++side) {
+            const bool shared = side == cpu;
+            char label[48];
+            _snprintf_s(label, sizeof label, _TRUNCATE, "Fighter %d (%s) Value", side + 1,
+                        shared ? "CPU" : cpu >= 0 ? "your team" : "player");
+            int pct = shared ? training_coop_stagger_get() : 0;
+            if (pm::Step(label, pct, 0, 100, 5, "%d%%",
+                         shared ? "Holds how quickly the CPU team recovers from a critical stun, as in offline "
+                                  "Sparring. Both players share this value: a change by either applies to both "
+                                  "games a few frames later. 0% leaves the game's own value."
+                                : "Not available for a fighter a player controls.", shared))
+                training_coop_stagger_set(pct);
+        }
+        pm::Separator();
+        if (pm::Action("Back", "Goes back to the netplay menu. The Skill Info and Frame Meter choices are yours alone.") ||
+            pm::BackPressed())
+            MenuBack();
+        pm::End(g_status, kMenuVersion);
+        return;
     }
 
     pm::Heading("Dummy recording");
@@ -5277,7 +5173,9 @@ void DrawSparringScreen()
 void DrawPauseMenu()
 {
     pm::SetBlocked(false);   /* only Controls and the player screen block, while capturing */
-    if (netboot_active() && g_screen != SCR_ONLINE) g_screen = SCR_ONLINE;   /* rollback.237: netplay has the Online menu only */
+    if (netboot_active() && g_screen != SCR_ONLINE &&
+        !(g_screen == SCR_SPARRING && training_coop_menu()))   /* 2.0.1.9: and CO-OP Sparring's */
+        g_screen = SCR_ONLINE;   /* rollback.237: netplay has the Online menu only */
     switch (g_screen) {
     case SCR_MAIN:    DrawMainScreen(); break;
     case SCR_DISPLAY: DrawDisplayScreen(); break;
@@ -5292,7 +5190,6 @@ void DrawPauseMenu()
     case SCR_ONLINE:  DrawOnlineScreen(); break;
     case SCR_LOBBY: DrawLobbyScreen(); break;
     case SCR_SPARRING: DrawSparringScreen(); break;
-    case SCR_CLASSIC: DrawMenu(); break;
     }
 }
 
@@ -5324,12 +5221,22 @@ extern "C" int doa3_ui_init(void)
         g_debug_tab = GetEnvironmentVariableA("DOA3_DEBUG", v, sizeof v) > 0 && v[0] == '1'; }
     LoadMenuSettings();
 
+#ifdef _WIN32
     if (!ImGui_ImplWin32_Init(hwnd)) { ImGui::DestroyContext(); return 0; }
     if (!ImGui_ImplDX11_Init(dev, ctx)) {
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext();
         return 0;
     }
+#else
+    if (!ImGui_ImplSDL3_InitForD3D((SDL_Window *)hwnd)) { ImGui::DestroyContext(); return 0; }
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
+    if (!ImGui_ImplDX11_Init(dev, ctx)) {
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+        return 0;
+    }
+#endif
 
     g_ready = true;
     return 1;
@@ -5342,13 +5249,17 @@ extern "C" void doa3_ui_shutdown(void)
     g_ready = false;
     ui_sprites_release();   /* rollback.343 */
     ImGui_ImplDX11_Shutdown();
+#ifdef _WIN32
     ImGui_ImplWin32_Shutdown();
+#else
+    ImGui_ImplSDL3_Shutdown();
+#endif
     ImGui::DestroyContext();
 }
 
 extern "C" int doa3_ui_visible(void) { return g_visible ? 1 : 0; }
 
-/* [General] PauseInMenu and MenuScale, read once. The first Esc press
+/* [General] PauseInMenu, read once. The first Esc press
  * toggles the menu before doa3_ui_init has run (that waits for the first
  * frame with something to draw), so the toggle reads them too: until 1.0.4.12
  * the first opening never paused. */
@@ -5358,8 +5269,6 @@ static void LoadMenuSettings(void)
     if (s_loaded) return;
     s_loaded = true;
     g_pause_in_menu = GetPrivateProfileIntA("General", "PauseInMenu", 0, doa3_settings_ini_path()) != 0;
-    g_menu_scale = (int)GetPrivateProfileIntA("General", "MenuScale", 100, doa3_settings_ini_path());
-    if (g_menu_scale < 100 || g_menu_scale > 250) g_menu_scale = 100;
 }
 
 extern "C" void doa3_ui_toggle(void)
@@ -5373,11 +5282,12 @@ extern "C" void doa3_ui_toggle(void)
     /* 1.0.4: opens where it was closed, except on a screen that no longer
      * applies (Sparring outside Sparring, the Debug window once hidden) or
      * the Quit question; those open the main list. */
-    if (g_visible && ((g_screen == SCR_SPARRING && !training_available()) || g_screen == SCR_QUIT ||
-                      (g_screen == SCR_CLASSIC && !g_debug_tab)))
+    if (g_visible && ((g_screen == SCR_SPARRING && !training_available() && !training_coop_menu()) || g_screen == SCR_QUIT ||
+                      (g_screen == SCR_DEBUG && !g_debug_tab)))
         g_screen = SCR_MAIN;
     SetMenuPause(g_visible && g_pause_in_menu);
     if (g_visible) g_status[0] = 0;   /* no message left over from last time */
+    if (g_visible) g_sound_devices_dirty = true;
     if (g_visible) training_stop();
     g_listening = -1;
     g_armed = false;
@@ -5389,13 +5299,16 @@ extern "C" void doa3_ui_toggle(void)
     else { g_cursor_shown = true; g_cursor_last_move = GetTickCount64(); }   /* hides after 1 s idle */
     /* Show or hide the cursor now, without waiting for the mouse to move
      * (the window's thread answers WM_SETCURSOR; this may be the pad's). */
+    doa3_host_set_cursor(1);
     {
         HWND hwnd = d3d8_GetHWND();
         POINT pt;
         RECT rc;
-        if (hwnd && GetCursorPos(&pt) && GetWindowRect(hwnd, &rc) && PtInRect(&rc, pt) &&
-            WindowFromPoint(pt) == hwnd)
-            PostMessageA(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        if (hwnd && GetCursorPos(&pt) && GetWindowRect(hwnd, &rc) && PtInRect(&rc, pt)) {
+            HWND over = WindowFromPoint(pt);
+            if (over == hwnd || over == doa3_window_root(hwnd))
+                PostMessageA(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        }
     }
 }
 
@@ -5481,6 +5394,7 @@ extern "C" int doa3_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (!g_cursor_shown && now - g_cursor_streak >= 250) {
                 g_cursor_shown = true;
                 SetCursor(LoadCursor(NULL, IDC_ARROW));
+                doa3_host_set_cursor(1);
             }
         }
     }
@@ -5510,7 +5424,9 @@ extern "C" int doa3_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         !ImGui::GetIO().WantTextInput && !pm::TextEntryActive() && !OnlineTyping() && pad_mapping_capture_menu() &&   /* rollback.223/224 */
         pad_mapping_menu_key_bound((int)wp))
         return 1;
+#ifdef _WIN32
     ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp);
+#endif
 
     /* Keep mouse/keyboard out of the game while the overlay has them. */
     ImGuiIO &io = ImGui::GetIO();
@@ -5528,25 +5444,61 @@ extern "C" int doa3_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 }
 
+#ifndef _WIN32
+extern "C" int doa3_ui_sdl_event(const void *sdl_ev)
+{
+    if (!g_ready || !sdl_ev) return 0;
+    const SDL_Event *ev = (const SDL_Event *)sdl_ev;
+    if (ev->type == SDL_EVENT_MOUSE_MOTION) {
+        g_cursor_last_move = GetTickCount64();
+        if (!g_cursor_shown) { g_cursor_shown = true; ShowCursor(TRUE); }
+    }
+    if (!g_visible) return 0;
+    ImGui_ImplSDL3_ProcessEvent(ev);
+    ImGuiIO &io = ImGui::GetIO();
+    if (ev->type == SDL_EVENT_KEY_DOWN || ev->type == SDL_EVENT_KEY_UP || ev->type == SDL_EVENT_TEXT_INPUT)
+        return io.WantCaptureKeyboard ? 1 : 0;
+    if (ev->type == SDL_EVENT_MOUSE_MOTION || ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+        ev->type == SDL_EVENT_MOUSE_BUTTON_UP || ev->type == SDL_EVENT_MOUSE_WHEEL)
+        return io.WantCaptureMouse ? 1 : 0;
+    return 0;
+}
+#endif
+
 extern "C" void doa3_ui_render(void)
 {
     PollControllerHotkeys();   /* 1.0.2 */
     /* 1.0.2: hide the cursor after a second without mouse movement. */
     if (g_cursor_shown && !g_visible && GetTickCount64() - g_cursor_last_move > 1000) {
         g_cursor_shown = false;
+        doa3_host_set_cursor(0);
         HWND hwnd = d3d8_GetHWND();
         POINT pt;
-        if (hwnd && GetCursorPos(&pt) && WindowFromPoint(pt) == hwnd)
-            PostMessageA(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        if (hwnd && GetCursorPos(&pt)) {
+            HWND over = WindowFromPoint(pt);
+            if (over == hwnd || over == doa3_window_root(hwnd))
+                PostMessageA(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        }
     }
     TickPerformanceOverlay();
     free_camera_tick(d3d8_GetHWND(), g_visible ? 1 : 0);
     {   /* rollback.413 (Matt): Show Move Info is set from the Sparring menu
-         * only, which closes when Sparring ends; it goes off with it */
+         * only, which closes when Sparring ends; it goes off with it.
+         * 2.1.0.52: and comes back on with the next Sparring fight, for the
+         * session (g_sparring_panes). */
         static bool s_sparring;
+        const unsigned panes = COMBAT_FRAMES | COMBAT_FRAME_METER;
         bool now = training_available() != 0;
-        if (s_sparring && !now && (combat_debug_flags() & COMBAT_FRAMES))
-            combat_debug_set_flags(combat_debug_flags() & ~COMBAT_FRAMES);
+        if (s_sparring && !now) {
+            g_sparring_panes = combat_debug_stored_flags() & panes;
+            if (g_sparring_panes) {
+                combat_debug_set_flags(combat_debug_stored_flags() & ~panes);
+                CombatMoveHudResetView();
+            }
+        } else if (!s_sparring && now && g_sparring_panes) {
+            combat_debug_set_flags(combat_debug_stored_flags() | g_sparring_panes);
+            g_sparring_panes = 0;
+        }
         s_sparring = now;
     }
     TrainingStatus training;
@@ -5558,7 +5510,7 @@ extern "C" void doa3_ui_render(void)
     /* Nothing to do on a normal frame unless the menu is open or online play
      * has something to say over the game. */
     if (!g_visible && !NetplayBannerPending() && !(netboot_active() && g_net_hud) && !NameTagsPending() && !combat_debug_flags() && !PerformanceOverlayEnabled() && training.mode==TRAINING_IDLE &&
-        !UpdateBannerPending() && !ScreenshotToastPending() && !FolderBannerPending() && !LobbyToastPending() &&
+        !UpdateBannerPending() && !ToastsPending() && !FolderBannerPending() &&
         !g_doa3_frame_paused) return;
     if (!g_ready && !doa3_ui_init()) return;
 
@@ -5597,7 +5549,11 @@ extern "C" void doa3_ui_render(void)
         if (g_visible) cio.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
         else cio.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     }
+#ifdef _WIN32
     ImGui_ImplWin32_NewFrame();
+#else
+    ImGui_ImplSDL3_NewFrame();
+#endif
     UpdateGamepadNavigation();
     ImGui::NewFrame();
 
@@ -5605,14 +5561,12 @@ extern "C" void doa3_ui_render(void)
     DrawPerformanceOverlay();
     DrawTrainingBanner();
     DrawUpdateBanner();
-    DrawScreenshotToast();
     DrawFolderBanner();
     DrawPausedBanner();
     if (g_visible) DrawPauseMenu();
     DrawNetplayNames();   /* rollback.427 */
-    DrawNetplayBanner();
     DrawNetplayHud();
-    DrawLobbyToast();   /* rollback.244 */
+    DrawToasts();   /* 2.0.1.36: the notices, over everything */
 
     ImGui::Render();
 

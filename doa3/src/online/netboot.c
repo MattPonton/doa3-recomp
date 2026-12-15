@@ -70,7 +70,11 @@ typedef struct { uint32_t build; uint8_t host, delay, seen, subtype; uint32_t di
 typedef struct { nb_hello h; uint8_t slot, np, all, pad; uint8_t sub[4]; nb_pcfg cfg[4]; uint32_t key[4]; } nb_hello4;
 /* NB_INPUT: the sender's contiguous input counts per slot (also the acks),
  * then blocks of one slot's inputs each */
-typedef struct { uint32_t have[4]; int16_t lead10; uint8_t delay, cap, nblk, far4, farcap, pad; } nb_input;   /* rollback.257: from the host, far4 = 1 + the longest round trip from the host to the other joiners / 4 ms (0 unknown), farcap = their lowest resimulation capacity (0xFF unknown) */   /* rollback.233: cap = frames the sender can resimulate in one frame (0xFF unknown); rollback.113: lead10 = the sender's raw lead x 10; rollback.190: delay = the sender's input delay now */
+typedef struct { uint32_t have[4]; int16_t lead10; uint8_t delay, cap, nblk, far4, farcap, limw; } nb_input;
+/* 2.0.1.8: limw (was pad, always 0) = polls in the sender's last 300 that
+ * waited because it had run NB_PREDICT_MAX polls ahead on guesses and the
+ * other inputs had still not come; the other side's Auto raises its fight
+ * delay on it (see s_fa_margin). Builds before it send 0. */   /* rollback.257: from the host, far4 = 1 + the longest round trip from the host to the other joiners / 4 ms (0 unknown), farcap = their lowest resimulation capacity (0xFF unknown) */   /* rollback.233: cap = frames the sender can resimulate in one frame (0xFF unknown); rollback.113: lead10 = the sender's raw lead x 10; rollback.190: delay = the sender's input delay now */
 typedef struct { uint8_t slot; uint32_t first; uint16_t n; } nb_iblk;   /* + n x np_pad */
 typedef struct { uint32_t frame; uint64_t all; uint32_t part[NB_HASHES]; } nb_hash;
 /* rollback.232: the fight check's final hashes (poll, hash), newest last */
@@ -112,6 +116,18 @@ static int s_fight_auto;          /* the fights' delay is Auto */
 static int s_my_cap = -1, s_peer_cap = -1;
 static uint32_t s_fa_at, s_ma_at;
 static int s_fa_prev_wanted;
+/* 2.0.1.8: Auto's margin, frames added to the target above. The target
+ * leaves the other game the trip minus up to 3 frames to cover by guessing,
+ * but it can only run NB_PREDICT_MAX polls ahead; past that it waits, which
+ * shows as a stutter (Matt and Gultigargar, co-op survival at ~100-135 ms:
+ * Auto went down to 1, rollbacks of 4 frames on average and up to 7, and
+ * frames of 60-110 ms with no load in the fight). When the other game
+ * reports 2 or more waits at that limit in its last 300 polls, the margin
+ * goes up a frame (at most 3; not again for 600 polls, so its next report
+ * already covers the raise); after 6 reports in a row with none it comes
+ * down a frame. It lasts for the session. */
+static int s_fa_margin, s_fa_clean;
+static uint32_t s_fa_margin_at;
 static uint32_t ping_ms(void)     /* rollback.233: the ping's clock, finer than GetTickCount's 16 ms */
 {
     static LARGE_INTEGER f;
@@ -179,6 +195,7 @@ typedef struct {
     uint32_t acked[NB_MAXP];      /* how far this peer has each slot's inputs */
     float    adv, raw_lead, rtt;  /* time sync (rollback.111/113) and round trip, with this peer */
     int      rtt_n, delay, cap;   /* its input delay and resimulation capacity (rollback.190/233) */
+    int      limw;                /* 2.0.1.8: its waits at the prediction limit, last 300 polls */
     uint32_t their_latest;
     uint32_t key;
 } nb_peer;
@@ -195,6 +212,27 @@ static uint32_t confirmed_n(void)
 }
 static unsigned s_cur_frame = 0xFFFFFFFFu;
 static np_pad   s_cur[NB_MAXP];   /* each guest port's input this frame */
+/* 2.0.1.9: the high byte of each port's pad buttons, which no Xbox pad sets
+ * (its digital buttons are the low 8 bits): CO-OP Tag Sparring's shared
+ * Stagger Escape rides there (training_coop_pad_aux), so it is sent,
+ * recorded, resimulated and checked with the rest of the pad. The game
+ * never sees it (pad_for_game). s_aux is that byte as the game's last read
+ * had it: the live pads, or a resimulation's from netboot_replay_begin until
+ * netboot_rolled_back (or netboot_replay_cancel, back to s_aux_live). */
+static uint8_t  s_aux[NB_MAXP], s_aux_live[NB_MAXP];
+static void aux_from(const np_pad *p)
+{
+    int j;
+    for (j = 0; j < NB_MAXP; j++) s_aux[j] = (uint8_t)(p[j].buttons >> 8);
+}
+static void pad_for_game(struct XBOX_INPUT_STATE *out, const np_pad *p)
+{
+    np_pad v = *p;
+    v.buttons &= 0x00FFu;
+    memset(out, 0, sizeof(XBOX_INPUT_STATE));
+    memcpy((uint8_t *)out + 4, &v, sizeof v);
+}
+int netboot_pad_aux(int port) { return s_on && port >= 0 && port < NB_MAXP ? s_aux[port] : 0; }
 static DWORD    s_last_rx, s_last_send;
 static int      s_stalling;
 static uint32_t s_max_wait_ms;
@@ -305,6 +343,14 @@ static double   s_adv_sum; static unsigned s_adv_n, s_slowed;
 static int      s_rtt_n;
 static DWORD    s_ping_sent;
 static uint32_t s_wait_recent;    /* polls that waited in the last 300 */
+/* 2.0.1.8: of those, the ones at the prediction limit (predictions on, and
+ * NB_PREDICT_MAX polls already run on guesses): the other side's inputs come
+ * later than its delay and this side can cover. s_peer_limw: the most any
+ * peer reported. */
+static uint32_t s_limit_recent, s_limit_window;
+static unsigned long long s_limit_waits;
+static int      s_peer_limw;
+static void poll_summary(void);   /* 2.0.1.8 */
 static uint32_t s_wait_window, s_wait_window_polls;
 static char     s_banner[200];
 static DWORD    s_banner_until;
@@ -324,6 +370,7 @@ static void peers_sum(void)
         if (pr->rtt_n && pr->rtt > rtt) rtt = pr->rtt;   /* rollback.253: taken afresh (rb251 kept the highest ever) */
         if (first || pr->delay > s_peer_delay) s_peer_delay = pr->delay;
         if (first || (pr->cap >= 0 && (s_peer_cap < 0 || pr->cap < s_peer_cap))) s_peer_cap = pr->cap;
+        if (first || pr->limw > s_peer_limw) s_peer_limw = pr->limw;
         first = 0;
     }
     if (rtt >= 0.0f) s_rtt = rtt;
@@ -543,6 +590,7 @@ static void send_inputs_to(int k)
     for (s = 0; s < s_np; s++) in.have[s] = s_have[s];
     in.delay = (uint8_t)s_delay;
     in.cap = s_my_cap < 0 ? 0xFF : (uint8_t)s_my_cap;   /* rollback.233 */
+    in.limw = (uint8_t)(s_limit_recent > 254u ? 254u : s_limit_recent);   /* 2.0.1.8 */
     {   float l = pr->raw_lead * 10.0f; if (l > 32000.0f) l = 32000.0f; if (l < -32000.0f) l = -32000.0f; in.lead10 = (int16_t)l; }
     in.farcap = 0xFF;
     if (s_slot == 0 && s_np > 2) {   /* rollback.257: the hop on from the host, for this joiner's Auto */
@@ -681,7 +729,8 @@ enum { SP_REJ_FULL = 1, SP_REJ_BUILD, SP_REJ_DISC, SP_REJ_NOTHOST, SP_REJ_TOKEN 
 typedef struct { uint32_t magic; uint8_t type, pad[3]; } sp_hdr;
 typedef struct { uint32_t build, disc, have, token; } sp_hello;     /* spectator -> host; also its ack. rollback.220: token */
 typedef struct { uint32_t build, total; uint8_t sub[2], coop, ended; nb_pcfg cfg[2];
-                 uint8_t sub2[2]; nb_pcfg cfg2[2]; } sp_welcome;   /* rollback.251: ports 2 and 3 (70 bytes: the relay's header needs lobby server 3.1.2) */
+                 uint8_t sub2[2]; nb_pcfg cfg2[2];
+                 char names[4][13]; } sp_welcome;   /* 122 bytes: fits the lobby server's 128-byte RHEAD limit */
 typedef struct { uint32_t first, total; uint16_t n; uint8_t ended, pad; } sp_inputs;   /* + n x 2 np_pad */
 typedef struct { uint8_t why; } sp_reject;
 #pragma pack(pop)
@@ -760,6 +809,16 @@ static int same_addr(const struct sockaddr_in *a, const struct sockaddr_in *b)
     return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;
 }
 
+static void spec_fill_names(sp_welcome *w)
+{
+    int k;
+    for (k = 0; k < NB_MAXP; k++) {
+        size_t n = strnlen(s_names[k], sizeof w->names[k] - 1);
+        memcpy(w->names[k], s_names[k], n);
+        w->names[k][n] = 0;
+    }
+}
+
 static void spec_welcome(nb_spec *sp)
 {
     sp_welcome w;
@@ -768,6 +827,7 @@ static void spec_welcome(nb_spec *sp)
     w.sub[0] = s_sub[0]; w.sub[1] = s_sub[1]; w.coop = coop_byte(); w.ended = (uint8_t)(s_gone != 0);
     w.cfg[0] = s_cfg[0]; w.cfg[1] = s_cfg[1];
     w.sub2[0] = s_sub[2]; w.sub2[1] = s_sub[3]; w.cfg2[0] = s_cfg[2]; w.cfg2[1] = s_cfg[3];
+    spec_fill_names(&w);
     sp_send(&sp->a, SP_WELCOME, &w, sizeof w);
 }
 
@@ -822,11 +882,7 @@ static void spec_host_handle(uint8_t type, const uint8_t *buf, int n, const stru
             fprintf(stderr, "[NETBOOT] spectator %d joins at poll %u (%u pairs to send)\n",   /* rollback.354 */
                     (int)(sp - s_specs) + 1, s_polls, s_log_n);
             fflush(stderr);
-            {   char line[120];
-                int c = 0, k;
-                for (k = 0; k < NB_SPEC_MAX; k++) c += s_specs[k].on;
-                _snprintf(line, sizeof line - 1, "A spectator joined (%d watching).", c); line[sizeof line - 1] = 0;
-                banner(line, 4000); }
+            /* 2.0.1.43 (Matt): no notice ("A spectator joined") */
         }
         sp->last_rx = GetTickCount();
         if (!sp->last_welcome || (h.have == 0 && sp->last_rx - sp->last_welcome >= 250)) {
@@ -856,12 +912,17 @@ static void spec_service(void)
             w.sub[0] = s_sub[0]; w.sub[1] = s_sub[1]; w.coop = coop_byte();
             w.cfg[0] = s_cfg[0]; w.cfg[1] = s_cfg[1];
             w.sub2[0] = s_sub[2]; w.sub2[1] = s_sub[3]; w.cfg2[0] = s_cfg[2]; w.cfg2[1] = s_cfg[3];
-            lobby_relay_header(&w, s_np == 4 ? (int)sizeof w : (int)offsetof(sp_welcome, sub2));   /* rollback.251: two players fit an older server's 64 */
+            spec_fill_names(&w);
+            lobby_relay_header(&w, (int)sizeof w);   /* 122 bytes: fits the server's 128-byte RHEAD limit */
             s_lb_head_set = 1;
         }
         lobby_relay_feed(s_log, s_log_n, s_gone != 0);
         for (i = 0; i < NB_SPEC_MAX; i++) c += s_specs[i].on;
         if (c != s_lb_specs) { s_lb_specs = c; lobby_host(2, c, s_lb_priv, s_lb_pin, s_sess_token); }
+        {   int k, in = 0;   /* 2.0.1.24: the players still in (the room list's PLAYERS) */
+            for (k = 0; k < s_np && k < 4; k++) if (k == s_slot || (!VACANT(k) && !LEFT(k))) in++;
+            lobby_set_players_in(in);   /* sent when it changes */
+        }
         if (lobby_take_intro(&in) && in.role == 0 && in.mode == LOBBY_WATCH) {
             for (i = 0; i < NB_SPEC_MAX && s_punch[i].until && (long)(s_punch[i].until - now) > 0; i++) {}
             if (i < NB_SPEC_MAX) {
@@ -925,6 +986,15 @@ static void spec_got_welcome(const sp_welcome *w)
     s_cfg[0] = w->cfg[0]; s_cfg[1] = w->cfg[1];
     s_np = s_room_four ? 4 : 2;   /* rollback.251 */
     if (s_np == 4) { s_sub[2] = w->sub2[0]; s_sub[3] = w->sub2[1]; s_cfg[2] = w->cfg2[0]; s_cfg[3] = w->cfg2[1]; }
+    {   int k;
+        for (k = 0; k < NB_MAXP; k++) {
+            if (w->names[k][0]) {
+                size_t n = strnlen(w->names[k], sizeof w->names[k] - 1);
+                memcpy(s_names[k], w->names[k], n);
+                s_names[k][n] = 0;
+            }
+        }
+    }
     if (w->total > s_spec_total) s_spec_total = w->total;
     if (w->ended) s_spec_ended = 1;
     s_spec_ok = 1;
@@ -1089,7 +1159,7 @@ static void view_set_ff(int ff, uint32_t k)
     fprintf(stderr, "[NETBOOT] %s: fast forward %s at poll %u (downloaded %u, the host at %u)\n",
             s_spec ? "spectating" : "replay", ff ? "on" : "off", k, s_log_n, s_spec_total);
     fflush(stderr);
-    banner(ff ? "Fast Forwarding" : "", ff ? 0 : 1);
+    /* 2.0.1.43 (Matt): no notice ("Fast Forwarding") */
 }
 static void view_set_pause(int on)
 {
@@ -1100,7 +1170,7 @@ static void view_set_pause(int on)
     if (!on) ds_det_reanchor();
     fprintf(stderr, "[NETBOOT] %s: %s at poll %u\n", s_spec ? "spectating" : "replay", on ? "paused" : "resumed", s_polls);
     fflush(stderr);
-    banner(on ? "Paused" : "", on ? 0 : 1);
+    /* 2.0.1.43 (Matt): no notice ("Paused") */
 }
 /* rollback.381: the replay (or the session watched) has ended: pause there */
 static void view_end(uint32_t k, const char *msg)
@@ -1330,7 +1400,7 @@ static int spec_connect(void)
         fprintf(stderr, "[NETBOOT] spectating from the lobby after %lu ms: %u inputs there; types %02X %02X%s\n",
                 (unsigned long)(GetTickCount() - t0), s_spec_total, s_sub[0], s_sub[1], s_coop ? ", Co-Op session" : "");
         fflush(stderr);
-        banner("Spectating", 8000);
+        /* 2.0.1.43 (Matt): no notice ("Spectating") */
         {   extern int netboot_register_exit(void);
             netboot_register_exit(); }
         spec_ack(1);
@@ -1377,7 +1447,7 @@ static int spec_connect(void)
             (unsigned long)(GetTickCount() - t0), s_spec_total, s_sub[0], s_sub[1],
             s_coop ? ", Co-Op session" : "");
     fflush(stderr);
-    banner("Spectating", 8000);
+    /* 2.0.1.43 (Matt): no notice ("Spectating") */
     {   extern int netboot_register_exit(void);
         netboot_register_exit(); }
     spec_ack(1);
@@ -1715,6 +1785,7 @@ static void handle(const uint8_t *buf, int n, const struct sockaddr_in *from)
             float lead = (raw - (float)in.lead10 / 10.0f) * 0.5f;
             pr->delay = in.delay;
             pr->cap = in.cap == 0xFF ? -1 : in.cap;   /* rollback.233 */
+            pr->limw = in.limw;                        /* 2.0.1.8 */
             if (s_slot != 0 && sender == 0 && s_np > 2) {   /* rollback.257 */
                 s_far_ms = in.far4 ? (in.far4 - 1) * 4 : -1;
                 s_far_cap = in.farcap == 0xFF ? -1 : in.farcap;
@@ -1919,6 +1990,10 @@ static void read_local(np_pad *p)
     if (xbox_InputGetState(0, &st) == ERROR_SUCCESS)
         memcpy(p, (const uint8_t *)&st + 4, sizeof *p);
     pad_as_game_reads(p);   /* rollback.356 */
+    {   /* 2.0.1.9: the high byte is CO-OP Tag Sparring's shared Stagger Escape */
+        extern unsigned training_coop_pad_aux(void);
+        p->buttons = (uint16_t)((p->buttons & 0x00FFu) | ((training_coop_pad_aux() & 0xFFu) << 8));
+    }
 }
 
 /* One lockstep step: runs at the first controller read of a new frame. */
@@ -1980,8 +2055,30 @@ static int fight_auto_target(void)
     if (cap > 3) cap = 3;
     d = need - cap;
     if (d < 0) d = 0;
+    d += s_fa_margin;   /* 2.0.1.8 */
     if (d > NB_MAX_DELAY) d = NB_MAX_DELAY;
     return d;
+}
+/* 2.0.1.8: s_fa_margin from the other game's waits at the prediction limit */
+static void fight_auto_margin(uint32_t k)
+{
+    if (s_peer_limw >= 2) {
+        s_fa_clean = 0;
+        if (s_fa_margin < 3 && (!s_fa_margin_at || k - s_fa_margin_at >= 600u)) {
+            s_fa_margin++;
+            s_fa_margin_at = k;
+            fprintf(stderr, "[NETBOOT] poll %u: fight delay Auto: the other game waited %d times in 300 polls with its "
+                    "guesses used up (ping %.0f ms); margin +%d\n", k, s_peer_limw, s_rtt, s_fa_margin);
+            fflush(stderr);
+        }
+    } else if (s_peer_limw == 0 && s_fa_margin > 0 && ++s_fa_clean >= 6) {
+        s_fa_clean = 0;
+        s_fa_margin--;
+        s_fa_margin_at = k;
+        fprintf(stderr, "[NETBOOT] poll %u: fight delay Auto: no waits at the prediction limit for 30 s (ping %.0f ms); "
+                "margin +%d\n", k, s_rtt, s_fa_margin);
+        fflush(stderr);
+    }
 }
 
 static np_pad remote_value(int j, uint32_t k);
@@ -2105,7 +2202,9 @@ static void step(void)
     if (s_fight_auto) {   /* rollback.233 */
         if (s_fight_delay_wanted && !s_fa_prev_wanted) { s_delay_fight = fight_auto_target(); s_fa_at = k; }
         else if (s_fight_delay_wanted && k - s_fa_at >= 300u) {
-            int t = fight_auto_target();
+            int t;
+            fight_auto_margin(k);   /* 2.0.1.8 */
+            t = fight_auto_target();
             s_fa_at = k;
             if (t > s_delay_fight) s_delay_fight++;
             else if (t < s_delay_fight) s_delay_fight--;
@@ -2127,8 +2226,12 @@ static void step(void)
     if (k + (uint32_t)s_delay + 1 > s_local_n) {
         int want = s_fight_delay_wanted ? s_delay_fight : s_delay_menu;
         if (want != s_delay) {
-            fprintf(stderr, "[NETBOOT] poll %u: input delay %d -> %d (%s)\n", k, s_delay, want,
-                    s_fight_delay_wanted ? "fight" : "menus");
+            if (s_fight_delay_wanted && s_fight_auto)   /* 2.0.1.8: what Auto went on */
+                fprintf(stderr, "[NETBOOT] poll %u: input delay %d -> %d (fight; Auto: ping %.0f ms, the other game "
+                        "resimulates %d frames within one, margin +%d)\n", k, s_delay, want, s_rtt, s_peer_cap, s_fa_margin);
+            else
+                fprintf(stderr, "[NETBOOT] poll %u: input delay %d -> %d (%s)\n", k, s_delay, want,
+                        s_fight_delay_wanted ? "fight" : "menus");
             fflush(stderr);
             s_delay = want;
         }
@@ -2151,7 +2254,8 @@ static void step(void)
     }
     send_inputs();
     if (++s_wait_window_polls >= 300) { s_wait_recent = s_wait_window; s_wait_window = 0; s_wait_window_polls = 0;
-                                        s_rb_recent = s_rb_window; s_rb_window = 0; }
+                                        s_rb_recent = s_rb_window; s_rb_window = 0;
+                                        s_limit_recent = s_limit_window; s_limit_window = 0; }
     drain();
     spec_service();   /* rollback.218 */
     if (!s_gone && confirmed_n() <= k && s_predict_ok && k - confirmed_n() < NB_PREDICT_MAX) {
@@ -2169,12 +2273,14 @@ static void step(void)
         s_predicted_polls++;
         s_polls = k + 1;
         rec_flush();
+        poll_summary();   /* 2.0.1.8: a poll run on guesses counts too */
         return;
     }
     if (!s_gone && confirmed_n() <= k) {
         DWORD t0 = GetTickCount(), last_present = t0;
         s_waits++;
         s_wait_window++;
+        if (s_predict_ok && k - confirmed_n() >= NB_PREDICT_MAX) { s_limit_window++; s_limit_waits++; }   /* 2.0.1.8 */
         for (;;) {
             DWORD now;
             drain();
@@ -2214,23 +2320,33 @@ static void step(void)
     }
     s_polls = k + 1;
     rec_flush();
-    if (s_polls % 3600u == 0) {
-        fprintf(stderr, "[NETBOOT] poll %u: waited on %llu polls (longest %u ms), %u hash checks matched%s; "
-                "%u fight checks matched, %u differed; "
-                "%llu polls predicted, %u rollbacks (%u frames, longest %u), %u hash checks skipped on predictions; "
-                "ahead of the other side by %.2f polls on average, slowed %u polls\n",
-                s_polls, s_waits, s_max_wait_ms, s_hash_ok, s_game_desync ? ", OUT OF SYNC" : s_desync ? ", drawing state differs" : "",
-                s_fh_ok, s_fh_bad,
-                s_predicted_polls, s_rb_count, s_rb_frames, s_rb_max, s_hash_skipped,
-                s_adv_n ? s_adv_sum / s_adv_n : 0.0, s_slowed);
-        s_adv_sum = 0; s_adv_n = 0; s_slowed = 0;
-        if (s_fight_auto)
-            fprintf(stderr, "[NETBOOT] fight delay Auto: ping %.0f ms%s; frames resimulated within one frame: the other game %d, this one %d; "
-                    "fight delay %d (the other side's input delay right now: %d)\n", s_rtt,
-                    s_slot != 0 && s_np > 2 && s_far_ms >= 0 ? " (and on from the host to the others, added)" : "",
-                    s_peer_cap, s_my_cap, s_delay_fight, s_peer_delay);
-        fflush(stderr);
-    }
+    poll_summary();
+}
+
+/* The minute's summary, every 3600 polls. 2.0.1.8: it was printed only when
+ * poll 3600, 7200, ... ran on confirmed inputs, so a session that ran those
+ * on guesses (most of a fight with a low delay) had none (Matt's co-op
+ * survival log, 10300 polls: not one). Now from either path, once each. */
+static void poll_summary(void)
+{
+    static uint32_t s_next = 3600u;
+    if (s_polls < s_next) return;
+    s_next = (s_polls / 3600u + 1u) * 3600u;
+    fprintf(stderr, "[NETBOOT] poll %u: waited on %llu polls (longest %u ms; %llu at the prediction limit), %u hash checks matched%s; "
+            "%u fight checks matched, %u differed; "
+            "%llu polls predicted, %u rollbacks (%u frames, longest %u), %u hash checks skipped on predictions; "
+            "ahead of the other side by %.2f polls on average, slowed %u polls\n",
+            s_polls, s_waits, s_max_wait_ms, s_limit_waits, s_hash_ok, s_game_desync ? ", OUT OF SYNC" : s_desync ? ", drawing state differs" : "",
+            s_fh_ok, s_fh_bad,
+            s_predicted_polls, s_rb_count, s_rb_frames, s_rb_max, s_hash_skipped,
+            s_adv_n ? s_adv_sum / s_adv_n : 0.0, s_slowed);
+    s_adv_sum = 0; s_adv_n = 0; s_slowed = 0;
+    if (s_fight_auto)
+        fprintf(stderr, "[NETBOOT] fight delay Auto: ping %.0f ms%s; frames resimulated within one frame: the other game %d, this one %d; "
+                "fight delay %d, margin +%d (the other side's input delay right now: %d)\n", s_rtt,
+                s_slot != 0 && s_np > 2 && s_far_ms >= 0 ? " (and on from the host to the others, added)" : "",
+                s_peer_cap, s_my_cap, s_delay_fight, s_fa_margin, s_peer_delay);
+    fflush(stderr);
 }
 
 /* ── public ──────────────────────────────────────────────────────────── */
@@ -2554,11 +2670,38 @@ int netboot_parse_args(int argc, char **argv)
  *   +0x4E + n     vibration, +0x3AB9 + n analog, +0x3BF5 + n type
  *                 (0-3 TYPE A-D, 4 FREE SETTINGS).
  * Found from Matt's saves that differ in one P1 setting each. */
-#define SAVE_SIZE   0x3C48u
-#define SAVE_MAP    0x0Fu
-#define SAVE_VIB    0x4Eu
-#define SAVE_ANALOG 0x3AB9u
-#define SAVE_TYPE   0x3BF5u
+#define SAVE_SIZE        0x3C48u
+#define SAVE_AUDIO_MUSIC 0x0Cu   /* 0x59D094: Music volume percent (0-100, default 80) */
+#define SAVE_AUDIO_SFX   0x0Du   /* 0x59D095: Sound effects volume percent (0-100, default 80) */
+#define SAVE_AUDIO_VOICE 0x0Eu   /* 0x59D096: Voice volume percent (0-100, default 80) */
+#define SAVE_MAP         0x0Fu
+#define SAVE_VIB         0x4Eu
+#define SAVE_ANALOG      0x3AB9u
+#define SAVE_TYPE        0x3BF5u
+
+/* Read this PC's own offline DOA3SAVE.DAT audio channel levels (Music, SFX,
+ * Voice). Purely local: never sent over the network or written to replays. */
+static int read_own_audio(unsigned char out[3])
+{
+    extern void xbox_path_offline_save(wchar_t *out_path, size_t cap);
+    wchar_t path[MAX_PATH];
+    unsigned char *b = (unsigned char *)malloc(SAVE_SIZE + 1);
+    FILE *f;
+    size_t n = 0;
+    int ok = 0;
+    if (!b) return 0;
+    xbox_path_offline_save(path, MAX_PATH);
+    f = _wfopen(path, L"rb");
+    if (f) { n = fread(b, 1, SAVE_SIZE + 1, f); fclose(f); }
+    if (n == SAVE_SIZE && !memcmp(b + 0x3BFA, "DEAD OR ALIVE 3", 16)) {
+        out[0] = b[SAVE_AUDIO_MUSIC] <= 100 ? b[SAVE_AUDIO_MUSIC] : 80;
+        out[1] = b[SAVE_AUDIO_SFX]   <= 100 ? b[SAVE_AUDIO_SFX]   : 80;
+        out[2] = b[SAVE_AUDIO_VOICE] <= 100 ? b[SAVE_AUDIO_VOICE] : 80;
+        ok = 1;
+    }
+    free(b);
+    return ok;
+}
 static void read_own_config(nb_pcfg *c)
 {
     extern void xbox_path_offline_save(wchar_t *out, size_t cap);
@@ -2619,6 +2762,19 @@ int netboot_apply_save_config(void)
     if (!s_on) return 0;
     blk = (unsigned char *)xbox_GetMemoryBase() + 0x59D088u;
     room_match_settings(blk);   /* rollback.245 */
+    /* Apply this PC's own offline Music/SFX/Voice levels in all non-Free-Play
+     * netplay rooms and for all spectators/replays. Purely local; audio volume
+     * bytes and derived audio-only globals are masked in hash_canonical(). */
+    if (s_room != LOBBY_TYPE_FREEPLAY || s_spec || s_replay) {
+        unsigned char aud[3];
+        if (read_own_audio(aud)) {
+            blk[SAVE_AUDIO_MUSIC] = aud[0];
+            blk[SAVE_AUDIO_SFX]   = aud[1];
+            blk[SAVE_AUDIO_VOICE] = aud[2];
+            fprintf(stderr, "[NETBOOT] local audio channels from DOA3SAVE.DAT: music %u, sfx %u, voice %u\n",
+                    (unsigned)aud[0], (unsigned)aud[1], (unsigned)aud[2]);
+        }
+    }
     for (p = 0; p < s_np; p++) {   /* rollback.251: every player's port */
         const nb_pcfg *c = &s_cfg[p];
         unsigned i;
@@ -2643,7 +2799,7 @@ int netboot_connect(void)
     int tries;
     if (!s_on) return 1;
     if (s_replay && !s_spec) {
-        banner("Running a recorded session.", 6000);
+        /* 2.1.0.44 (Matt): no notice ("Running a recorded session.") */
         return 1;
     }
     if (WSAStartup(MAKEWORD(2, 2), &w) != 0) {
@@ -2801,7 +2957,7 @@ int netboot_connect(void)
         fprintf(stderr, "[NETBOOT] connected to %s after %lu ms (%d players, this game player %d); starting\n", log_others(who, sizeof who),
                 (unsigned long)(GetTickCount() - t0), s_np, s_slot + 1); }
     fflush(stderr);
-    banner("Netplay: connected.", 6000);
+    /* 2.0.1.43 (Matt): no notice ("Netplay: connected.") */
     {   /* rollback.196: always, to Replays\ (was doa3_netplay_<side>_inputs.bin with logging on) */
         char name[MAX_PATH];
         nb_rec_hdr h;
@@ -2847,6 +3003,7 @@ int netboot_connect(void)
         lobby_attach(s_sock, s_local_port, "");
         lobby_set_room_kind(s_lb_type, s_lb_players);
         lobby_set_doa2u(s_d2);   /* rollback.402 */
+        lobby_set_players_in(s_np);   /* 2.0.1.24 */
         lobby_host(2, 0, s_lb_priv, s_lb_pin, s_sess_token);
         s_lb_specs = 0;
         fprintf(stderr, "[NETBOOT] keeping the lobby room%s\n", s_lb_priv ? " (private)" : "");
@@ -2863,12 +3020,10 @@ DWORD netboot_input_state(DWORD port, struct XBOX_INPUT_STATE *out)
     if (g_doa3_frames_presented != s_cur_frame) {
         s_cur_frame = g_doa3_frames_presented;
         step();
+        aux_from(s_cur);   /* 2.0.1.9 */
     }
     if (port >= (DWORD)s_np) return ERROR_DEVICE_NOT_CONNECTED;   /* rollback.251 */
-    if (out) {
-        memset(out, 0, sizeof(XBOX_INPUT_STATE));
-        memcpy((uint8_t *)out + 4, &s_cur[port], sizeof(np_pad));
-    }
+    if (out) pad_for_game(out, &s_cur[port]);
     return ERROR_SUCCESS;
 }
 
@@ -2926,9 +3081,15 @@ static void hash_prepare(void)
     } else s_h_dev = 0;
     {   extern int xbox_heap_blocks_sized(uint32_t size, uint32_t *va, int max);
         extern uint32_t xbox_HeapBlockSize(uint32_t va);
-        s_h_ws_n = xbox_heap_blocks_sized(0x498000u, s_h_ws, NB_WS_MAX);
-        s_h_crt = 0x00D00000u; s_h_crt_end = s_h_crt + xbox_HeapBlockSize(s_h_crt);
-        if (s_h_crt_end == s_h_crt || s_h_crt_end > 0x01000000u) s_h_crt = s_h_crt_end = 0; }
+        extern uint64_t xbox_heap_mutation_gen(void);
+        static uint64_t s_heap_cached_gen;
+        uint64_t gen = xbox_heap_mutation_gen();
+        if (gen != s_heap_cached_gen) {
+            s_h_ws_n = xbox_heap_blocks_sized(0x498000u, s_h_ws, NB_WS_MAX);
+            s_h_crt = 0x00D00000u; s_h_crt_end = s_h_crt + xbox_HeapBlockSize(s_h_crt);
+            if (s_h_crt_end == s_h_crt || s_h_crt_end > 0x01000000u) s_h_crt = s_h_crt_end = 0;
+            s_heap_cached_gen = gen;
+        } }
 }
 static void zero_range(unsigned char *buf, uint32_t at, uint32_t n, uint32_t lo, uint32_t hi)
 {
@@ -2962,6 +3123,12 @@ static void hash_canonical(unsigned char *buf, uint32_t at, uint32_t n)
      * 32:9 and 16:9 and nothing else of the fighters' data different. */
     zero_range(buf, at, n, 0x588850u, 0x58C000u);
     zero_range(buf, at, n, 0x58C850u, 0x58CA00u);
+    /* Per-frame render arenas and cursors (0xA538F0..0xAD38F0, list block
+     * 0xAD38F0..0xAD8A78, 0xAD8A78..0xB58A88, 0xB58A88..0xC58A94): reset every
+     * frame by 0x180490 before tasks run and already untracked by
+     * xbox_ram_delta_untrack() in rollback_fight_checkpoint.c. Hidden-frame
+     * guest-render skip leaves older allocations here until the next draw. */
+    zero_range(buf, at, n, 0xA538F0u, 0xC58A94u);
     {   /* rollback.130: what the aspect ratio changes from the title screen
          * on (rb129, 4:3 against 32:9, frame 900): the projection and
          * camera matrices, the 2D screen rectangle, the screen-space data,
@@ -2995,6 +3162,19 @@ static void hash_canonical(unsigned char *buf, uint32_t at, uint32_t n)
             { 0x596AC8u, 0x596AC9u }, { 0x598B30u, 0x598B70u }, { 0x5A2680u, 0x5A26C0u },
             { 0x598C30u, 0x598C70u }, { 0x5964B0u, 0x5964F0u }, { 0x596494u, 0x596498u },
             { 0x596990u, 0x596994u }, { 0x596A4Cu, 0x596A50u },
+            /* Local-only Music/SFX/Voice channel levels (applied per-PC from
+             * each player's offline DOA3SAVE.DAT in non-Free-Play rooms) and
+             * their derived audio-only guest state (never read by gameplay):
+             *   0x59D094..0x59D097  save block Music / SFX / Voice percent
+             *   0x2D3E9C..0x2D3EA8  live Music / SFX / Voice globals
+             *   0x5CF364, 0x5CF400, 0x72B770  centibel / float music & SFX levels
+             *   0x7FD1C0, 0x7FD3C8..0x7FE2D4  DirectSound voice slot volumes & pause dampen
+             *   0xC7B220..0xC7BC60, 0xC800A0..0xC80B20  CRI MWRNA & ADXT stream volume pools */
+            { 0x59D094u, 0x59D097u },
+            { 0x2D3E9Cu, 0x2D3EA8u },
+            { 0x5CF364u, 0x5CF368u }, { 0x5CF400u, 0x5CF404u }, { 0x72B770u, 0x72B774u },
+            { 0x7FD1C0u, 0x7FD1C4u }, { 0x7FD3C8u, 0x7FE2D4u },
+            { 0xC7B220u, 0xC7BC60u }, { 0xC800A0u, 0xC80B20u },
         };
         unsigned k;
         for (k = 0; k < sizeof r / sizeof r[0]; k++) zero_range(buf, at, n, r[k][0], r[k][1]);
@@ -3293,6 +3473,7 @@ static const char *restart_version(void)
 static int s_restart_home = -1;   /* 2.0.0: a version picked in Settings becomes the new home */
 static const char *home_version(void) { return doa3_version_name(s_restart_home >= 0 ? s_restart_home : doa3_version_home()); }
 void netboot_set_session_version(int v) { s_session_version = v; }
+int netboot_session_version(void) { return s_session_version >= 0 ? s_session_version : doa3_version_running(); }
 
 extern int doa3_spawn_game(wchar_t *cmdline);   /* window_host.c, rollback.449 */
 
@@ -3471,8 +3652,7 @@ static np_pad remote_value(int j, uint32_t k)
 void netboot_remote_input(uint32_t k, struct XBOX_INPUT_STATE *out)
 {
     np_pad v = remote_value(s_slot == 0 ? 1 : 0, k);
-    memset(out, 0, sizeof *out);
-    memcpy((uint8_t *)out + 4, &v, sizeof v);
+    pad_for_game(out, &v);
 }
 
 /* rollback.114: inputs on a replay come from here (the input tape is
@@ -3493,8 +3673,11 @@ void netboot_replay_begin(uint32_t poll, unsigned cur_frame)
         uint32_t k = poll - 1;
         for (j = 0; j < s_np; j++) s_rp_cur[j] = remote_value(j, k);
     } else memset(s_rp_cur, 0, sizeof s_rp_cur);
+    memcpy(s_aux_live, s_aux, sizeof s_aux);   /* 2.0.1.9 */
+    aux_from(s_rp_cur);
 }
 uint32_t netboot_replay_end(void) { return s_rp_poll; }
+void netboot_replay_cancel(void) { memcpy(s_aux, s_aux_live, sizeof s_aux); }
 DWORD netboot_replay_input_state(DWORD port, struct XBOX_INPUT_STATE *out)
 {
     extern unsigned g_doa3_frames_presented;
@@ -3504,12 +3687,10 @@ DWORD netboot_replay_input_state(DWORD port, struct XBOX_INPUT_STATE *out)
         s_rp_cur_frame = g_doa3_frames_presented;
         for (j = 0; j < s_np; j++) s_rp_cur[j] = remote_value(j, k);
         s_rp_poll = k + 1;
+        aux_from(s_rp_cur);   /* 2.0.1.9 */
     }
     if (port >= (DWORD)s_np) return ERROR_DEVICE_NOT_CONNECTED;
-    if (out) {
-        memset(out, 0, sizeof(XBOX_INPUT_STATE));
-        memcpy((uint8_t *)out + 4, &s_rp_cur[port], sizeof(np_pad));
-    }
+    if (out) pad_for_game(out, &s_rp_cur[port]);
     return ERROR_SUCCESS;
 }
 
@@ -3548,6 +3729,7 @@ void netboot_rolled_back(uint32_t from, unsigned frames)
             if (s_gone && s_polls - 1 >= s_have[j]) memset(&s_cur[j], 0, sizeof(np_pad));
         }
     }
+    aux_from(s_cur);   /* 2.0.1.9: the live pads again */
     /* the replayed polls below what is in are now right */
     netboot_mispredicted(NULL);
 }
@@ -3569,6 +3751,7 @@ void netboot_undo_polls(uint32_t poll, unsigned cur_frame)
         uint32_t k = poll - 1;
         for (j = 0; j < s_np; j++) s_cur[j] = remote_value(j, k);
     } else memset(s_cur, 0, sizeof s_cur);
+    aux_from(s_cur);   /* 2.0.1.9 */
 }
 
 /* All polls so far confirmed (and checked): blocks like a lockstep wait. */
@@ -3875,6 +4058,7 @@ int netboot_spectators(void)
     return n;
 }
 int netboot_is_spectator(void) { return s_on && s_spec; }
+int netboot_is_replay_viewer(void) { return s_on && s_replay && !s_spec; }   /* 2.0.1.43: a saved replay (no socket of its own) */
 /* Online > Watch with copied code: restart this game as a spectator */
 int netboot_spectate(const char *code)
 {

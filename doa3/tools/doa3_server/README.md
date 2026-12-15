@@ -19,6 +19,12 @@ then build.sh (it remakes rsrc_windows_amd64.syso with llvm-rc and llvm-cvtres).
 
 It logs to the console (hosts, joins, a stats line every 10 minutes).
 
+Settings are in `doa3_server.ini` next to the executable (or `-config <file>`),
+written with the defaults on the first start. Saved changes apply within
+5 seconds, without a restart; the log says what changed.
+
+    announce_gap_seconds = 30   # one player's new public rooms told to the other games at most this often (0: every room)
+
 ### Windows server setup
 
 1. Allow the port (administrator Command Prompt):

@@ -47,7 +47,9 @@ int xbox_fiber_converted_validate(const void *saved,size_t bytes); /* no mutatio
  * saved game tasks and deletes the others (save states / netplay state). */
 int xbox_fiber_full_capture(void *out,size_t bytes);
 int xbox_fiber_full_restore(const void *saved,size_t bytes);
+int xbox_fiber_full_restore_validated(const void *saved,size_t bytes);
 int xbox_fiber_full_validate(const void *saved,size_t bytes);
+extern int g_xbox_fiber_no_timing;
 int xbox_fiber_run_restorable_watchdog(void); /* DOA3_ROLLBACK_WORKERS=1 opt-in */
 int xbox_fiber_run_restorable_stream_worker(uint32_t routine); /* DOA3_ROLLBACK_STREAM_WORKERS=1 */
 /* Read-only handoff check: live vblank workers must be converted and parked

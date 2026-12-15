@@ -399,6 +399,14 @@ static void sync_boundary_anywhere(void){
 #define NET_RING 16u
 static int net_state,net_broken,net_flags_set,net_logic_only;
 static unsigned net_fight_no,net_frames;
+/* 2.0.1.9: the netplay fight window's number and the frames it has completed
+ * (the frame running now is that + 1; a rollback takes it back), for
+ * host-side trackers that go back with a rollback (combat_debug.c's Sparring
+ * panes). 0 outside a netplay fight window. */
+int doa3_net_fight_frame(unsigned *fight,unsigned long long *done){
+    if(net_state!=2)return 0;
+    *fight=net_fight_no;*done=(unsigned long long)loop.intervals;return 1;
+}
 static Doa3FightCheckpoint *net_fight;
 static Doa3InputTape *net_tape;
 static uint32_t net_last_polls;
@@ -421,10 +429,16 @@ static unsigned net_rollbacks,net_rb_frames,net_failed;
  * (doa3_fight_lean_can_rollback), so the warm-up only keeps predictions off
  * through short admitted runs between unadmitted frames. DOA3_NET_WARM=n
  * sets it (1-120) for testing; it is local only, so the two games may
- * differ. */
+ * differ.
+ * 2.0.1.11: 2 (was 10). With the fight delay at 0 (the faster resimulation
+ * lets Auto go below the ping) every lockstep frame waits for the other
+ * game, so the warm-up after Survival's next opponent jumped in (a phase
+ * change and the costume load) was a stutter of its own; the load's frames
+ * are resimulated now (kernel_bridge.c), and a prediction into a frame that
+ * cannot be resimulated costs one settle there, no more than lockstep. */
 static unsigned net_warm(void){
     static unsigned w;
-    if(!w){const char*e=getenv("DOA3_NET_WARM");int v=e?atoi(e):0;w=(v>=1&&v<=120)?(unsigned)v:10u;}
+    if(!w){const char*e=getenv("DOA3_NET_WARM");int v=e?atoi(e):0;w=(v>=1&&v<=120)?(unsigned)v:2u;}
     return w;
 }
 #define NET_WARM net_warm()
@@ -503,11 +517,12 @@ static int net_correct(uint64_t id){
          * polls where frame f began: the real input of the other player where
          * it is in, a prediction after it */
         netboot_replay_begin(net_frame_start_poll[f%NET_RING],net_frame_start_cur[f%NET_RING]);
-        {   Doa3NativeFrame nf={&loop,net_tape,depth,0,1,net_logic_only,1,net_on_frame,net_fight,1};
+        {   Doa3NativeFrame nf={&loop,net_tape,depth,0,1,0,1,net_on_frame,net_fight,1,net_logic_only};
             size_t odd=0;double mr=0,mp=0;
             int r=doa3_fight_lean_rollback(net_fight,depth,doa3_native_frame_run,&nf,0,&odd,&mr,&mp);
             if(r<0)fatal("net rollback");
             if(r==0){
+                netboot_replay_cancel();   /* 2.0.1.9 */
                 /* rollback.113: refused now (a worker in the middle of
                  * something, the audio gate): try again at the next boundary
                  * while one more frame still fits, with no new predictions
@@ -560,11 +575,11 @@ static void net_force(uint64_t id){
     if(!doa3_fight_lean_can_rollback(depth) || !doa3_input_tape_can_replay(net_tape,f,depth))return;
     for(uint64_t g=f;g<=id;++g)if(!net_frame_ok[g%NET_RING])return;
     netboot_replay_begin(net_frame_start_poll[f%NET_RING],net_frame_start_cur[f%NET_RING]);
-    {   Doa3NativeFrame nf={&loop,net_tape,depth,0,1,net_logic_only,1,net_on_frame,net_fight,1};
+    {   Doa3NativeFrame nf={&loop,net_tape,depth,0,1,0,1,net_on_frame,net_fight,1,net_logic_only};
         size_t odd=0;double mr=0,mp=0;
         int r=doa3_fight_lean_rollback(net_fight,depth,doa3_native_frame_run,&nf,0,&odd,&mr,&mp);
         if(r<0)fatal("forced rollback");
-        if(r==0)return;   /* refused now: the next frame tries */
+        if(r==0){netboot_replay_cancel();return;}   /* refused now: the next frame tries */
         if(loop.intervals!=id)fatal("forced rollback ended at the wrong interval");
         {   uint32_t rp=netboot_replay_end(),lp=netboot_polls();
             static unsigned s_told;
@@ -602,11 +617,12 @@ static int net_undo(uint64_t u){
     if(!doa3_fight_lean_can_rollback(back) || (resim && !doa3_input_tape_can_replay(net_tape,f,resim))){net_fail("no saved state",k);return 0;}
     for(uint64_t g=f;g<u;++g)if(!net_frame_ok[g%NET_RING]){net_fail("a frame that cannot be replayed",k);return 0;}
     netboot_replay_begin(net_frame_start_poll[f%NET_RING],net_frame_start_cur[f%NET_RING]);
-    {   Doa3NativeFrame nf={&loop,net_tape,resim,0,1,net_logic_only,1,net_on_frame,net_fight,1};
+    {   Doa3NativeFrame nf={&loop,net_tape,resim,0,1,0,1,net_on_frame,net_fight,1,net_logic_only};
         size_t odd=0;double mr=0,mp=0;
         int r=doa3_fight_lean_rollback(net_fight,back,net_undo_advance,&nf,0,&odd,&mr,&mp);
         if(r<0)fatal("net undo");
         if(r==0){
+            netboot_replay_cancel();   /* 2.0.1.9 */
             /* refused (nothing changed): frame u stays as it ran */
             extern const char *g_doa3_lean_refused;
             char why[110];_snprintf(why,sizeof why-1,"undoing a frame that cannot be resimulated was refused: %s",g_doa3_lean_refused);why[sizeof why-1]=0;
@@ -644,13 +660,13 @@ static void net_boundary(void){
     if(!g_xbox_det_active || !ds_det_active() || !xbox_fiber_is_primary())return;
     if(!net_flags_set){
         extern int g_doa3_skip_map,g_xbox_replay_full_files;
-        /* rollback.115: the replays run the game's own render work too (only
-         * the host's drawing of it is skipped), so guest RAM after a replay
-         * is what the native frames would have left: with the render tasks
-         * skipped, the D3D fence and last-use stamps, the push-buffer ring and
-         * a few render words differed between the two games after every
-         * rollback, and the memory check called it a desync (rb114, frame
-         * 3000: those and nothing else). */
+        /* Phase 2 optimization: skip pure draw/skinning helpers (0x52046,
+         * 0x17D900, 0x17DF00) on hidden netplay resimulation frames while
+         * keeping all task loops, RNG, stage logic, hcam, and indirect stage
+         * callbacks intact. DOA3_NETPLAY_SKIP_GUEST_RENDER=0 disables it for
+         * A/B testing against Phase 1 alone. */
+        {   const char *e=getenv("DOA3_NETPLAY_SKIP_GUEST_RENDER");
+            net_logic_only=!(e && e[0]=='0'); }
         g_doa3_logic_only=0;g_doa3_skip_map=0;net_flags_set=1;
         g_xbox_replay_full_files=1;   /* rollback.108: music reads inside the fights replay */
         {   extern int g_doa3_rollback_corrects;
@@ -680,8 +696,8 @@ static void net_boundary(void){
         net_frame_ms_sum=0;net_last_qpc=0;net_rb_window=net_rb_frames_window=net_slow_frames=0;net_rb_ms_window=0;
         ++net_fight_no;
         doa3_fight_lean_report_reset();
-        fprintf(stderr,"[NETRB] fight %u (mode %u, phase %u, frame %u): rollback window open\n",
-            net_fight_no,MEM8(0x5A2858),MEM8(0x596A37),g_doa3_frames_presented);
+        fprintf(stderr,"[NETRB] fight %u (mode %u, phase %u, frame %u): rollback window open (hidden-frame guest-render skip: %s)\n",
+            net_fight_no,MEM8(0x5A2858),MEM8(0x596A37),g_doa3_frames_presented,net_logic_only ? "on":"off");
         fflush(stderr);
         return;   /* the first frame of the window runs lockstep */
     }
@@ -720,9 +736,9 @@ static void net_boundary(void){
         double save_ms;unsigned saves,refused,recs=xbox_ram_delta_records();
         doa3_fight_lean_stats(&save_ms,&saves,&refused);   /* also prints the cost of each part */
         fprintf(stderr,"[NETRB] fight %u, last 300 frames (phase %u): %.2f ms a frame (%u over 17.5 ms); saves %.3f ms each (%u refused), "
-            "%.1f RAM pages saved a frame; %u rollbacks of %u frames, %.2f ms each\n",
+            "%.1f RAM pages saved a frame (%u hot); %u rollbacks of %u frames, %.2f ms each\n",
             net_fight_no,MEM8(0x596A37),net_frame_ms_sum/300.0,net_slow_frames,save_ms,refused,
-            recs ? (double)xbox_ram_delta_pool_used()/(double)recs:0.0,
+            recs ? (double)xbox_ram_delta_pool_used()/(double)recs:0.0,xbox_ram_delta_hot_count(),
             net_rb_window,net_rb_frames_window,net_rb_window ? net_rb_ms_window/net_rb_window:0.0);
         fflush(stderr);
         net_frame_ms_sum=0;net_slow_frames=0;net_rb_window=net_rb_frames_window=0;net_rb_ms_window=0;
@@ -788,16 +804,13 @@ static void net_boundary(void){
         if(!net_in_window() && !net_hold){net_stop("left the fight");return;}
     }
     {   Doa3InputTapeStats st={0};doa3_input_tape_stats(net_tape,&st);
-        if(st.frames>=DOA3_INPUT_TAPE_FRAMES-8 && !net_hold){
-            /* a new tape: what the old one held can no longer be replayed */
-            netboot_predict_allow(0);
-            netboot_settle();
-            net_correct(id);
-            doa3_input_tape_destroy(net_tape);net_tape=doa3_input_tape_create(DOA3_INPUT_TAPE_FRAMES);
-            if(!net_tape){net_stop("input tape renewal failed");return;}
-            doa3_input_tape_set_lenient(net_tape,1);
-            for(unsigned i=0;i<NET_RING;++i)net_frame_ok[i]=0;
-            net_frame_ok[id%NET_RING]=0;
+        /* 2.0.1.10: near full, the tape keeps its last NET_RING frames (a
+         * rollback goes back fewer) and nothing is settled. Before, a new
+         * tape every 592 frames settled every prediction and ran NET_WARM
+         * frames lockstep: a stutter every 10 s below the ping (Matt and
+         * Jay's 2.0.1.9 session). */
+        if(st.frames>=DOA3_INPUT_TAPE_FRAMES-8 && !doa3_input_tape_keep_last(net_tape,NET_RING)){
+            netboot_settle();net_correct(id);net_stop("input tape trim refused");return;
         }
     }
     net_frame_start_poll[(id+1)%NET_RING]=netboot_polls();net_frame_start_cur[(id+1)%NET_RING]=netboot_cur_frame();

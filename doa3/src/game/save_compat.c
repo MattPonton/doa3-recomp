@@ -3,6 +3,9 @@
 #include "../kernel/xbox_memory_layout.h"
 #include <stdio.h>
 #include <string.h>
+#include <windows.h>
+
+extern const char *doa3_settings_ini_path(void);
 
 extern ptrdiff_t g_xbox_mem_offset;
 static unsigned char s_retail[16], s_zero_derived[16];
@@ -39,7 +42,8 @@ int doa3_save_keys_init(const void *header, size_t size)
     if (offset > size || size - offset < 0xd0) return 0;
     certificate_size = read32(xbe + offset);
     if (certificate_size < 0xd0 || certificate_size > size - offset ||
-        (read32(xbe + offset + 8) != 0x54430001 && read32(xbe + offset + 8) != 0x54430000)) return 0;   /* rollback.441: DOA3++ */
+        (read32(xbe + offset + 8) != 0x54430001 && read32(xbe + offset + 8) != 0x54430000 &&
+         read32(xbe + offset + 8) != 0x4D53002D)) return 0;   /* JAPAN/USA/KOREA, DOA3++, EUROPE */
     xbox_XcHMAC(retail_root, 16, xbe + offset + 0xc0, 16, NULL, 0, digest);
     memcpy(s_retail, digest, 16);
     xbox_XcHMAC(zero, 16, xbe + offset + 0xc0, 16, NULL, 0, digest);
@@ -71,4 +75,113 @@ int doa3_save_accept_compatible(const void *buffer, size_t size)
         }
     }
     return 0;
+}
+
+int doa3_save_sync_enabled(void)
+{
+    /* 2.1.0.76: off unless switched on (it replaces a version's save) */
+    return GetPrivateProfileIntA("Game", "SyncSaves", 0, doa3_settings_ini_path()) != 0;
+}
+
+void doa3_save_sync_set_enabled(int on)
+{
+    WritePrivateProfileStringA("Game", "SyncSaves", on ? "1" : "0", doa3_settings_ini_path());
+}
+
+static void make_parent_dirs(const WCHAR *file_path)
+{
+    WCHAR tmp[MAX_PATH];
+    WCHAR *last = NULL, *p;
+    wcscpy_s(tmp, MAX_PATH, file_path);
+    for (p = tmp; *p; ++p) if (*p == L'\\' || *p == L'/') last = p;
+    if (!last) return;
+    *last = 0;
+    for (p = tmp + 3; *p; ++p) {
+        if (*p == L'\\' || *p == L'/') {
+            WCHAR c = *p;
+            *p = 0;
+            CreateDirectoryW(tmp, NULL);
+            *p = c;
+        }
+    }
+    CreateDirectoryW(tmp, NULL);
+}
+
+static int read_valid_save(const WCHAR *path, unsigned char buf[0x3c48], FILETIME *mtime)
+{
+    static const unsigned char marker[16] = "DEAD OR ALIVE 3";
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    LARGE_INTEGER sz;
+    DWORD got = 0;
+    int ok = 0;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart == 0x3c48 &&
+        ReadFile(h, buf, 0x3c48, &got, NULL) && got == 0x3c48 &&
+        memcmp(buf + 0x3bfa, marker, sizeof(marker)) == 0 &&
+        GetFileTime(h, NULL, NULL, mtime)) {
+        ok = 1;
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+void doa3_save_sync_on_boot(void)
+{
+    static const uint32_t k_titles[] = {
+        0x54430001u,   /* DEAD OR ALIVE 3 (JAPAN / AMERICA / KOREA) */
+        0x54430000u,   /* DEAD OR ALIVE 3++ */
+        0x4D53002Du,   /* DEAD OR ALIVE 3 (EUROPE) */
+    };
+    uint32_t active_id, best_id = 0;
+    WCHAR active_path[MAX_PATH], tmp_path[MAX_PATH];
+    unsigned char active_buf[0x3c48], cand_buf[0x3c48], best_buf[0x3c48];
+    FILETIME active_mtime = {0, 0}, best_mtime = {0, 0};
+    int has_active, found = 0;
+    unsigned i;
+    HANDLE h;
+    DWORD wrote = 0;
+
+    if (!s_ready || !doa3_save_sync_enabled()) return;
+    active_id = xbox_path_title_id();
+    xbox_path_offline_save_for(active_id, active_path, MAX_PATH);
+    has_active = read_valid_save(active_path, active_buf, &active_mtime);
+    if (has_active) best_mtime = active_mtime;
+
+    for (i = 0; i < (unsigned)(sizeof(k_titles) / sizeof(k_titles[0])); ++i) {
+        WCHAR cand_path[MAX_PATH];
+        FILETIME cand_mtime;
+        if (k_titles[i] == active_id) continue;
+        xbox_path_offline_save_for(k_titles[i], cand_path, MAX_PATH);
+        if (!read_valid_save(cand_path, cand_buf, &cand_mtime)) continue;
+        if ((!has_active && !found) || CompareFileTime(&cand_mtime, &best_mtime) > 0) {
+            memcpy(best_buf, cand_buf, sizeof(best_buf));
+            best_mtime = cand_mtime;
+            best_id = k_titles[i];
+            found = 1;
+        }
+    }
+    if (!found) return;
+
+    /* Re-sign with the running version's derived retail key so cross-TitleID
+     * saves (e.g. JAPAN <-> DOA3++ <-> EUROPE) verify cleanly on boot and on
+     * real hardware / Cxbx-R. */
+    xbox_XcHMAC(s_retail, 16, best_buf, 0x3c34, NULL, 0, best_buf + 0x3c34);
+    make_parent_dirs(active_path);
+    swprintf_s(tmp_path, MAX_PATH, L"%s.tmp", active_path);
+    h = CreateFileW(tmp_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    if (WriteFile(h, best_buf, 0x3c48, &wrote, NULL) && wrote == 0x3c48) {
+        SetFileTime(h, NULL, NULL, &best_mtime);
+        CloseHandle(h);
+        if (MoveFileExW(tmp_path, active_path, MOVEFILE_REPLACE_EXISTING)) {
+            fprintf(stderr, "[SAVE] Synced newer save from %08x to %08x (re-signed)\n",
+                    (unsigned)best_id, (unsigned)active_id);
+        } else {
+            DeleteFileW(tmp_path);
+        }
+    } else {
+        CloseHandle(h);
+        DeleteFileW(tmp_path);
+    }
 }

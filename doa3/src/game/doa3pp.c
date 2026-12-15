@@ -5,6 +5,7 @@
 #include "doa3pp.h"
 #include "doa3_title.h"   /* rollback.482: DOA3_GAME_TITLE */
 #include "doa3pp_costumes.h"   /* rollback.474 */
+#include "rar_extract.h"       /* 2.0.1.28 */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -14,13 +15,15 @@ const WCHAR *xbox_path_disc_dir(void);   /* kernel_path.c: HDD\D (JAPAN 3.1) */
 const WCHAR *xbox_path_3pp_dir(void);    /* kernel_path.c: HDD\D_3PP */
 
 /* Every 3++ release we know: its Default.xbe and loadfile.afs (size,
- * FNV-1a 64 of the whole file). Matt's DOA3++v1_49 files. */
+ * FNV-1a 64 of the whole file). Matt's DOA3++v1_49 files. 2.0.1.28: and
+ * their CRC32s, which the team's release archive (DOA3++v1_49.rar) lists
+ * for each file, so it is recognised before anything is unpacked. */
 static const struct {
     const char *version;
-    uint32_t xbe_size; uint64_t xbe_fnv;
-    uint32_t afs_size; uint64_t afs_fnv;
+    uint32_t xbe_size; uint64_t xbe_fnv; uint32_t xbe_crc;
+    uint32_t afs_size; uint64_t afs_fnv; uint32_t afs_crc;
 } k_releases[] = {
-    { "1.49", 4218880u, 0xD097B061B7AB1F3Bull, 438128640u, 0xBF6B02FDF86C96D8ull },
+    { "1.49", 4218880u, 0xD097B061B7AB1F3Bull, 0xD7B9E1DCu, 438128640u, 0xBF6B02FDF86C96D8ull, 0xA71E1E8Cu },
 };
 #define N_RELEASES ((int)(sizeof k_releases / sizeof k_releases[0]))
 
@@ -107,6 +110,107 @@ static void xbe_title_version(const unsigned char *d, uint32_t n, char *title, s
     }
 }
 
+/* A Default.xbe that is no release we know: say which version it is.
+ * rollback.439 (Matt): the version the disc has; rollback.440 (Matt): one
+ * message, older or newer. 2.0.1.28: for the release archive too. */
+static void unsupported(const unsigned char *xbe, uint32_t size, const char *not_3pp, char *err, size_t errlen)
+{
+    char title[64], ver[16];
+    const char *latest = k_releases[N_RELEASES - 1].version;
+    xbe_title_version(xbe, size, title, sizeof title, ver, sizeof ver);
+    if (strcmp(title, "Dead or Alive 3++") != 0)
+        _snprintf_s(err, errlen, _TRUNCATE, "%s", not_3pp);
+    else if (!ver[0])
+        _snprintf_s(err, errlen, _TRUNCATE, "The selected version of DEAD OR ALIVE 3++ is not the supported "
+                    "version (%s).", latest);
+    else
+        _snprintf_s(err, errlen, _TRUNCATE, "The selected version of DEAD OR ALIVE 3++ (%s) is not the supported "
+                    "version (%s).", ver, latest);
+}
+
+/* The 3.1 files a 3++ install runs on must be installed (HDD\D). */
+static int japan_installed(char *err, size_t errlen)
+{
+    int i;
+    for (i = 0; i < N_SHARED; i++) {
+        uint32_t have;
+        if (!file_size(xbox_path_disc_dir(), k_shared[i], &have)) {
+            _snprintf_s(err, errlen, _TRUNCATE, "The DEAD OR ALIVE 3 (JAPAN) files are not fully installed (%s "
+                        "is missing). Install the game from its disc first.", k_shared[i]);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* 2.0.1.28 (Matt): install from the 3++ team's release archive (a RAR of
+ * Default.xbe, loadfile.afs, costumes.afs and 3.1's mv_op.sfd). The release
+ * is recognised by the CRC32 the archive lists for each file, before
+ * anything is unpacked; the unpacked files are then checked as a disc's
+ * are (size and FNV-1a 64). An unknown Default.xbe is unpacked into memory
+ * only, to name its version. */
+static int install_rar(const WCHAR *arc, XisoProgress *prog, char *err, size_t errlen)
+{
+    static const char kWhat[] = "DEAD OR ALIVE 3++";
+    RarEntry list[64];
+    const RarEntry *xbe, *afs, *cos;
+    XisoWanted want[3];
+    const WCHAR *d3pp = xbox_path_3pp_dir();
+    char title[64];
+    int n, i, rel = -1, nwant = 2;
+
+    n = rar_list(arc, list, 64, kWhat, err, errlen);
+    if (n < 0) return 0;
+    if (n > 64) n = 64;
+    xbe = rar_find(list, n, "Default.xbe");
+    afs = rar_find(list, n, "loadfile.afs");
+    cos = rar_find(list, n, PP3_COS_NAME);
+    if (!xbe) {
+        _snprintf_s(err, errlen, _TRUNCATE, "The selected archive has no Default.xbe, so it is not a DEAD OR ALIVE 3++ "
+                    "release.");
+        return 0;
+    }
+    for (i = 0; i < N_RELEASES; i++)
+        if (xbe->size == k_releases[i].xbe_size && xbe->has_crc && xbe->crc == k_releases[i].xbe_crc) rel = i;
+    if (rel < 0) {
+        unsigned char *data = NULL;
+        size_t size = 0;
+        if (xbe->size > 64u * 1024 * 1024) {
+            _snprintf_s(err, errlen, _TRUNCATE, "The selected archive is not a DEAD OR ALIVE 3++ release.");
+            return 0;
+        }
+        if (!rar_read(arc, xbe->name, 64u * 1024 * 1024, &data, &size, kWhat, err, errlen)) return 0;
+        unsupported(data, (uint32_t)size, "The selected archive is not a DEAD OR ALIVE 3++ release.", err, errlen);
+        free(data);
+        return 0;
+    }
+    if (!afs) {
+        _snprintf_s(err, errlen, _TRUNCATE, "The selected archive has no loadfile.afs, so it is not a complete DEAD OR "
+                    "ALIVE 3++ release.");
+        return 0;
+    }
+    if (afs->size != k_releases[rel].afs_size || !afs->has_crc || afs->crc != k_releases[rel].afs_crc) {
+        _snprintf_s(err, errlen, _TRUNCATE, "The selected archive's loadfile.afs is not the DEAD OR ALIVE 3++ %s file: it "
+                    "is modified or a different version.", k_releases[rel].version);
+        return 0;
+    }
+    if (!japan_installed(err, errlen)) return 0;
+    if (!CreateDirectoryW(d3pp, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        _snprintf_s(err, errlen, _TRUNCATE, "The folder for DEAD OR ALIVE 3++ could not be made (error %lu).", GetLastError());
+        return 0;
+    }
+    want[0].path = xbe->name; want[0].size = k_releases[rel].xbe_size; want[0].fnv = k_releases[rel].xbe_fnv;
+    want[1].path = afs->name; want[1].size = k_releases[rel].afs_size; want[1].fnv = k_releases[rel].afs_fnv;
+    /* its costumes too, as from a disc (rollback.474 / .481) */
+    if (cos && cos->size == PP3_COS_SIZE && cos->has_crc && cos->crc == PP3_COS_CRC &&
+        !doa3pp_costumes_imported() && !doa3pp_cos_in_use()) {
+        want[2].path = cos->name; want[2].size = PP3_COS_SIZE; want[2].fnv = PP3_COS_FNV;
+        nwant = 3;
+    }
+    _snprintf_s(title, sizeof title, _TRUNCATE, "DEAD OR ALIVE 3++ %s", k_releases[rel].version);
+    return rar_import(arc, want, nwant, d3pp, title, prog, err, errlen);
+}
+
 int doa3pp_install(const WCHAR *image, XisoProgress *prog, char *err, size_t errlen)
 {
     XisoProbe probe[2 + N_SHARED];   /* rollback.474: + costumes.afs */
@@ -117,6 +221,7 @@ int doa3pp_install(const WCHAR *image, XisoProgress *prog, char *err, size_t err
     int i, rel = -1;
 
     err[0] = 0;
+    if (rar_is_archive(image)) return install_rar(image, prog, err, errlen);   /* 2.0.1.28 */
     memset(probe, 0, sizeof probe);
     probe[0].path = "Default.xbe";
     probe[0].hash = 2;   /* rollback.439: its bytes too, for the title and version */
@@ -130,19 +235,8 @@ int doa3pp_install(const WCHAR *image, XisoProgress *prog, char *err, size_t err
     for (i = 0; i < N_RELEASES; i++)
         if (probe[0].size == k_releases[i].xbe_size && probe[0].fnv == k_releases[i].xbe_fnv) rel = i;
     if (rel < 0) {
-        /* rollback.439 (Matt): say which version the disc has */
-        char title[64], ver[16];
-        const char *latest = k_releases[N_RELEASES - 1].version;
-        xbe_title_version(probe[0].data, probe[0].size, title, sizeof title, ver, sizeof ver);
+        unsupported(probe[0].data, probe[0].size, "The selected disc is not a DEAD OR ALIVE 3++ disc.", err, errlen);
         free(probe[0].data);
-        if (strcmp(title, "Dead or Alive 3++") != 0)
-            _snprintf_s(err, errlen, _TRUNCATE, "The selected disc is not a DEAD OR ALIVE 3++ disc.");
-        else if (!ver[0])   /* rollback.440 (Matt): one message, older or newer */
-            _snprintf_s(err, errlen, _TRUNCATE, "The selected version of DEAD OR ALIVE 3++ is not the supported "
-                        "version (%s).", latest);
-        else
-            _snprintf_s(err, errlen, _TRUNCATE, "The selected version of DEAD OR ALIVE 3++ (%s) is not the supported "
-                        "version (%s).", ver, latest);
         return 0;
     }
     free(probe[0].data);

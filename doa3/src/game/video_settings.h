@@ -27,6 +27,7 @@ enum {
     VIDEO_ASPECT_16_9,
     VIDEO_ASPECT_21_9,
     VIDEO_ASPECT_32_9,
+    VIDEO_ASPECT_16_10,
     VIDEO_ASPECT_COUNT
 };
 
@@ -35,6 +36,9 @@ const char *doa3_settings_ini_path(void);
 
 int  video_get_window_mode(void);
 int  video_get_aspect(void);
+int  video_is_ultrawide(void);
+int  video_aspect_from_menu_index(int idx);
+int  video_aspect_to_menu_index(int aspect);
 const char *video_aspect_name(int aspect);
 float video_display_aspect(int aspect);
 float video_projection_ratio(int aspect);
@@ -70,6 +74,13 @@ void video_set_movie_full_range(int on);
  * frame (the stage reflections and shadows). Applied as each pass renders. */
 int  video_get_reflection_scale(void);
 void video_set_reflection_scale(int scale);
+
+/* Simulated CRT overscan zoom in half-percent steps (2.1.0.67): 0 = Off
+ * (default), 1..10 = 0.5%..5% total zoom (half of it cropped from each edge
+ * on presentation). */
+#define VIDEO_OVERSCAN_MAX 10
+int  video_get_overscan(void);
+void video_set_overscan(int half_percent);
 
 /* Host size of the guest render target for an aspect at the current internal
  * resolution: 480 lines at 1x, 960 at 2x, 1440 at 3x, 1920 at 4x. */

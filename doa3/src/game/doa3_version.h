@@ -19,12 +19,12 @@
  * General tab. */
 #ifndef DOA3_VERSION_H
 #define DOA3_VERSION_H
-/* doa3.1-rollback: doa3.1's version with the rollback revision (the build
- * number is the rollback revision, so the update check sees a test build). */
+/* Release 2.1.0: build number 0. Test builds toward the next release use
+ * that release's numbers with a build number from 1. */
 #define DOA3_VER_MAJOR  2
-#define DOA3_VER_MINOR  0
+#define DOA3_VER_MINOR  1
 #define DOA3_VER_UPDATE 0
 #define DOA3_VER_BUILD  0
-#define DOA3_VER_STR    "2.0.0"
-#define DOA3_VER_FULL_STR "2.0.0"
+#define DOA3_VER_STR    "2.1.0"
+#define DOA3_VER_FULL_STR "2.1.0"
 #endif
