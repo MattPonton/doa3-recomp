@@ -1,5 +1,13 @@
 # DOA3 3.1 changelog
 
+## 2.1.2 — 2026-12-15
+
+- Linux and Steam Deck: fixed menu button presses double-firing / flashing
+  through prompts and bouncing confirmation prompts (such as Quit) back to No
+  when Steam Input Desktop Layout or bound player keyboard keys are active
+  alongside SDL3 gamepad input, and fixed keyboard rebinding in the Escape menu
+  on Linux.
+
 ## 2.1.1 — 2026-12-15
 
 - Online play now works between Windows and Linux (Steam Deck): players on
