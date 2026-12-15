@@ -2,11 +2,11 @@
 
 ## 2.1.2 — 2026-12-15
 
-- Linux and Steam Deck: fixed menu button presses double-firing / flashing
-  through prompts and bouncing confirmation prompts (such as Quit) back to No
-  when Steam Input Desktop Layout or bound player keyboard keys are active
-  alongside SDL3 gamepad input, and fixed keyboard rebinding in the Escape menu
-  on Linux.
+- Linux and Steam Deck: fixed players being dropped from online rooms, or
+  failing to join them, while the connection was fine.
+- Linux and Steam Deck: fixed menu buttons sometimes registering twice, such
+  as the Quit prompt flashing and jumping back to No.
+- Linux and Steam Deck: keyboard keys can now be rebound in the Esc menu.
 
 ## 2.1.1 — 2026-12-15
 
