@@ -106,6 +106,31 @@ if(WIN32)
     target_link_libraries(doa3_online PUBLIC ws2_32)
 endif()
 
+# The build ID that online play and netplay replays compare (build_stamp in
+# netplay_session.c). Builds made from one commit share it, so Windows and
+# Linux players of a release can play each other: GitHub Actions gives every
+# job of a run the same GITHUB_SHA. DOA3_NET_BUILD (a -D option, which stays in
+# the cache until cleared with -DDOA3_NET_BUILD=, or an environment variable;
+# any text) sets it for local test builds that should play each other. With
+# neither, each build gets its own ID from the executable (Windows: the link
+# time; Linux: the GNU build ID) and plays only copies of itself.
+set(_doa3_net_build "")
+if(DEFINED DOA3_NET_BUILD AND NOT "${DOA3_NET_BUILD}" STREQUAL "")
+    set(_doa3_net_build "${DOA3_NET_BUILD}")
+elseif(NOT "$ENV{DOA3_NET_BUILD}" STREQUAL "")
+    set(_doa3_net_build "$ENV{DOA3_NET_BUILD}")
+elseif(NOT "$ENV{GITHUB_SHA}" STREQUAL "")
+    set(_doa3_net_build "$ENV{GITHUB_SHA}")
+endif()
+if(_doa3_net_build STREQUAL "")
+    message(STATUS "Online build ID: from the executable (plays only copies of this build)")
+else()
+    string(SHA1 _doa3_net_hash "${_doa3_net_build}")
+    string(SUBSTRING "${_doa3_net_hash}" 0 8 _doa3_net_id)
+    target_compile_definitions(doa3_online PRIVATE DOA3_NET_BUILD_ID=0x${_doa3_net_id}u)
+    message(STATUS "Online build ID: 0x${_doa3_net_id} (from \"${_doa3_net_build}\")")
+endif()
+
 if(MSVC)
     target_compile_options(doa3_online PRIVATE /W3 /WX-)
     set_property(TARGET doa3_online PROPERTY MSVC_RUNTIME_CHECKS "")

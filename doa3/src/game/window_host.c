@@ -854,6 +854,8 @@ int doa3_host_main(int *out_code)
 #else
 #include <SDL3/SDL.h>
 #include <unistd.h>
+#include <sys/syscall.h>
+#include <sys/resource.h>
 
 int doa3_host_main(int *code) { (void)code; return 0; }
 HWND doa3_host_window(void) { return NULL; }
@@ -871,6 +873,23 @@ int doa3_window_foreground(HWND h) {
     SDL_Window *w = (SDL_Window *)h;
     if (!w) return 0;
     return (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) != 0;
+}
+
+/* In a forked child before execv: close every descriptor but stdin, stdout and
+ * stderr, as CreateProcess(bInheritHandles FALSE) does on Windows. Otherwise
+ * the new game inherits the old one's sockets, and its netplay port is still
+ * bound when it opens it again ("could not open the UDP port again after the
+ * restart"). Only async-signal-safe calls: the game has many threads. */
+void doa3_close_inherited_fds(void)
+{
+    struct rlimit rl;
+    long fd, max = 4096;
+#ifdef SYS_close_range
+    if (syscall(SYS_close_range, 3u, ~0u, 0u) == 0) return;   /* Linux 5.9+ */
+#endif
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && (long)rl.rlim_cur > 0)
+        max = (long)rl.rlim_cur;
+    for (fd = 3; fd < max; fd++) close((int)fd);
 }
 
 /* Parse Windows-style wide command line into argv and spawn a fresh process. */
@@ -904,6 +923,7 @@ int doa3_spawn_game(wchar_t *cmdline)
     pid_t pid = fork();
     if (pid < 0) return 0;
     if (pid == 0) {
+        doa3_close_inherited_fds();
         execv(argv[0], argv);
         _exit(127);
     }
