@@ -1,6 +1,6 @@
 # DOA3 3.1 changelog
 
-## 2.1.0 — 2026-12-14
+## 2.1.0 — 2026-12-15
 
 - **Linux and Steam Deck**: each release now also comes as a native Linux build
   (`DOA3-vX.Y.Z-linux-x64.tar.gz`) for 64-bit Linux with glibc 2.38 or newer
