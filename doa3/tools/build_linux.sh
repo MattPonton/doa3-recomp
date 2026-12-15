@@ -40,6 +40,11 @@ while [[ $# -gt 0 ]]; do
         *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
+# build_deps changes directory, so a relative --package path is taken from
+# where the script was started, before anything else runs.
+if [[ -n "${PACKAGE_OUT}" && "${PACKAGE_OUT}" != /* ]]; then
+    PACKAGE_OUT="${PWD}/${PACKAGE_OUT}"
+fi
 
 export PATH="${DEPS_PREFIX}/bin:${PATH}"
 export PKG_CONFIG_PATH="${DEPS_PREFIX}/lib/pkgconfig:${DEPS_PREFIX}/lib/x86_64-linux-gnu/pkgconfig:${DEPS_PREFIX}/share/pkgconfig:${PKG_CONFIG_PATH:-}"
