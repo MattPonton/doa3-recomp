@@ -358,7 +358,8 @@ void xbox_det_host_slice_timer(void)
 
 void xbox_det_on_kernel_call(unsigned ordinal)
 {
-    if (InterlockedCompareExchange(&s_pin_owner,0,0)) return;
+    (void)ordinal;
+    if (s_pin_owner) return;
     if (!g_xbox_det_active) return;
     s_kcalls++;
     s_fkcalls[fib_index()]++;

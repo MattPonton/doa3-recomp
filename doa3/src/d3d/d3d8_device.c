@@ -20,6 +20,9 @@
 #include "d3d8_replay_images.h"
 #include "d3d8_nv2aff.h"
 #include "d3d8_srv_bindings.h"
+#include "../perf_capture.h"
+#include "../game/window_host.h"
+#include <dxgi1_2.h>
 static D3D8SrvBindings g_srv_bindings;
 static ID3D11Buffer *g_nv2aff_ring;   /* NV2A FF vertices + indices, see d3d8_DrawNv2aFF */
 static UINT          g_nv2aff_ring_off;
@@ -61,6 +64,11 @@ typedef struct D3D8DeviceState {
     ID3D11DeviceContext     *d3d11_context;
     IDXGISwapChain          *swap_chain;
     UINT                    swap_flags;
+
+    /* Cross-process shared present target when the window host owns the DXGI
+     * swap chain (window_host.c). NULL when this process owns swap_chain. */
+    ID3D11Texture2D         *shared_tex;
+    IDXGIKeyedMutex         *shared_km;
 
     /* Default render targets: the GUEST frame. This is an offscreen texture
      * of the aspect's guest size (640x480 or 854x480), not the swap chain;
@@ -151,13 +159,13 @@ void d3d8_PresentFrame(void)
     /* Pump Windows messages */
     MSG msg;
     while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-        if (msg.message == WM_QUIT) { extern void netplay_shutdown(void); netplay_shutdown(); ExitProcess(0); }
-        TranslateMessage(&msg);
+        if (msg.message == WM_QUIT) { extern void netplay_shutdown(void); netplay_shutdown(); { extern void update_install_on_quit(void); update_install_on_quit(); } ExitProcess(0); }
+        if (!doa3_host_presents()) TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
 
     /* Present the guest frame (scaled into the window) */
-    if (g_device_state.swap_chain) {
+    if (g_device_state.swap_chain || g_device_state.shared_tex) {
         g_flip_host++;
         d3d8_compose_and_present();
     }
@@ -169,7 +177,7 @@ void d3d8_PresentFrame(void)
  * at a few checkpoints. */
 void d3d8_DumpBackbufferBMP(const char *path)
 {
-    if (!g_device_state.swap_chain || !g_device_state.d3d11_device ||
+    if ((!g_device_state.swap_chain && !g_device_state.shared_tex) || !g_device_state.d3d11_device ||
         !g_device_state.d3d11_context)
         return;
     /* The guest frame (not the window-sized swap chain). */
@@ -309,6 +317,100 @@ UINT                 d3d8_GetNumLights(void) {
  * D3D11 initialization helpers
  * ================================================================ */
 
+static IDXGIAdapter1 *find_adapter_by_luid(LUID luid)
+{
+    IDXGIFactory1 *factory = NULL;
+    IDXGIAdapter1 *found = NULL;
+    UINT i;
+    if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&factory)) || !factory)
+        return NULL;
+    for (i = 0; ; ++i) {
+        IDXGIAdapter1 *ad = NULL;
+        DXGI_ADAPTER_DESC1 desc;
+        if (FAILED(IDXGIFactory1_EnumAdapters1(factory, i, &ad)) || !ad)
+            break;
+        memset(&desc, 0, sizeof(desc));
+        if (SUCCEEDED(IDXGIAdapter1_GetDesc1(ad, &desc)) &&
+            desc.AdapterLuid.LowPart == luid.LowPart &&
+            desc.AdapterLuid.HighPart == luid.HighPart) {
+            found = ad;
+            break;
+        }
+        IDXGIAdapter1_Release(ad);
+    }
+    IDXGIFactory1_Release(factory);
+    return found;
+}
+
+static void d3d11_release_shared_present(D3D8DeviceState *state)
+{
+    if (state->shared_tex || state->shared_km)
+        doa3_host_unregister_surface();
+    if (state->swap_rtv)  { ID3D11RenderTargetView_Release(state->swap_rtv); state->swap_rtv = NULL; }
+    if (state->shared_km) { IDXGIKeyedMutex_Release(state->shared_km);       state->shared_km = NULL; }
+    if (state->shared_tex){ ID3D11Texture2D_Release(state->shared_tex);      state->shared_tex = NULL; }
+}
+
+static HRESULT d3d11_create_shared_present(D3D8DeviceState *state, UINT w, UINT h)
+{
+    D3D11_TEXTURE2D_DESC td;
+    ID3D11Texture2D *tex = NULL;
+    ID3D11RenderTargetView *rtv = NULL;
+    IDXGIKeyedMutex *km = NULL;
+    IDXGIResource1 *res1 = NULL;
+    HANDLE nt_handle = NULL;
+    HRESULT hr;
+
+    if (!w) w = 640;
+    if (!h) h = 480;
+    memset(&td, 0, sizeof(td));
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+
+    hr = ID3D11Device_CreateTexture2D(state->d3d11_device, &td, NULL, &tex);
+    if (FAILED(hr) || !tex) goto fail;
+    hr = ID3D11Device_CreateRenderTargetView(state->d3d11_device, (ID3D11Resource *)tex, NULL, &rtv);
+    if (FAILED(hr) || !rtv) goto fail;
+    hr = ID3D11Texture2D_QueryInterface(tex, &IID_IDXGIKeyedMutex, (void **)&km);
+    if (FAILED(hr) || !km) goto fail;
+    hr = ID3D11Texture2D_QueryInterface(tex, &IID_IDXGIResource1, (void **)&res1);
+    if (FAILED(hr) || !res1) goto fail;
+    hr = IDXGIResource1_CreateSharedHandle(res1, NULL,
+                                           DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                                           NULL, &nt_handle);
+    IDXGIResource1_Release(res1);
+    res1 = NULL;
+    if (FAILED(hr) || !nt_handle) goto fail;
+
+    if (!doa3_host_register_surface(nt_handle, w, h)) {
+        CloseHandle(nt_handle);
+        hr = E_FAIL;
+        goto fail;
+    }
+    CloseHandle(nt_handle);
+
+    state->shared_tex = tex;
+    state->shared_km = km;
+    state->swap_rtv = rtv;
+    state->swap_w = w;
+    state->swap_h = h;
+    return S_OK;
+
+fail:
+    if (res1) IDXGIResource1_Release(res1);
+    if (km)   IDXGIKeyedMutex_Release(km);
+    if (rtv)  ID3D11RenderTargetView_Release(rtv);
+    if (tex)  ID3D11Texture2D_Release(tex);
+    return FAILED(hr) ? hr : E_FAIL;
+}
+
 static HRESULT d3d11_create_device_and_swap_chain(
     D3D8DeviceState *state,
     D3DPRESENT_PARAMETERS *pp)
@@ -332,6 +434,33 @@ static HRESULT d3d11_create_device_and_swap_chain(
             sh = (UINT)(rc.bottom - rc.top);
         }
     }
+
+    if (doa3_host_presents()) {
+        LUID luid = { 0, 0 };
+        IDXGIAdapter1 *adapter = doa3_host_adapter_luid(&luid) ? find_adapter_by_luid(luid) : NULL;
+        UINT tw = sw ? sw : (pp->BackBufferWidth ? pp->BackBufferWidth : 640);
+        UINT th = sh ? sh : (pp->BackBufferHeight ? pp->BackBufferHeight : 480);
+        hr = D3D11CreateDevice((IDXGIAdapter *)adapter,
+                               adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+                               NULL, create_flags, NULL, 0, D3D11_SDK_VERSION,
+                               &state->d3d11_device, NULL, &state->d3d11_context);
+        if (adapter) IDXGIAdapter1_Release(adapter);
+        if (SUCCEEDED(hr) && SUCCEEDED(d3d11_create_shared_present(state, tw, th))) {
+            state->swap_chain = NULL;
+            state->swap_flags = 0;
+            state->hwnd = pp->hDeviceWindow;
+            state->width = pp->BackBufferWidth ? pp->BackBufferWidth : 640;
+            state->height = pp->BackBufferHeight ? pp->BackBufferHeight : 480;
+            fprintf(stderr, "[D3D8] Presentation: host-owned shared texture (%ux%u)\n", tw, th);
+            return S_OK;
+        }
+        fprintf(stderr, "[D3D8] Shared host presentation unavailable, falling back to child swap chain\n");
+        d3d11_release_shared_present(state);
+        if (state->d3d11_context) { ID3D11DeviceContext_Release(state->d3d11_context); state->d3d11_context = NULL; }
+        if (state->d3d11_device)  { ID3D11Device_Release(state->d3d11_device); state->d3d11_device = NULL; }
+        if (pp->hDeviceWindow) ShowWindow(pp->hDeviceWindow, SW_SHOW);
+    }
+
     memset(&scd, 0, sizeof(scd));
     scd.BufferCount = pp->BackBufferCount ? pp->BackBufferCount : 1;
     scd.BufferDesc.Width = sw ? sw : (pp->BackBufferWidth ? pp->BackBufferWidth : 640);
@@ -433,8 +562,11 @@ static HRESULT d3d11_create_guest_target(D3D8DeviceState *state)
 
 static HRESULT d3d11_create_render_targets(D3D8DeviceState *state)
 {
-    HRESULT hr = d3d11_create_swap_rtv(state);
-    if (FAILED(hr)) return hr;
+    HRESULT hr = S_OK;
+    if (!state->swap_rtv) {
+        hr = d3d11_create_swap_rtv(state);
+        if (FAILED(hr)) return hr;
+    }
     hr = d3d11_create_guest_target(state);
     if (FAILED(hr)) return hr;
 
@@ -549,8 +681,12 @@ static ULONG __stdcall dev_Release(IDirect3DDevice8 *self)
         /* Cleanup D3D11 resources */
         D3D8DeviceState *s = &g_device_state;
         d3d11_release_guest_target(s);
-        if (s->swap_rtv) { ID3D11RenderTargetView_Release(s->swap_rtv); s->swap_rtv = NULL; }
-        if (s->swap_chain) { IDXGISwapChain_Release(s->swap_chain); s->swap_chain = NULL; }
+        if (s->shared_tex || s->shared_km) {
+            d3d11_release_shared_present(s);
+        } else {
+            if (s->swap_rtv) { ID3D11RenderTargetView_Release(s->swap_rtv); s->swap_rtv = NULL; }
+            if (s->swap_chain) { IDXGISwapChain_Release(s->swap_chain); s->swap_chain = NULL; }
+        }
         if (s->d3d11_context) { ID3D11DeviceContext_Release(s->d3d11_context); s->d3d11_context = NULL; }
         if (s->d3d11_device) { ID3D11Device_Release(s->d3d11_device); s->d3d11_device = NULL; }
         g_device_initialized = FALSE;
@@ -620,14 +756,19 @@ static ID3D11VertexShader    *g_blit_vs;
 static ID3D11PixelShader     *g_blit_ps;
 static ID3D11SamplerState    *g_blit_smp;
 static ID3D11RasterizerState *g_blit_rs;
+static ID3D11Buffer          *g_blit_cb;
+static int                    g_blit_cb_overscan = -1;
 static int                    g_blit_failed;
 
 static const char g_blit_hlsl[] =
     "Texture2D t : register(t0); SamplerState s : register(s0);\n"
+    "cbuffer BlitCB : register(b0) { float2 uv_scale; float2 uv_bias; };\n"
     "struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; };\n"
     "V vsmain(uint id : SV_VertexID) {\n"
     "  V o; float2 uv = float2((id << 1) & 2, id & 2);\n"
-    "  o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = uv; return o;\n"
+    "  o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);\n"
+    "  o.uv = uv * uv_scale + uv_bias;\n"
+    "  return o;\n"
     "}\n"
     "float4 psmain(V i) : SV_Target { return float4(t.Sample(s, i.uv).rgb, 1); }\n"
     /* 1.0: the Xbox's gamma ramp (Options > Video > Regulator), applied the
@@ -742,6 +883,18 @@ static int blit_init(void)
     rd.DepthClipEnable = TRUE;
     if (FAILED(ID3D11Device_CreateRasterizerState(dev, &rd, &g_blit_rs))) return 0;
 
+    {
+        D3D11_BUFFER_DESC bd;
+        const float init_cb[4] = { 1.0f, 1.0f, 0.0f, 0.0f };
+        D3D11_SUBRESOURCE_DATA init_data = { init_cb, 0, 0 };
+        memset(&bd, 0, sizeof(bd));
+        bd.ByteWidth = sizeof(init_cb);
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(ID3D11Device_CreateBuffer(dev, &bd, &init_data, &g_blit_cb))) return 0;
+        g_blit_cb_overscan = 0;
+    }
+
     g_blit_failed = 0;
     return 1;
 }
@@ -764,14 +917,19 @@ static void swap_resize_if_needed(void)
      * guest target so the compose step saves the expected scene state. */
     g_srv_bindings.valid = 0; /* Target hazards can unbind PS resources. */
     ID3D11DeviceContext_OMSetRenderTargets(s->d3d11_context, 0, NULL, NULL);
-    if (s->swap_rtv) { ID3D11RenderTargetView_Release(s->swap_rtv); s->swap_rtv = NULL; }
-    hr = IDXGISwapChain_ResizeBuffers(s->swap_chain, 0, w, h, DXGI_FORMAT_UNKNOWN, s->swap_flags);
-    if (FAILED(hr)) {
+    if (s->shared_tex) {
+        d3d11_release_shared_present(s);
+        d3d11_create_shared_present(s, w, h);
     } else {
-        s->swap_w = w;
-        s->swap_h = h;
+        if (s->swap_rtv) { ID3D11RenderTargetView_Release(s->swap_rtv); s->swap_rtv = NULL; }
+        hr = IDXGISwapChain_ResizeBuffers(s->swap_chain, 0, w, h, DXGI_FORMAT_UNKNOWN, s->swap_flags);
+        if (FAILED(hr)) {
+        } else {
+            s->swap_w = w;
+            s->swap_h = h;
+        }
+        d3d11_create_swap_rtv(s);
     }
-    d3d11_create_swap_rtv(s);
     d3d8_RestoreDefaultTarget();
 }
 
@@ -825,19 +983,23 @@ static HRESULT d3d8_compose_and_present_from(ID3D11Texture2D *src_tex, ID3D11Sha
     D3D8DeviceState *s = &g_device_state;
     ID3D11DeviceContext *ctx = s->d3d11_context;
     HRESULT hr;
-    if (!s->swap_chain || !ctx) return E_FAIL;
+    int shared_acquired = 0;
+    if ((!s->swap_chain && !s->shared_tex) || !ctx) return E_FAIL;
     { extern void d3d8_screenshot_capture(ID3D11Texture2D *source);
       d3d8_screenshot_capture(src_tex); }
     if (!async) d3d8_keep_prev_frame();
 
     swap_resize_if_needed();
-    if (s->swap_rtv && src_srv && blit_init()) {
+    if (s->shared_km)
+        shared_acquired = SUCCEEDED(IDXGIKeyedMutex_AcquireSync(s->shared_km, 0, 500));
+    if (s->swap_rtv && src_srv && blit_init() && (!s->shared_km || shared_acquired)) {
         ID3D11ShaderResourceView *scene_srv = combat_world_render(s->d3d11_device,
             ctx, src_tex, s->default_dsv);
         if (!scene_srv) scene_srv = src_srv;
         /* save */
         ID3D11InputLayout *il = NULL; D3D11_PRIMITIVE_TOPOLOGY topo;
         ID3D11VertexShader *vs = NULL; ID3D11PixelShader *ps = NULL;
+        ID3D11Buffer *vs_cb = NULL;
         ID3D11ShaderResourceView *srv = NULL; ID3D11SamplerState *smp = NULL;
         ID3D11RasterizerState *rs = NULL; ID3D11BlendState *bs = NULL;
         FLOAT bf[4]; UINT bmask; ID3D11DepthStencilState *dss = NULL; UINT sref;
@@ -854,6 +1016,7 @@ static HRESULT d3d8_compose_and_present_from(ID3D11Texture2D *src_tex, ID3D11Sha
         ID3D11DeviceContext_IAGetInputLayout(ctx, &il);
         ID3D11DeviceContext_IAGetPrimitiveTopology(ctx, &topo);
         ID3D11DeviceContext_VSGetShader(ctx, &vs, NULL, NULL);
+        ID3D11DeviceContext_VSGetConstantBuffers(ctx, 0, 1, &vs_cb);
         ID3D11DeviceContext_PSGetShader(ctx, &ps, NULL, NULL);
         ID3D11DeviceContext_PSGetShaderResources(ctx, 0, 1, &srv);
         ID3D11DeviceContext_PSGetSamplers(ctx, 0, 1, &smp);
@@ -881,6 +1044,17 @@ static HRESULT d3d8_compose_and_present_from(ID3D11Texture2D *src_tex, ID3D11Sha
         ID3D11DeviceContext_IASetInputLayout(ctx, NULL);
         ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ID3D11DeviceContext_VSSetShader(ctx, g_blit_vs, NULL, 0);
+        {
+            int ov = video_get_overscan();
+            if (ov != g_blit_cb_overscan) {
+                float inset = (float)ov * 0.0025f;   /* ov: half-percent steps of total zoom */
+                float scale = 1.0f - 2.0f * inset;
+                float cb[4] = { scale, scale, inset, inset };
+                ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_blit_cb, 0, NULL, cb, 0, 0);
+                g_blit_cb_overscan = ov;
+            }
+            ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &g_blit_cb);
+        }
         {   ID3D11ShaderResourceView *lut = gamma_lut();
             ID3D11DeviceContext_PSSetShader(ctx, lut ? g_gamma_ps : g_blit_ps, NULL, 0);
             ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &scene_srv);
@@ -901,6 +1075,7 @@ static HRESULT d3d8_compose_and_present_from(ID3D11Texture2D *src_tex, ID3D11Sha
         ID3D11DeviceContext_IASetInputLayout(ctx, il);
         ID3D11DeviceContext_IASetPrimitiveTopology(ctx, topo);
         ID3D11DeviceContext_VSSetShader(ctx, vs, NULL, 0);
+        ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &vs_cb);
         ID3D11DeviceContext_PSSetShader(ctx, ps, NULL, 0);
         ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &srv);
         ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &smp);
@@ -914,6 +1089,7 @@ static HRESULT d3d8_compose_and_present_from(ID3D11Texture2D *src_tex, ID3D11Sha
         d3d8_sync_target_flag(rtv);
         if (il)  ID3D11InputLayout_Release(il);
         if (vs)  ID3D11VertexShader_Release(vs);
+        if (vs_cb) ID3D11Buffer_Release(vs_cb);
         if (ps)  ID3D11PixelShader_Release(ps);
         if (srv) ID3D11ShaderResourceView_Release(srv);
         if (smp) ID3D11SamplerState_Release(smp);
@@ -928,7 +1104,18 @@ static HRESULT d3d8_compose_and_present_from(ID3D11Texture2D *src_tex, ID3D11Sha
         d3d8_BindInvalidate();
     }
 
-    hr = d3d8_present_swap_chain(s->swap_chain, s->swap_flags);
+    if (s->shared_km) {
+        if (shared_acquired) {
+            LONGLONG present_begin = doa3_perf_begin();
+            IDXGIKeyedMutex_ReleaseSync(s->shared_km, 1);
+            hr = doa3_host_present_frame() ? S_OK : E_FAIL;
+            doa3_perf_end("DXGI Present", present_begin);
+        } else {
+            hr = E_FAIL;
+        }
+    } else {
+        hr = d3d8_present_swap_chain(s->swap_chain, s->swap_flags);
+    }
     d3d8_apply_target_size_change();
     return hr;
 }
@@ -975,9 +1162,10 @@ static HRESULT __stdcall dev_Present(IDirect3DDevice8 *self, const RECT *src, co
         if (msg.message == WM_QUIT) {
             extern void netplay_shutdown(void);
             netplay_shutdown();
+            { extern void update_install_on_quit(void); update_install_on_quit();   /* 2.1.0.86: a downloaded update */ }
             ExitProcess(0);
         }
-        TranslateMessage(&msg);
+        if (!doa3_host_presents()) TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
 
@@ -2088,9 +2276,10 @@ static HRESULT __stdcall dev_Swap(IDirect3DDevice8 *self, DWORD Flags)
         if (msg.message == WM_QUIT) {
             extern void netplay_shutdown(void);
             netplay_shutdown();
+            { extern void update_install_on_quit(void); update_install_on_quit();   /* 2.1.0.86: a downloaded update */ }
             ExitProcess(0);
         }
-        TranslateMessage(&msg);
+        if (!doa3_host_presents()) TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
 
@@ -2216,9 +2405,18 @@ static HRESULT __stdcall d3d8_CreateDevice(IDirect3D8 *self, UINT Adapter, DWORD
      * and the window otherwise shows unpainted white until the intro movie. */
     {
         const FLOAT black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-        ID3D11DeviceContext_ClearRenderTargetView(g_device_state.d3d11_context,
-                                                  g_device_state.swap_rtv, black);
-        d3d8_present_swap_chain(g_device_state.swap_chain, g_device_state.swap_flags);
+        if (g_device_state.shared_km) {
+            if (SUCCEEDED(IDXGIKeyedMutex_AcquireSync(g_device_state.shared_km, 0, 500))) {
+                ID3D11DeviceContext_ClearRenderTargetView(g_device_state.d3d11_context,
+                                                          g_device_state.swap_rtv, black);
+                IDXGIKeyedMutex_ReleaseSync(g_device_state.shared_km, 1);
+                doa3_host_present_frame();
+            }
+        } else {
+            ID3D11DeviceContext_ClearRenderTargetView(g_device_state.d3d11_context,
+                                                      g_device_state.swap_rtv, black);
+            d3d8_present_swap_chain(g_device_state.swap_chain, g_device_state.swap_flags);
+        }
     }
 
     d3d8_init_default_states(&g_device_state);

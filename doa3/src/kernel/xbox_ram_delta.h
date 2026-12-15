@@ -27,12 +27,18 @@ int  xbox_ram_delta_begin(void);           /* protect; record 0 = now */
 void xbox_ram_delta_untrack(uint32_t lo, uint32_t hi); /* before begin */
 int  xbox_ram_delta_boundary(void);        /* close the record, open the next */
 int  xbox_ram_delta_restore(unsigned back);/* to the boundary `back` records ago */
+/* Restore while skipping interior full pages wholly inside [skip_lo[i], skip_hi[i]). */
+int  xbox_ram_delta_restore_skip(unsigned back, const uint32_t *skip_lo, const uint32_t *skip_hi, unsigned nskip);
+/* Dirty/restored 4 KB page bitmap since last xbox_ram_delta_dirty_clear(). */
+void xbox_ram_delta_dirty_clear(void);
+int  xbox_ram_delta_range_dirty(uint32_t va, uint32_t bytes);
 int  xbox_ram_delta_overflowed(void);      /* rollback.81: the page pool ran out; nothing can be restored until begin */
 unsigned xbox_ram_delta_pool_used(void);  /* saved pages in use */
 unsigned xbox_ram_delta_pool_pages(void); /* rollback.324: the pool's size in pages */
 void xbox_ram_delta_end(void);             /* everything writable again */
 int  xbox_ram_delta_active(void);
 unsigned long long xbox_ram_delta_seq(void);   /* the open record's boundary number */
+unsigned xbox_ram_delta_hot_count(void);       /* pages left writable and compared at each boundary */
 unsigned xbox_ram_delta_records(void);         /* boundaries that can be restored, counting the open one */
 /* Hot pages: their numbers (up to max), for a comparison copy. */
 unsigned xbox_ram_delta_hot_pages(uint32_t *pages, unsigned max);

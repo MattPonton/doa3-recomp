@@ -487,6 +487,10 @@ int xiso_install(const WCHAR *image, const WCHAR *assets_dir,
     swprintf_s(stage, MAX_PATH, L"%s.extracting", assets_dir);
     wcscpy_s(parent, MAX_PATH, assets_dir);
     slash = wcsrchr(parent, L'\\');
+    {
+        WCHAR *fslash = wcsrchr(parent, L'/');
+        if (fslash && (!slash || fslash > slash)) slash = fslash;
+    }
     if (slash) slash[1] = 0;
     if (GetDiskFreeSpaceExW(parent, &avail, NULL, NULL) &&
         avail.QuadPart < total + 64ull * 1024 * 1024) {

@@ -9,7 +9,10 @@ target_include_directories(dsound_compat PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(dsound_compat PRIVATE OpenAL::OpenAL winmm)
+target_link_libraries(dsound_compat PRIVATE OpenAL::OpenAL doa3_platform)
+if(WIN32)
+    target_link_libraries(dsound_compat PRIVATE winmm)
+endif()
 
 if(MSVC)
     target_compile_options(dsound_compat PRIVATE

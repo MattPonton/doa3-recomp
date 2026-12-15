@@ -20,14 +20,17 @@ target_include_directories(d3d8_compat PUBLIC
     ${CMAKE_SOURCE_DIR}/src
 )
 
-# D3D11 and DXGI libraries
-target_link_libraries(d3d8_compat
-    d3d11
-    dxgi
-    dxguid
-    d3dcompiler
-    bcrypt
-)
+# D3D11 and DXGI libraries (native Windows SDK or Linux DXVK-Native + vkd3d)
+target_link_libraries(d3d8_compat PUBLIC doa3_platform)
+if(WIN32)
+    target_link_libraries(d3d8_compat PUBLIC
+        d3d11
+        dxgi
+        dxguid
+        d3dcompiler
+        bcrypt
+    )
+endif()
 
 if(MSVC)
     target_compile_options(d3d8_compat PRIVATE

@@ -1,4 +1,7 @@
 /* Esc menu list engine (1.0.4). See pause_menu.h. */
+#ifndef _WIN32
+#include <windows.h>
+#endif
 #include "pause_menu.h"
 #include "menu_fonts.h"
 

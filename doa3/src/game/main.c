@@ -50,6 +50,11 @@ static void doa3_perf_shutdown(void);
 #include "xbe_layout.h"  /* DOA3_ENTRY_POINT and the rest of the version layout */
 #include "doa3pp.h"      /* rollback.441: the game version to run */
 #include "window_host.h" /* rollback.449: one window across restarts */
+#ifndef _WIN32
+#include <SDL3/SDL.h>
+extern int doa3_ui_sdl_event(const void *sdl_ev);
+extern void free_camera_sdl_motion(float dx, float dy);
+#endif
 /* Game files live in HDD\\D next to the exe (kernel_path.c); the working
  * directory is set to the exe's folder at startup. */
 #define DOA3_XBE_PATH      "HDD/D/default.xbe"
@@ -64,6 +69,7 @@ static IDirect3DDevice8 *g_d3d_device;
  * write at boot; the Esc menu warns about it. */
 unsigned long g_doa3_folder_write_error;
 
+#ifdef _WIN32
 static LRESULT CALLBACK doa3_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_DEVICECHANGE && w == DBT_DEVNODES_CHANGED) {
@@ -80,6 +86,7 @@ static LRESULT CALLBACK doa3_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     if (doa3_ui_wndproc(h, m, w, l)) return 0;
     return DefWindowProcA(h, m, w, l);
 }
+#endif
 
 /* 0.2.34: the window's icon comes from the user's own disc: the XBE's
  * $$XTIMAGE section (the title image: an XPR0 holding a 128x128 DXT1
@@ -111,6 +118,7 @@ static void dxt1_decode(const uint8_t *src, int w, int h, uint32_t *bgra)
         }
 }
 
+#ifdef _WIN32
 static HICON icon_from_bgra(const uint32_t *px, int w, int h, int size)
 {
     BITMAPV5HEADER bi; void *bits = NULL; HBITMAP color, mask; ICONINFO ii; HICON icon;
@@ -145,6 +153,10 @@ static HICON icon_from_bgra(const uint32_t *px, int w, int h, int size)
     DeleteObject(color); DeleteObject(mask);
     return icon;
 }
+#else
+static uint32_t *g_title_icon_px;
+static int g_title_icon_w, g_title_icon_h;
+#endif
 
 static void title_icon_from_xbe(const uint8_t *xbe, size_t size)
 {
@@ -176,9 +188,14 @@ static void title_icon_from_xbe(const uint8_t *xbe, size_t size)
             uint32_t *px = (uint32_t *)malloc((size_t)w * h * 4);
             if (!px) return;
             dxt1_decode(x + hdr, (int)w, (int)h, px);
+#ifdef _WIN32
             g_title_icon_big = icon_from_bgra(px, (int)w, (int)h, GetSystemMetrics(SM_CXICON) > 48 ? 64 : 32);
             g_title_icon_small = icon_from_bgra(px, (int)w, (int)h, GetSystemMetrics(SM_CXSMICON) > 16 ? 32 : 16);
             free(px);
+#else
+            free(g_title_icon_px);
+            g_title_icon_px = px; g_title_icon_w = (int)w; g_title_icon_h = (int)h;
+#endif
             fprintf(stderr, "[ICON] window icon from the disc's title image (%ux%u DXT1)\n", w, h);
         }
         return;
@@ -187,6 +204,7 @@ static void title_icon_from_xbe(const uint8_t *xbe, size_t size)
 
 static void apply_title_icon(HWND hwnd)
 {
+#ifdef _WIN32
     HWND root = doa3_window_root(hwnd);   /* rollback.449: the window host's (it keeps a copy) */
     if (!hwnd) return;
     if (g_title_icon_big) {
@@ -197,10 +215,20 @@ static void apply_title_icon(HWND hwnd)
         if (root == hwnd) SetClassLongPtrA(hwnd, GCLP_HICONSM, (LONG_PTR)g_title_icon_small);
         SendMessageA(root, WM_SETICON, ICON_SMALL, (LPARAM)g_title_icon_small);
     }
+#else
+    if (!hwnd || !g_title_icon_px) return;
+    SDL_Surface *surf = SDL_CreateSurfaceFrom(g_title_icon_w, g_title_icon_h,
+                                              SDL_PIXELFORMAT_ARGB8888, g_title_icon_px, g_title_icon_w * 4);
+    if (surf) {
+        SDL_SetWindowIcon((SDL_Window *)hwnd, surf);
+        SDL_DestroySurface(surf);
+    }
+#endif
 }
 
 static HWND doa3_create_window(void)
 {
+#ifdef _WIN32
     WNDCLASSEXA wc; RECT r = { 0, 0, 640, 480 };
     memset(&wc, 0, sizeof(wc));
     wc.cbSize = sizeof(wc);
@@ -216,18 +244,23 @@ static HWND doa3_create_window(void)
      * monitor, and an unpainted one shows white blocks during boot. */
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     RegisterClassExA(&wc);
-    {   /* rollback.449: inside the window host, a child window filling it */
+    {   /* rollback.449: inside the window host, a child window filling it.
+         * When the host owns the DXGI swap chain (doa3_host_presents), keep
+         * this child hidden so it never occludes the host's swap chain while
+         * preserving exact client geometry and root-window ancestry. */
         HWND host = doa3_host_window();
         if (host) {
             RECT hc;
             HWND c;
+            DWORD style = WS_CHILD | WS_CLIPSIBLINGS | (doa3_host_presents() ? 0 : WS_VISIBLE);
             GetClientRect(host, &hc);
-            c = CreateWindowExA(0, "DOA3Window", "", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+            c = CreateWindowExA(0, "DOA3Window", "", style,
                                 0, 0, hc.right - hc.left, hc.bottom - hc.top, host, NULL, wc.hInstance, NULL);
             if (c) {
                 PostMessageA(host, DOA3_HOST_MSG_CHILD, (WPARAM)c, 0);
-                UpdateWindow(c);
-                fprintf(stderr, "[WINDOW] drawing in the window host's window\n");
+                if (!doa3_host_presents()) UpdateWindow(c);
+                fprintf(stderr, "[WINDOW] drawing in the window host's window (%s)\n",
+                        doa3_host_presents() ? "host swap chain" : "child swap chain");
                 return c;
             }
         }
@@ -240,12 +273,6 @@ static HWND doa3_create_window(void)
     /* Windowed or borderless fullscreen, from doa3_settings.ini. This sizes the
      * client area before the swap chain is created from it. */
     if (h) { video_apply_window_mode(h, video_get_window_mode()); UpdateWindow(h); }
-    /* rollback.194: the netplay game is started by the offline one, which
-     * then closes; Windows keeps a new process's window behind the active
-     * one unless it is handed the foreground (testers had to Alt+Tab to it).
-     * The old game allows it (netboot_relaunch: AllowSetForegroundWindow);
-     * here the window takes it, attaching to the foreground thread's input
-     * if a plain SetForegroundWindow is refused. */
     {
         extern int netboot_active(void);
         if (h && netboot_active()) {
@@ -264,6 +291,20 @@ static HWND doa3_create_window(void)
         }
     }
     return h;
+#else
+    unsigned cw = 854, ch = 480;
+    video_guest_target_size(video_get_aspect(), &cw, &ch);
+    if (cw > 1280) { ch = (unsigned)((uint64_t)ch * 1280 / cw); cw = 1280; }
+    SDL_Window *win = SDL_CreateWindow(DOA3_GAME_TITLE, (int)cw, (int)ch,
+                                       SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+    if (!win) {
+        fprintf(stderr, "[WINDOW] SDL_CreateWindow failed: %s\n", SDL_GetError());
+        return NULL;
+    }
+    doa3_linux_set_sdl_window(win);
+    video_apply_window_mode((HWND)win, video_get_window_mode());
+    return (HWND)win;
+#endif
 }
 
 /* Create the D3D8->D3D11 device (burnout3 graphics init). */
@@ -286,7 +327,8 @@ static int doa3_init_graphics(void)
     if (doa3_auto_capture_enabled() && !getenv("DOA3_PERF_CAPTURE"))
         _putenv_s("DOA3_PERF_CAPTURE", "1");
     doa3_perf_refresh();
-    {   /* online play: settings and winsock (no sockets until the user hosts or joins) */
+    {   /* online play: settings and winsock (no sockets until the user hosts or joins;
+         * 2.0.1.36: or, offline with Notifications on, the lobby's, from netplay_poll) */
         extern void netplay_init(void);
         netplay_init();
     }
@@ -332,6 +374,7 @@ static int doa3_init_graphics(void)
  * load-wait wrappers (main thread). */
 void doa3_pump_messages(void)
 {
+#ifdef _WIN32
     MSG msg;
     while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
@@ -341,11 +384,47 @@ void doa3_pump_messages(void)
             netplay_shutdown();
             doa3_perf_shutdown();
             audio_mix_dump("exit");
+            { extern void update_install_on_quit(void); update_install_on_quit();   /* 2.1.0.86: a downloaded update */ }
             ExitProcess(0);
         }
-        TranslateMessage(&msg);
+        if (!doa3_host_presents()) TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
+#else
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_QUIT) {
+            extern void netplay_shutdown(void);
+            fprintf(stderr, "[EXIT] window closed by user\n");
+            fflush(stderr);
+            xbox_InputStopRumble();
+            d3d8_screenshot_shutdown();
+            netplay_shutdown();
+            doa3_perf_shutdown();
+            audio_mix_dump("exit");
+            { extern void update_install_on_quit(void); update_install_on_quit();   /* 2.1.0.86: a downloaded update */ }
+            ExitProcess(0);
+        }
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) xbox_InputSetActive(TRUE);
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            xbox_InputSetActive(FALSE);
+            free_camera_wndproc(g_hwnd, WM_KILLFOCUS, 0, 0);
+        }
+        if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+            free_camera_sdl_motion(ev.motion.xrel, ev.motion.yrel);
+        }
+        if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+            if (ev.key.scancode == SDL_SCANCODE_ESCAPE) {
+                doa3_ui_wndproc(g_hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+                continue;
+            }
+            if (ev.key.scancode == SDL_SCANCODE_F12) {
+                doa3_ui_wndproc(g_hwnd, WM_KEYDOWN, VK_F12, 0);
+            }
+        }
+        doa3_ui_sdl_event(&ev);
+    }
+#endif
 }
 
 /* ── Hang watchdog ────────────────────────────────────────────────────────
@@ -585,9 +664,10 @@ void doa3_present_frame(void)
             netplay_shutdown();
             doa3_perf_shutdown();
             audio_mix_dump("exit");
+            { extern void update_install_on_quit(void); update_install_on_quit();   /* 2.1.0.86: a downloaded update */ }
             ExitProcess(0);
         }
-        TranslateMessage(&msg);
+        if (!doa3_host_presents()) TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
     if (s_perf_enabled == 1) QueryPerformanceCounter(&s_perf_present);
@@ -1089,7 +1169,7 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
      * because wild 32-bit VAs (e.g. 0xFFFFFFFC) land there after +offset. */
     /* +64KB margin past the 4GB alias: wild pointers like 0xFFFFFFFC plus a small
      * positive offset land just beyond base+4GB and still need the skip treatment. */
-    int in_region = (fault >= base && fault < base + 0x100010000ull);
+    int in_region = (xbox_GetMemoryBase() != NULL && fault >= base && fault < base + 0x100010000ull);
 
     g_fault_logged++;
 
@@ -1137,10 +1217,13 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
             }
             /* framebuffer / DMA / other GPU memory: back with a zero page */
             uintptr_t alloc_base = fault & ~(uintptr_t)0xFFFF;
-            LPVOID p = VirtualAlloc((LPVOID)alloc_base, 0x10000,
-                                    MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-            if (!p) p = VirtualAlloc((LPVOID)alloc_base, 0x10000, MEM_COMMIT, PAGE_READWRITE);
-            if (p) {
+            LPVOID p = NULL;
+            if (alloc_base >= 0x10000u) {
+                p = VirtualAlloc((LPVOID)alloc_base, 0x10000,
+                                 MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+                if (!p) p = VirtualAlloc((LPVOID)alloc_base, 0x10000, MEM_COMMIT, PAGE_READWRITE);
+            }
+            if (p == (LPVOID)alloc_base) {
                 memset(p, 0, 0x10000);
                 if (g_fault_logged < 60) {
                     fprintf(stderr, "  [NV2A] GPU mem page 0x%08X (%s)\n",
@@ -1158,12 +1241,21 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
          * decode-and-skip a system routine, so back the page with junk memory and
          * let the copy complete harmlessly (same strategy as the GPU zero-page). */
         uintptr_t rip = (uintptr_t)info->ContextRecord->Rip;
-        if (rip < 0x140000000ull || rip >= 0x142000000ull) {
+#ifdef _WIN32
+        int rip_outside_exe = (rip < 0x140000000ull || rip >= 0x142000000ull);
+#else
+        extern char __executable_start[], _etext[];
+        int rip_outside_exe = (rip < (uintptr_t)__executable_start || rip >= (uintptr_t)_etext);
+#endif
+        if (rip_outside_exe) {
             uintptr_t alloc_base = fault & ~(uintptr_t)0xFFFF;
-            LPVOID p = VirtualAlloc((LPVOID)alloc_base, 0x10000,
-                                    MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-            if (!p) p = VirtualAlloc((LPVOID)alloc_base, 0x10000, MEM_COMMIT, PAGE_READWRITE);
-            if (p) {
+            LPVOID p = NULL;
+            if (alloc_base >= 0x10000u) {
+                p = VirtualAlloc((LPVOID)alloc_base, 0x10000,
+                                 MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+                if (!p) p = VirtualAlloc((LPVOID)alloc_base, 0x10000, MEM_COMMIT, PAGE_READWRITE);
+            }
+            if (p == (LPVOID)alloc_base) {
                 if (g_fault_logged < 60) {
                     fprintf(stderr, "  [JUNK] backed wild page 0x%08X for host-DLL access (%s, rip=0x%llX)\n",
                             (uint32_t)(fault - base) & 0xFFFF0000u, is_write ? "W" : "R",
@@ -1408,6 +1500,10 @@ static void prof_report(unsigned total, unsigned unknown)
 
 static DWORD WINAPI diag_sampler(LPVOID p)
 {
+#ifndef _WIN32
+    (void)p;
+    return 0;
+#else
     const uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
     unsigned total = 0, unknown = 0;
     ULONGLONG next;
@@ -1484,6 +1580,7 @@ static DWORD WINAPI diag_sampler(LPVOID p)
         Sleep(1);
     }
     return 0;
+#endif
 }
 
 static void doa3_atexit(void)
@@ -1530,6 +1627,7 @@ static LONG WINAPI doa3_unhandled(PEXCEPTION_POINTERS info)
  * ExitProcess / return from main, but not when it is killed (fast fail,
  * double fault, TerminateProcess) -- so its line in doa3_log.txt tells a
  * deliberate exit from a crash the handlers never saw. */
+#ifdef _WIN32
 static void NTAPI doa3_tls_callback(PVOID h, DWORD reason, PVOID r)
 {
     (void)h; (void)r;
@@ -1548,18 +1646,28 @@ extern "C"
 #endif
 const PIMAGE_TLS_CALLBACK doa3_tls_cb_ptr = doa3_tls_callback;
 #pragma const_seg()
+#endif
 
 
 #include "doa3_version.h"
 int main(int argc, char **argv)
 {
     void *xbe_data = NULL; size_t xbe_size = 0;
+#ifdef _WIN32
     (void)argc; (void)argv;
     {   /* The CRT math library picks FMA3 or non-FMA code per CPU; online
          * lockstep needs identical results on both machines. */
         extern int __cdecl _set_FMA3_enable(int flag);
         _set_FMA3_enable(0);
     }
+#else
+    /* DXVK-Native 2.6+ requires DXVK_WSI_DRIVER=SDL3 unless explicitly overridden. */
+    setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+    doa3_linux_set_cmdline(argc, argv);
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
+        fprintf(stderr, "[SDL] SDL_Init failed: %s\n", SDL_GetError());
+    }
+#endif
     {   /* rollback.449 (Matt): the first DOA3.exe hosts the window and runs
          * the game as a child drawing into it, so restarts (netplay, replays,
          * the game version) keep one window for Discord / OBS. window_host.c */
@@ -1568,7 +1676,14 @@ int main(int argc, char **argv)
         int r;
         if (n > 0 && n < MAX_PATH) {
             WCHAR *sl = wcsrchr(d, L'\\');
+            WCHAR *sl2 = wcsrchr(d, L'/');
+            if (sl2 && (!sl || sl2 > sl)) sl = sl2;
             if (sl) { *sl = 0; SetCurrentDirectoryW(d); }
+        }
+        {   /* 2.1.0.86: after "Restart and update", wait for the old version
+             * to close; delete the files an update replaced */
+            extern void update_install_boot(void);
+            update_install_boot();
         }
         if (doa3_host_main(&r)) ExitProcess((UINT)r);   /* rollback.459: the host ends here, at once */
     }
@@ -1581,6 +1696,8 @@ int main(int argc, char **argv)
         DWORD n = GetModuleFileNameW(NULL, exedir, MAX_PATH);
         if (n > 0 && n < MAX_PATH) {
             WCHAR *slash = wcsrchr(exedir, L'\\');
+            WCHAR *slash2 = wcsrchr(exedir, L'/');
+            if (slash2 && (!slash || slash2 > slash)) slash = slash2;
             if (slash) {
                 *slash = 0;
                 SetCurrentDirectoryW(exedir);
@@ -1600,6 +1717,8 @@ int main(int argc, char **argv)
     doa3_log_init();
     {   extern void update_check_init(void);
         update_check_init();   /* background; never blocks boot */ }
+    {   extern void update_install_init(void);
+        update_install_init();   /* 2.1.0.86: an update downloaded earlier */ }
     fprintf(stderr, "[DOA3] Application version %s (%s), main thread %lu\n", DOA3_VER_FULL_STR, DOA3_XBE_REGION,
             (unsigned long)GetCurrentThreadId());
     {   /* rollback.89: "--netboot ..." (the Online screen's Start restarts
@@ -1623,6 +1742,8 @@ int main(int argc, char **argv)
         WCHAR test[MAX_PATH];
         DWORD n = GetModuleFileNameW(NULL, test, MAX_PATH);
         WCHAR *slash = n ? wcsrchr(test, L'\\') : NULL;
+        WCHAR *slash2 = n ? wcsrchr(test, L'/') : NULL;
+        if (slash2 && (!slash || slash2 > slash)) slash = slash2;
         if (slash && (size_t)(slash - test) + 24 < MAX_PATH) {
             HANDLE h;
             wcscpy(slash + 1, L"doa3_write_test.tmp");
@@ -1737,6 +1858,8 @@ int main(int argc, char **argv)
     xbox_kernel_init();
     xbox_path_init(NULL, NULL);   /* D:\ -> <exe folder>\HDD\D (see kernel_path.c) */
     xbox_kernel_bridge_init();
+    {   extern void doa3_save_sync_on_boot(void);
+        doa3_save_sync_on_boot(); }
 
     /* Pre-initialize CRT bootstrap locks (replicates _mtinitlocks @ 0x00191ACA).
      *

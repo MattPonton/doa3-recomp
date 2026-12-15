@@ -30,6 +30,7 @@
 #include "input/xinput_xbox.h"
 #include "menu_shortcut.h"         /* rollback.234 */
 #include "../free_camera.h"
+#include "../video_settings.h"
 #include "../combat_debug.h"
 #include "../training_dummy.h"
 #include "../debug_capture.h"
@@ -63,20 +64,6 @@ void sub_00011980_gen(void);
 void sub_00012B60_gen(void);
 void sub_001894B0_gen(void);
 void doa3_costume_watch(void);
-/* Dip switch "Correct offset of menu layout" (0.1.33): every 2D drawer of
- * the sprite system (0x6E6C0, 0x6EAD0, 0x6F9B0, 0x71730, 0xCF660, ...)
- * adds the float at 0x251244, 0.53125, to its positions, and the
- * pre-transformed passthrough program adds the screen-space offset 0.53125
- * again, so the 2D layer sits about one pixel right and down (the menu
- * header band is traced at 1.06..721.06). With the switch on the constant is
- * -0.53125, which cancels the second offset; off restores the original.
- * Applied at every frame end (d3d4134_frame_done): 0x11980 only runs in
- * fights, so 0.1.33 missed the menus until the first fight (0.1.34). */
-void doa3_menu_offset_apply(void)
-{
-    float want = dip_get(DIP_MENU_OFFSET) ? -0.53125f : 0.53125f;
-    if (MEMF(0x251244) != want) MEMF(0x251244) = want;
-}
 /* Dip "Fix World Map locations on Stage Select" (1.0.0, values from
  * Gultigargar). The stage table 0x29C960 (16 bytes per stage, the world map
  * marker's x at +8) puts Beach (row 2, 0x29C988) at x 0x48 -- Aqua Palace's
@@ -91,7 +78,7 @@ void doa3_world_map_apply(void)
     if (on && beach != 0xB0) { MEM16(0x29C988) = 0xB0; MEM16(0x29CA28) = 0x48; }
     else if (!on && beach != 0x48) { MEM16(0x29C988) = 0x48; MEM16(0x29CA28) = 0xB0; }
 }
-void sub_00011980(void) { sub_00011980_gen(); doa3_costume_watch(); training_input_begin(); doa3_menu_offset_apply(); }
+void sub_00011980(void) { sub_00011980_gen(); doa3_costume_watch(); training_input_begin(); }
 /* CPU stun handler: Stagger Escape hold for a CPU fighter (0.1.14). */
 void sub_00016840_gen(void);
 void sub_00016840(void)
@@ -1657,12 +1644,15 @@ void sub_00029E30(void)
     }
     if (s_fc_pending && s_fc_camera == camera) {
         /* activated again in the same frame: the slot still holds the
-         * free camera's pose and matrices */
+         * overridden pose/FOV and matrices; VP_LOGIC was already built from
+         * the unmodified 16:9 game camera on the first activation. */
         sub_00029E30_gen();
-        if (!s_draw_swapped) vp169_build(camera);   /* rollback.202: the game's (16:9) camera only */
         return;
     }
     if (s_fc_pending) free_camera_frame_restore();   /* another slot: put the first back */
+    /* Build the 16:9 logic view-projection from the unmodified game camera
+     * BEFORE any visual pose/FOV override (free camera or 16:10 Vert+). */
+    if (!s_draw_swapped) vp169_build(camera);   /* rollback.202: the game's (16:9) camera only */
     for (int i = 0; i < 3; ++i) {
         eye[i] = MEMF(camera + 0xA8 + 4*i);
         target[i] = MEMF(camera + 0xB8 + 4*i);
@@ -1670,9 +1660,15 @@ void sub_00029E30(void)
     int override_pose = free_camera_view(ebx, eye, target, override_eye, override_target);
     float original_fov = MEMF(camera + 0xD8);
     float fov = free_camera_projection_fov(ebx, original_fov);
+    /* 16:10 is Vert+ relative to 16:9: expand vertical FOV in tangent space by
+     * 10/9 so horizontal FOV matches 16:9 (zero left/right crop) while the
+     * extra 16:10 height shows more vertically. Restored at the frame boundary
+     * before the next frame's camera update and rollback snapshots. */
+    if (video_get_aspect() == VIDEO_ASPECT_16_10 && fov > 0.001f && fov < 3.13f) {
+        fov = 2.0f * atanf((10.0f / 9.0f) * tanf(fov * 0.5f));
+    }
     if (!override_pose && memcmp(&fov, &original_fov, sizeof(fov)) == 0) {
         sub_00029E30_gen();
-        if (!s_draw_swapped) vp169_build(camera);   /* rollback.202: the game's (16:9) camera only */
         return;
     }
     memcpy(backup, (void *)XBOX_PTR(camera + 0xA8), sizeof(s_fc_backup));
@@ -1708,9 +1704,8 @@ void sub_00029E30(void)
         g_fp_top = top; g_x87_cw = cw;
     }
     sub_00029E30_gen();
-    if (!s_draw_swapped) vp169_build(camera);   /* rollback.202: the game's (16:9) camera only */
     s_fc_camera = camera;
-    s_fc_pending = 1;   /* rollback.188: restored at the present */
+    s_fc_pending = 1;   /* rollback.188: restored at the frame boundary */
 }
 /* FREE_CAMERA_HOOK_END */
 #endif
@@ -2018,11 +2013,16 @@ static int slot_cat_entry(uint32_t slot, uint32_t type, uint32_t *value)
     }
     return 0;
 }
+/* 2.0.1.13: the cycle's timer and the costume it belongs to are kept in
+ * guest RAM (stack bottom, see sub_001C1D0F), stepped once per call (the
+ * task loop's, one a frame for each slot) and so by a resimulation as well:
+ * kept in C and stepped by presented frames outside resimulations, the
+ * colours written into the XPR after a rollback were another frame's. */
+#define GLOW_TOLD(s)  MEM32(0x00CC00E0u + (s) * 4u)
+#define GLOW_TIMER(s) MEM32(0x00CC00F0u + (s) * 4u)
 static void costume_glow(uint32_t slot)
 {
-    extern unsigned g_doa3_frames_presented;
-    extern int doa3_native_frame_active(void);
-    static uint32_t s_told[4], s_timer[4], s_frame[4];
+    static uint32_t s_told[4];   /* log only */
     uint32_t xpr, sa, g = 0, rel = 0, i, nk, blend, cycle, nt, size, period, t, pct;
     float r[17], a[17], b[17];
     if (slot >= 4) return;
@@ -2053,14 +2053,13 @@ static void costume_glow(uint32_t slot)
         if (h != MEM32(g + 0x18u + nt * 4u + nk * 0x44u)) return;
     }
     period = cycle * 30u;
-    if (s_told[slot] != xpr + g) {   /* a costume loaded into the slot: its timer starts at 0, as DOA2U's */
-        s_timer[slot] = 0;
-        s_frame[slot] = g_doa3_frames_presented;
-    } else if (g_doa3_frames_presented != s_frame[slot] && !doa3_native_frame_active()) {
-        s_frame[slot] = g_doa3_frames_presented;
-        if (MEM8(0x5A27A0u) != 1) s_timer[slot] = (s_timer[slot] + 5u) % period;
+    if (GLOW_TOLD(slot) != xpr + g) {   /* a costume loaded into the slot: its timer starts at 0, as DOA2U's */
+        GLOW_TOLD(slot) = xpr + g;
+        GLOW_TIMER(slot) = 0;
+    } else if (MEM8(0x5A27A0u) != 1) {
+        GLOW_TIMER(slot) = (GLOW_TIMER(slot) + 5u) % period;
     }
-    t = s_timer[slot] % period;
+    t = GLOW_TIMER(slot) % period;
     pct = ((period >> 1) + t * 100u) / period;   /* 0x5D000: a byte, 0..100 */
     {   const uint32_t K = g + 0x18u + nt * 4u, T = g + 8u;
         uint32_t c;
@@ -2104,11 +2103,23 @@ static void costume_glow(uint32_t slot)
 }
 
 void sub_001C1D0F_gen(void);
+/* 2.0.1.13: the capture's bookkeeping is kept in guest RAM at the bottom of
+ * the main stack (beside the drawing random state, 0xCC0010), so a rollback
+ * puts it back with the rest. The capture renders the stage and moves the
+ * camera and stage state (0x180510, ai_RenderArenaResetAll,
+ * ai_CameraActivateSlot), and the task loop runs it in a resimulation too:
+ * kept in C, a resimulated frame found the capture already done and skipped
+ * the one the live frame forced, and the games went apart (Matt and Scott,
+ * CO-OP Survival Tag, 2.0.1.12: a converted DOA2U costume with a reflection
+ * joining at 29060 in the session replay). The 8-frame recapture counts this
+ * hook's own calls for the slot (one a frame), not presented frames, which a
+ * resimulation does not advance. */
+#define REFL_DONE(s)  MEM32(0x00CC00A0u + (s) * 4u)   /* 1 + key of the last capture in each slot */
+#define REFL_FIGHT(s) MEM32(0x00CC00B0u + (s) * 4u)   /* 1 + key of the last capture in the fight phase */
+#define REFL_WHEN(s)  MEM32(0x00CC00C0u + (s) * 4u)   /* REFL_TICK at the last capture */
+#define REFL_TICK(s)  MEM32(0x00CC00D0u + (s) * 4u)   /* this hook's calls for the slot */
 void sub_001C1D0F(void)
 {
-    static uint32_t s_done[4];      /* 1 + key of the last capture in each slot */
-    static uint32_t s_fight[4];     /* 1 + key of the last capture in the fight phase */
-    static uint32_t s_when[4];      /* frame of the last capture */
     extern unsigned g_doa3_frames_presented;
     uint32_t ch = MEM8(esp + 4), costume = MEM8(esp + 8), slot = MEM8(esp + 12);
     uint32_t mode = MEM8(0x5A2858u), phase = MEM8(0x596A37u), before = g_doa3_offrt_sets, saved = 0;
@@ -2130,13 +2141,17 @@ void sub_001C1D0F(void)
         refl = (ch == 0x00 && costume == 0x02) ||
                (slot < 4 && slot_cat_entry(slot, 0x0Du, &v) && v == 0x00210022u && MEM32(MEM32(0x5A0CF0u + slot * 0x1Cu)) == 0x30525058u);
         other = refl && !(ch == 0x00 && costume == 0x02); }
+    if (slot < 4) REFL_TICK(slot)++;
     if (mode != 5 || slot >= 4) {
-        s_done[0] = s_done[1] = s_done[2] = s_done[3] = 0;
-        s_fight[0] = s_fight[1] = s_fight[2] = s_fight[3] = 0;
+        uint32_t i;
+        for (i = 0; i < 4; i++) {
+            if (REFL_DONE(i)) REFL_DONE(i) = 0;
+            if (REFL_FIGHT(i)) REFL_FIGHT(i) = 0;
+        }
     } else if (refl &&
-               (s_done[slot] != key || (!human && phase == 1 && s_fight[slot] != key) ||
-                (!human && phase == 2 && s_fight[slot] != key &&
-                 g_doa3_frames_presented - s_when[slot] >= 8u))) {
+               (REFL_DONE(slot) != key || (!human && phase == 1 && REFL_FIGHT(slot) != key) ||
+                (!human && phase == 2 && REFL_FIGHT(slot) != key &&
+                 REFL_TICK(slot) - REFL_WHEN(slot) >= 8u))) {
         /* A joining opponent is captured as he comes in (0x596A37 is 2,
          * the KO phase) and once more when the fight resumes (1): a
          * capture taken while the stage is still in its KO effects (Matt,
@@ -2181,9 +2196,9 @@ void sub_001C1D0F(void)
                 fflush(stderr);
             }
         }
-        s_done[slot] = key;
-        s_when[slot] = g_doa3_frames_presented;
-        if (phase == 1) s_fight[slot] = key;
+        REFL_DONE(slot) = key;
+        REFL_WHEN(slot) = REFL_TICK(slot);
+        if (phase == 1) REFL_FIGHT(slot) = key;
     }
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -2954,6 +2969,7 @@ static uint8_t s_d2_pair[DOA2U_GROUPS][DOA2U_PER_GRP][4];   /* pair index, 0xFF 
 static uint8_t s_d2_n[DOA2U_GROUPS];   /* costumes in the pair table now */
 static uint8_t s_d2u_rows[DOA2U_GROUPS];   /* rollback.474: rows before the DOA3++ ones */
 static uint8_t s_pp_proxy[DOA2U_GROUPS][DOA2U_PER_GRP][4];
+static uint8_t s_pp_nosword[DOA2U_GROUPS][DOA2U_PER_GRP][4];   /* 2.0.1.18: doa3pp_cos_no_sword */
 static uint8_t s_pp_hair[DOA2U_GROUPS][DOA2U_PER_GRP];   /* rollback.479: a new row's alternates are hairstyles */
 static struct { uint8_t grp, num; } s_pp_hair_disc[16];  /* rollback.479: disc slots (by first id) likewise */
 static int s_pp_nhair_disc;
@@ -3046,6 +3062,7 @@ static void d2_names_init(void)
         fflush(stderr);
     } else if (doa2u_init(pre, refs))
         next = d2_names_doa2u(pre, next);
+    doa2u_local_tools();   /* local test builds only (doa2u_costumes.c) */
     for (g = 0; g < DOA2U_GROUPS; g++) {   /* rollback.474: the DOA3++ rows follow the DOA2U ones */
         uint32_t k = 0;
         while (k < DOA2U_PER_GRP && s_d2_name[g][k][0][0] != 0xFFFF) k++;
@@ -3122,6 +3139,7 @@ static void pp_names_init(uint32_t next)
     int k, cos, alt, proxy;
     uint32_t g, used = 0, opts = 0;
     memset(s_pp_proxy, 0xFF, sizeof s_pp_proxy);
+    memset(s_pp_nosword, 0, sizeof s_pp_nosword);
     memset(s_pp_hair, 0, sizeof s_pp_hair);
     s_pp_nhair_disc = 0;
     if (!pp_allowed()) {
@@ -3185,6 +3203,7 @@ static void pp_names_init(uint32_t next)
             s_d2_name[g][row][alt][0] = (uint16_t)next;
             s_d2_name[g][row][alt][1] = (uint16_t)(next + 1);
             s_pp_proxy[g][r][alt] = (uint8_t)proxy;
+            s_pp_nosword[g][r][alt] = (uint8_t)doa3pp_cos_no_sword(k);
             if (doa3pp_cos_hair(k)) s_pp_hair[g][r] = 1;   /* rollback.479 */
             next += 2; used++;
         }
@@ -4300,6 +4319,57 @@ void sub_000CD110(void)
             eax &= ~0xFFu;   /* 1.0.4: a DOA2U costume without that alternate: the costume */
     }
     if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* 2.0.1.18: Story's outfit easter eggs. 0x7DDE0(cl = the player's costume
+ * id, [esp+4] = the player's character, [esp+8] = an opponent's) -> the
+ * costume that opponent wears for the player's outfit (Hayate's COS.3 ->
+ * Hayabusa's COS.3; Ayane's COS.3 -> Kasumi hair down), or 0xFF. It finds
+ * the player's outfit by its costume slot (0xCD900), and a costume of a new
+ * slot (DOA2U, DOA3++, a storage costume) has a slot number past the disc
+ * costumes the player has unlocked: the number a locked disc costume would
+ * have (Matt: Hayate in a 3++ costume listed third, his disc COS.3 locked,
+ * met Hayabusa in COS.3). 2.0.1.19 (Matt): only the disc costumes and their
+ * colours (ids below 0x40) are the tables' outfits; any other costume (DOA2U,
+ * DOA3++, storage, also one worn on a disc costume's button) gets 0xFF and
+ * the Story table keeps its own costume. One exception: DOA2U's school
+ * uniform aya03 (and its colour aya04) is Ayane's disc COS.3 outfit, so it
+ * counts as that costume (Matt: the same pick as DOA3 aya03 / aya04).
+ * 2.1.0.76 (Matt, from Gultigargar): a second one: a costume worn on a
+ * button of Hayate's (0x0B, "nin") disc COS.3, DOA3++'s ninD3 on X, is that
+ * outfit's colour, so it counts as his disc COS.3 (its first disc id) and
+ * Hayabusa still wears his COS.3. Only Hayate's COS.3: no general rule.
+ * (Its esp-probe wrapper is removed.) */
+void sub_0007DDE0_gen(void);
+void sub_0007DDE0(void)
+{
+    uint32_t ch = MEM8(esp + 4), cos = ecx & 0xFF, a;
+    int i;
+    if (ch <= 0x18 && cos >= 0x40 && cos != 0xFF) {
+        static int s_log;
+        uint32_t grp = MEM8(0x2FF868 + ch), slot, alt;
+        if (ch == 0x0D && d2_lookup(ch, cos, &i, &a) && pp_row(grp, i) < 0 &&
+            doa2u_number((int)grp, i) == 0x03 && a <= 1) {
+            ecx = (ecx & ~0xFFu) | (a ? 0x04u : 0x03u);   /* DOA3 aya03 / aya04 */
+            sub_0007DDE0_gen();
+            return;
+        }
+        if (ch == 0x0B && doa3_opt_lookup(ch, cos, &slot, &alt) && slot == 2 && alt &&
+            disc_variants(ch, 2)) {   /* 2.1.0.76: Hayate's COS.3 button */
+            uint32_t vt = MEM32(0x29C790 + ch * 4), ct = MEM32(0x29C728 + ch * 4);
+            ecx = (ecx & ~0xFFu) | MEM8(ct + MEM8(vt) + MEM8(vt + 1));   /* COS.3's first disc id */
+            sub_0007DDE0_gen();
+            return;
+        }
+        if (s_log < 8) {
+            s_log++;
+            fprintf(stderr, "[STORY] character %02X costume %02X is not a disc costume: no outfit easter egg\n", ch, cos);
+            fflush(stderr);
+        }
+        eax = (eax & ~0xFFu) | 0xFF;
+        esp += 4;   /* ret (the caller pops the arguments) */
+        return;
+    }
+    sub_0007DDE0_gen();
 }
 /* 0xCD900(cl = character, [esp+4] = costume id, [esp+8] = option out) ->
  * costume slot. A storage-option id maps back to its disc costume + button. */
@@ -5799,10 +5869,9 @@ static LONGLONG s_gap_pace;   /* perf: pace time inside the last present-to-entr
 static void d3d4134_frame_done(uint32_t dev, unsigned async_frame)
 {
     { void hcam_frame_end(void); extern void hcam_frame_done(void); hcam_frame_end(); hcam_frame_done(); }   /* rollback.202: the game's camera back, every frame (resims too) */
-    {   extern void doa3_menu_offset_apply(void);
-        extern void doa3_world_map_apply(void);
+    { void free_camera_frame_restore(void); free_camera_frame_restore(); }   /* rollback.188: restore slot before rollback snapshots & resims too */
+    {   extern void doa3_world_map_apply(void);
         doa3_world_map_apply();
-        doa3_menu_offset_apply();   /* 0.1.34: every frame, menus included */
         menu_shortcut_frame();      /* rollback.234/235: who pressed Start (offline too) */
         /* rollback.238: the game's soft reset, 0x89AC0: Start + Back held on
          * a controller (0x73C8D0 + n * 0x2C) for 180 calls, counted at
@@ -5953,7 +6022,6 @@ static void d3d4134_frame_done(uint32_t dev, unsigned async_frame)
         ++g_doa3_frames_presented;
     }
     { void doa3_adx_frame(unsigned frame); doa3_adx_frame(g_doa3_frames_presented); }
-    { void free_camera_frame_restore(void); free_camera_frame_restore(); }   /* rollback.188 */
     { void game_audio_bgm_watch(void); game_audio_bgm_watch(); }
     game_audio_frame();               /* game volumes, streamer mode */
     {   extern void netplay_poll(void);
@@ -6098,14 +6166,20 @@ void sub_001E27C0(void)
         if (want != s_async_active) {
             if (s_async_on > 0) pb_wait(pb_is_drained, 0);
             s_async_active = want;
+            static unsigned s_async_log_n;
             if (want) {
                 s_frames_done = s_frames_presented = (LONG)s_frames_submitted;
                 s_buf_frame[0] = s_buf_frame[1] = -1;
-                fprintf(stderr, "[ASYNC] render thread takes over at frame %u (walked to %08X, cursor %08X)\n",
-                        g_doa3_frames_presented, s_pb4134_parsed, cursor);
-            } else
+                if (s_async_log_n < 8) {
+                    ++s_async_log_n;
+                    fprintf(stderr, "[ASYNC] render thread takes over at frame %u (walked to %08X, cursor %08X)\n",
+                            g_doa3_frames_presented, s_pb4134_parsed, cursor);
+                }
+            } else if (s_async_log_n < 8) {
+                ++s_async_log_n;
                 fprintf(stderr, "[ASYNC] back to translating at kick-off (frame %u, walked to %08X, cursor %08X)\n",
                         g_doa3_frames_presented, s_pb4134_parsed, cursor);
+            }
         }
     }
     if (s_async_active && rollback_tasks_on()) {
@@ -6214,6 +6288,7 @@ void sub_001E27C0(void)
         s_pb4134_parsed = cursor;
     }
 kick_diag:
+    if (doa3_native_frame_active()) goto kick_commit;
     if (s_log < 8) {
         s_log++;
         fprintf(stderr, "[PB] kickoff #%d dev=%08X cursor=%08X ring=%08X-%08X fence=%08X\n",
@@ -6297,6 +6372,7 @@ kick_diag:
             }
         }
     }
+kick_commit:
     if (s_async_active) {                            /* the render thread marks it consumed */
         MEM32(dev + 0x2C) = cursor;
         esp += 4;                                    /* fastcall, ret 0 */
@@ -6875,6 +6951,16 @@ static uint32_t costume_pose_proxy(uint32_t ch, uint32_t costume)
     }
     return costume;
 }
+/* 2.0.1.18: a DOA3++ costume of a new slot marked as having no sword
+ * (kasD4: posed as the ponytail 05, which has one) */
+static int pp_no_sword(uint32_t ch, uint32_t costume)
+{
+    int i, r; uint32_t a, grp;
+    if (ch > 0x18 || costume < 0x40 || costume == 0xFF || !d2_lookup(ch, costume, &i, &a)) return 0;
+    grp = MEM8(0x2FF868 + ch);
+    r = pp_row(grp, i);
+    return r >= 0 && r < DOA2U_PER_GRP && a < 4 && s_pp_nosword[grp][r][a];
+}
 /* 0xB37C0 (condition al for side ecx): a leaf; both records' costumes read
  * as their proxies for the call */
 void sub_000B37C0_gen(void);
@@ -6900,7 +6986,7 @@ void sub_000B3950(void)
     sub_000B3950_gen();
     if (MEM8(rec + 1) == 0x05 && MEM8(rec + 2) >= 0x40 && MEM8(0x9B25A8 + side) == 2 &&
         MEM16(0x9B26D4 + side * 2) == MEM16(0x2CC3A0 + 4) &&
-        costume_pose_proxy(0x05, MEM8(rec + 2)) == 0x06) {
+        (costume_pose_proxy(0x05, MEM8(rec + 2)) == 0x06 || pp_no_sword(0x05, MEM8(rec + 2)))) {
         uint32_t k = last == 0 ? 1 : 0;
         MEM16(0x9B26D4 + side * 2) = MEM16(0x2CC3A0 + k * 2);
         MEM8(0x9B25A8 + side) = (uint8_t)k;

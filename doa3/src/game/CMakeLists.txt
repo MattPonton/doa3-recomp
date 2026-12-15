@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(doa3_game C)
+project(doa3_game C CXX)
 
 # Dead or Alive 3 - Recompiled game executable (boot bring-up host)
 
@@ -147,12 +147,45 @@ set(NV2A_SOURCES
     # nv2a_pb_replay.c -- Burnout 3 menu-replay harness, unreachable from DOA3
 )
 
+# ── UnRAR 7.23 (the UnRAR license, third_party/unrar/license.txt): reads
+# the DEAD OR ALIVE 3++ release archive (rar_extract.cpp). Extract only: the
+# unrar.dll interface (RARDLL), linked static, unmodified source.
+set(UNRAR_DIR ${CMAKE_SOURCE_DIR}/third_party/unrar)
+set(UNRAR_SOURCES archive arcread blake2s cmddata consio crc crypt dll encname errhnd
+    extinfo extract filcreat file filefn filestr find getbits global hash headers largepage
+    match options pathfn qopen rar rarvm rawread rdwrfn rijndael rs rs16 scantree secpassword
+    sha1 sha256 smallfn strfn strlist system threadpool timefn ui unicode unpack volume)
+if(WIN32)
+    list(APPEND UNRAR_SOURCES isnt motw)
+endif()
+list(TRANSFORM UNRAR_SOURCES PREPEND ${UNRAR_DIR}/)
+list(TRANSFORM UNRAR_SOURCES APPEND .cpp)
+add_library(unrar STATIC ${UNRAR_SOURCES})
+target_compile_definitions(unrar PRIVATE RARDLL UNRAR SILENT)
+if(MSVC)
+    target_compile_options(unrar PRIVATE /W0 /EHsc)
+else()
+    target_compile_definitions(unrar PRIVATE _FILE_OFFSET_BITS=64 _LARGEFILE_SOURCE)
+    target_compile_options(unrar PRIVATE -w)
+endif()
+
+# ── miniz 3.0.2 (MIT, third_party/miniz/LICENSE): unpacks a downloaded
+# release in the in-game updater (update_install.c). Read only.
+add_library(miniz STATIC ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c)
+target_compile_definitions(miniz PUBLIC MINIZ_NO_DEFLATE_APIS MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+if(MSVC)
+    target_compile_options(miniz PRIVATE /W0)
+else()
+    target_compile_definitions(miniz PRIVATE _FILE_OFFSET_BITS=64 _LARGEFILE64_SOURCE)
+    target_compile_options(miniz PRIVATE -w)
+endif()
+
 # Game host sources
 set(GAME_SOURCES
     main.c
     ../perf_capture.c
     ../perf_frame_log.c
-    doa3.rc                  # window/taskbar/exe icon
+    $<$<PLATFORM_ID:Windows>:doa3.rc>   # window/taskbar/exe icon
     movie_present.c
     video_settings.c
     audio_settings.c
@@ -178,13 +211,16 @@ set(GAME_SOURCES
     ${ROLLBACK_TASK_SOURCE}
     log_settings.c           # log files on/off (Esc menu, doa3_settings.ini)
     update_check.c           # check for updates at boot (General tab)
+    update_install.c         # download and install an update (2.1.0.86)
     dip_switches.c           # quality-of-life toggles, default off (General tab)
     xiso_extract.c           # first-run install of the game files from a disc image
+    rar_extract.cpp          # reading a RAR archive (the DEAD OR ALIVE 3++ release)
     doa2u_costumes.c         # DOA2 Ultimate costumes served from memory (1.0.4)
     doa2u_convert.c          # DOA2 Ultimate XPR/CAT -> DOA3 converter (1.0.4)
     doa3pp.c                 # DEAD OR ALIVE 3++ install from a disc image (rollback.437)
     doa3pp_costumes.c        # DEAD OR ALIVE 3++ costumes.afs, served from memory (rollback.474)
     window_host.c            # one game window across restarts (rollback.449)
+    ui_sounds.c              # the menu's sounds from the game files (2.0.1.36)
     recomp/recomp_manual.c
     recomp/recomp_dsound.c   # DirectSound entry points -> src/audio/dsound_hle.c
     burnout_compat_stubs.c   # inert stubs for burnout-only symbols the nv2a srcs need
@@ -196,23 +232,32 @@ add_executable(doa3 ${GAME_SOURCES})
 
 # Link compatibility layers (mirrors burnout3)
 target_link_libraries(doa3 PRIVATE
+    doa3_platform
     xbox_kernel
     d3d8_compat
     dsound_compat
     input_compat
     doa3_ui
     doa3_online
+    unrar
+    miniz
 )
 
 # System libraries (mirrors burnout3)
-target_link_libraries(doa3 PRIVATE
-    kernel32
-    user32
-    gdi32
-    d3d11
-    dxgi
-    winhttp
-)
+if(WIN32)
+    target_link_libraries(doa3 PRIVATE
+        kernel32
+        user32
+        gdi32
+        shell32
+        d3d11
+        dxgi
+        dxguid
+        winhttp
+        wintrust                # update_install.c: the new exe's signature
+        crypt32
+    )
+endif()
 
 # Include paths
 target_include_directories(doa3 PRIVATE
@@ -264,6 +309,28 @@ if(MSVC)
         $<$<CONFIG:Release>:/ENTRY:mainCRTStartup>
         /STACK:33554432
         /LARGEADDRESSAWARE
+    )
+else()
+    target_compile_options(doa3 PRIVATE
+        -O2
+        -Wno-unused-parameter
+        -Wno-unused-function
+        -Wno-unused-variable
+        -Wno-sign-compare
+    )
+    set_source_files_properties(${RECOMP_GEN_SOURCES} ${ROLLBACK_TASK_SOURCE} recomp/recomp_manual.c
+        recomp/recomp_dsound.c ${NV2A_SOURCES}
+        PROPERTIES COMPILE_FLAGS "-w")
+    target_link_options(doa3 PRIVATE
+        -Wl,-z,stack-size=33554432
+        -Wl,--as-needed
+        -Wl,--disable-new-dtags
+        -static-libstdc++
+        -static-libgcc
+    )
+    set_target_properties(doa3 PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "$ORIGIN:$ORIGIN/lib"
     )
 endif()
 

@@ -260,6 +260,19 @@ static void adpcm_decode_block(const uint8_t *in, int channels, int16_t *out)
     }
 }
 
+int ds_adpcm_decode(const uint8_t *in, uint32_t bytes, int channels, int16_t *out)
+{
+    int16_t pcm[(ADPCM_BLOCK_FRAMES + 1) * 2];
+    uint32_t block = ADPCM_BLOCK_BYTES * (uint32_t)channels, n = 0, off;
+    if (!in || !out || channels < 1 || channels > 2) return 0;
+    for (off = 0; off + block <= bytes; off += block) {
+        adpcm_decode_block(in + off, channels, pcm);
+        memcpy(out + (size_t)n * channels, pcm, sizeof(int16_t) * ADPCM_BLOCK_FRAMES * channels);
+        n += ADPCM_BLOCK_FRAMES;
+    }
+    return (int)n;
+}
+
 static void voice_fetch(DsVoice *v, uint32_t frame, float *s0, float *s1)
 {
     const uint8_t *p = s_mem + v->data_va;
@@ -1211,7 +1224,7 @@ static void snap_capture(DsSnapshot *s)
     s->i3dl2_set = (uint32_t)s_i3dl2_set;
     memcpy(s->i3dl2, s_i3dl2, sizeof s->i3dl2);
     for (h = 1; h <= DS_MAX_VOICES; h++)
-        snap_voice(&s_voices[h], &s->voice[h - 1]);
+        if (s_voices[h].used) snap_voice(&s_voices[h], &s->voice[h - 1]);
 }
 
 static int snap_valid(const DsSnapshot *s, size_t bytes)
@@ -1384,11 +1397,11 @@ int ds_rollback_restore(const void *in, size_t bytes)
     return 1;
 }
 
+static DsSnapshot s_gate_anchor_buf;
 static void gate_close(void)
 {
     s_gate = s_gate_fault = 0;
     voices_resync((const DsSnapshot *)s_gate_anchor);
-    free(s_gate_anchor);
     s_gate_anchor = NULL;
 }
 
@@ -1396,8 +1409,7 @@ static void gate_close(void)
 int ds_replay_begin(void)
 {
     if (s_gate || !pinned() || !s_det) return 0;
-    s_gate_anchor = malloc(sizeof(DsSnapshot));
-    if (!s_gate_anchor) return 0;
+    s_gate_anchor = &s_gate_anchor_buf;
     snap_capture((DsSnapshot *)s_gate_anchor);
     s_gate = 1;
     s_gate_fault = 0;
@@ -1573,6 +1585,47 @@ void audio_movie_stop(void)
     unlock();
 }
 
+/* ---------------------------------------------------------------- menu sound */
+
+/* 2.0.1.36: one sound at a time, read at its own rate (step in 1/65536
+ * frames) and added to the finished mix; s_lock guards it */
+static const int16_t *s_ui_pcm;
+static uint32_t s_ui_frames, s_ui_step;
+static uint64_t s_ui_pos;
+static int      s_ui_ch;
+static float    s_ui_gain;
+
+void ds_ui_sound_play(const int16_t *pcm, uint32_t frames, int channels, uint32_t rate, float gain)
+{
+    lock();
+    s_ui_pcm = pcm && frames && rate && (channels == 1 || channels == 2) ? pcm : NULL;
+    s_ui_frames = frames;
+    s_ui_ch = channels;
+    s_ui_step = (uint32_t)(((uint64_t)rate << 16) / DS_RATE);
+    s_ui_pos = 0;
+    s_ui_gain = gain < 0.0f ? 0.0f : gain > 1.0f ? 1.0f : gain;
+    unlock();
+}
+
+static void ui_sound_mix(int16_t *buf, int frames)   /* lock held */
+{
+    int i, c;
+    if (!s_ui_pcm) return;
+    for (i = 0; i < frames; i++) {
+        uint32_t f = (uint32_t)(s_ui_pos >> 16);
+        float t = (float)(s_ui_pos & 0xFFFF) * (1.0f / 65536.0f);
+        if (f >= s_ui_frames) { s_ui_pcm = NULL; return; }
+        for (c = 0; c < 2; c++) {
+            int sc = s_ui_ch > 1 ? c : 0;
+            float a = s_ui_pcm[(size_t)f * s_ui_ch + sc];
+            float b = f + 1 < s_ui_frames ? s_ui_pcm[(size_t)(f + 1) * s_ui_ch + sc] : a;
+            int v = buf[i * 2 + c] + (int)((a + (b - a) * t) * s_ui_gain);
+            buf[i * 2 + c] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
+        s_ui_pos += s_ui_step;
+    }
+}
+
 /* ---------------------------------------------------------------- mixer thread */
 
 static DWORD WINAPI mixer_thread(LPVOID param)
@@ -1590,6 +1643,7 @@ static DWORD WINAPI mixer_thread(LPVOID param)
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
     while (!s_quit) {
+        out = oal_service_device_switch();
         if (out) {
             /* Pace on the consumer: the device drains exactly 48 kHz, so
              * waiting for a free slot keeps the voices in real time. */
@@ -1627,11 +1681,12 @@ static DWORD WINAPI mixer_thread(LPVOID param)
             continue;
         }
         alcRenderSamplesSOFT(s_device, buf, DS_PERIOD);
+        if (g_ds_mute) memset(buf, 0, sizeof buf);   /* rollback.218: a spectator catching up */
+        ui_sound_mix(buf, DS_PERIOD);                 /* 2.0.1.36: a notice's sound */
         unlock();
         rendered += DS_PERIOD;
         InterlockedExchangeAdd64(&s_rendered, DS_PERIOD);
         if (out) {
-            if (g_ds_mute) memset(buf, 0, sizeof buf);   /* rollback.218: a spectator catching up */
             oal_submit_samples(buf, DS_PERIOD);
         }
     }

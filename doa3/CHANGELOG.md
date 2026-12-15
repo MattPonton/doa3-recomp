@@ -1,5 +1,124 @@
 # DOA3 3.1 changelog
 
+## 2.1.0 — 2026-12-14
+
+- **Linux and Steam Deck**: each release now also comes as a native Linux build
+  (`DOA3-vX.Y.Z-linux-x64.tar.gz`) for 64-bit Linux with glibc 2.38 or newer
+  (SteamOS included) and a Vulkan graphics driver.
+- **Automatic updates**: when a newer release is announced, **Download and
+  install** in Esc > Game downloads it in the background and checks it before
+  anything is installed (against GitHub's checksum, and on Windows its digital
+  signature). **Restart and update** installs it at once; otherwise it installs
+  when you quit the game. Only the game itself is replaced: your settings,
+  saves and game files are left as they are.
+- `DOA3.exe` is now digitally signed, so Windows SmartScreen and antivirus
+  programs should warn about it less.
+- Improved online netplay performance during fights, especially on lower-end
+  PCs, reducing frame drops during rollbacks.
+- **Notifications** switch on the Online screen (on by default): while you
+  play offline, a notice at the bottom right (with the coin sound) tells you
+  when someone creates a public room you can join.
+- New notifications, shown while the menu is closed. While you host a room,
+  a notice at the bottom of the screen tells you when a player joins, gets
+  ready (with the Survival coin sound) or leaves. A player you kick is told
+  they were kicked. Screenshot notices now use the same style.
+- Online messages (waiting for a player, a match or replay ending, out of
+  sync) now appear as notifications at the bottom of the screen instead of
+  a box at the top. Errors when joining a room, or when the host
+  closes it, also show over the menu.
+- Online play, spectating and replays now use the Music, Sound Effects and Voice
+  volumes from your own offline save, except as a player in Free Play rooms.
+- Added **Output device** in the Sound menu: choose the speakers or headphones
+  the game plays through, or Windows' default device. On the default device,
+  the game now follows Windows when you change your default speakers or
+  headphones while it runs (it used to keep playing through the old ones).
+- The online menu's info bar button is now a circled **i** at the far left, lit
+  while the bar is showing.
+- Online matches, spectating and replays: a speaker button in the Escape menu
+  shows **Master volume** and **Output device**, so you can change them without
+  leaving. Changes are saved, the same as in the Sound menu.
+- Joining a room now checks that your game files match the host's before
+  the game restarts, instead of failing after the restart.
+- Spectators now see player names over Character Select and in-fight life bars
+  (and in replays saved while spectating).
+- **Create room** now has a **Game version** row (JAPAN or DEAD OR ALIVE 3++)
+  when DEAD OR ALIVE 3++ is installed. It defaults on the version you're playing
+  and can't be changed later in the room's options.
+- The **Copy** button for a room's code is now to the left of the code.
+- The room list now shows up to 6 rooms at a time (was 5). With more than 6, a
+  scroll bar appears beside the list, and the mouse wheel scrolls it.
+- Online: choosing **Create room** or **Enter code**, or joining a room from the
+  list, without a player name now opens the name screen first, with a note saying
+  why. Once you save a name, it carries on to the feature you chose.
+- Fixed **Esc** on the **Enter code** screen (typing a room code) going back to
+  the main menu instead of the Online screen.
+- Player names over the life bars in online fights, spectating and replays
+  are less transparent and easier to read.
+- Spectator and Replay screens and info bars no longer show live-connection
+  metrics (sync status, ping, input delay, rollback count).
+- **Overscan** in the Display menu (off by default): zooms the game picture
+  by 0.5% to 5% to simulate a CRT's overscan, hiding the edge gaps the
+  original game left for it. Recompilation Menus and overlays are not zoomed.
+- Removed the **Fix offset of menu layout** Dip Switch. Moving the menus by one
+  pixel caused graphical problems in some places. To hide the one-pixel gap at the
+  top and left edges, use the new **Overscan** setting in the Display menu instead,
+  which zooms the picture slightly as a CRT's overscan did.
+- Fixed the game running at the NVIDIA Control Panel's
+  **Background Application Max Frame Rate** (for example 20 FPS) while it was
+  the active window.
+- OBS's **Game Capture** and other tools that hook the game now capture it
+  directly, and keep capturing when the game restarts for an online match, a
+  replay or a version change. You no longer need Window or Display Capture.
+- Fixed gamepad navigation in online rooms so the Kick buttons on player cards
+  can be reached with the D-pad / stick.
+- Added **Sync saves across versions** in the Game menu (off by default): at
+  boot, copies and re-signs the most recently modified save file from another
+  installed game version into the version being launched.
+- DEAD OR ALIVE 3++ can now be installed, and its costumes imported, from the
+  mod team's release archive (`DOA3++v1_49.rar`) as well as from its disc
+  image. Choosing an older or newer release states the version when denied.
+- **Create a trace file** is no longer in the Game menu's Logging section:
+  graphics now match the original Xbox, so bug reports no longer need it.
+- Sparring: **Show Skill Info** is a new display pane (Off by default), replacing
+  **Show Move Info**, that will show detailed information about the fighters and
+  their current skill for either the **Left** (Player 1 by default) or the
+  **Right** (Player 2 by default) side. Details include the fighter's standing
+  and facing status, the current move's frame data, frame advantage, total frame
+  count, hit level, and hit type. Additionally, shares the full frame data for
+  the current attack String, and the opponent's current critical threshold
+  damage. If the option is set to display, it automatically restores itself
+  upon re-entering Sparring mode. Can also be toggled in online CO-OP Sparring,
+  where it only shows on your own screen: turning it on does not turn it on for
+  the other player.
+- Sparring: **Show Frame Meter** is a new pane that displays below the existing
+  Sparring HUD data. The pane is filled with the last 160 frames in the form of
+  tall rectangles which are populated in various colors depending on the state
+  of the most recent attacks performed. Each run of four or more frames of one
+  color shows its frame count at its end, and a line under the meter gives the
+  last attack's startup, total frames and advantage. Like Skill Info, it can
+  also be toggled in online CO-OP Sparring, for your own screen only. There are
+  ten colored states tracked for this release:
+    (1) Green: Startup frames of an attack.
+    (2) Red: Active frames of an attack.
+    (3) Blue: Recovery frames of an attack.
+    (4) Pink: Animation frames of a triggered throw or hold.
+    (5) Light Pink: The frames when a fighter can break a throw or hold.
+    (6) Amber: Frames when a fighter can't perform a defensive hold.
+    (7) Yellow: Frames where a fighter is in a hit stun.
+    (8) Teal: Guarding frames.
+    (9) Purple: Knockdown frames.
+    (10) Light Purple: Frames when a fighter can begin performing a down attack.
+- Fixed Story mode's matching outfits with added costumes. Some Story opponents
+  wear a special outfit to match yours (for example, Hayate in his third costume
+  meets Hayabusa in his third costume). Picking a DOA2U, DEAD OR ALIVE 3++ or
+  storage costume could trigger one by mistake. Now only the game's own costumes
+  do. DOA2U's school uniform for Ayane counts as her third costume, the same as
+  the game's.
+- Fixed the **Staff Credits** setting in the game's Options always showing
+  **On**, so it couldn't be turned off, while the **Unlock all characters,
+  costumes and Theater movies** Dip Switch was on. The setting now comes from
+  your save, as the switch's description says.
+
 ## 2.0.0 — 2026-12-05
 
 - Implemented new menu system.
@@ -11,6 +130,10 @@
 - DEAD OR ALIVE 3++ costumes can be imported (from its disc image or its
   costumes.afs) and are available on both game versions, after any
   DEAD OR ALIVE 2 ULTIMATE costumes.
+- Launch option `--version=<version>` starts a game version for that run only,
+  whatever **Game version** is set to: `japan` (or `3.1`) for DEAD OR ALIVE 3
+  (JAPAN), `plus` (or `3++`) for DEAD OR ALIVE 3++. The **Game version** row is
+  locked while it is in use.
 - **Pause while this menu is open**, on the Game screen (off by default).
 - **Reflection resolution** on the Display screen: 1x (the Xbox's own
   size, default), 2x, 4x or 8x sharper stage reflections such as Ice

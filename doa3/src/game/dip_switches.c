@@ -20,10 +20,6 @@ static const struct { const char *key, *label, *help; } k_dip[DIP_COUNT] = {
       "and is unique enough." },
     { "LeftStickMenus", "Left Stick enabled for menu navigation",
       "Enables left stick for menu movement." },
-    { "MenuOffset", "Fix offset of menu layout",
-      "The original game draws UI elements offset by one pixel right and one pixel down "
-      "from where they belong. Enabling this option adjusts the UI elements so the one pixel "
-      "gap is no longer present." },
     { "WorldMapLocations", "Fix World Map locations on Stage Select",
       "Beach's location is incorrectly set to the Aqua Palace location on the world map. "
       "On: Beach's location is switched with Aqua Palace's location." },
@@ -89,7 +85,6 @@ static const unsigned char k_netplay[DIP_COUNT] = {
     [DIP_RANDOM_HDD_COSTUMES]  = 0,
     [DIP_SHARED_COSTUMES]      = 1,
     [DIP_LSTICK_MENUS]         = 1,
-    [DIP_MENU_OFFSET]          = 0,
     [DIP_WORLD_MAP_LOCATIONS]  = 1,
     [DIP_LEDGE_THROW_DAMAGE]   = 1,
     [DIP_REPLAY_FINAL_ONLY]    = 0,

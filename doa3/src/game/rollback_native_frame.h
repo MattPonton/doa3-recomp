@@ -20,6 +20,10 @@ typedef struct { Doa3LoopState *loop;Doa3InputTape *tape;unsigned frames;
     /* rollback.80: the clock steps at each replayed present, as it does
      * natively under DOA3_DET_BOOT, instead of at the start of each frame */
     int step_at_present;
+    /* Phase 2 netplay optimization: skip 0x52046, 0x17D900, and 0x17DF00 on
+     * hidden resimulation frames (all_hidden=1) while keeping all task loops,
+     * RNG, stage logic, hcam, and indirect stage callbacks intact. */
+    int skip_guest_models;
 } Doa3NativeFrame;
 extern int g_doa3_replay_step_at_present;
 int doa3_native_frame_run(void *context);

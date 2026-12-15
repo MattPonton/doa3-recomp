@@ -41,6 +41,8 @@ static HeapBlock g_heap_free[HEAP_FREE_CAP];   /* sorted by va */
 static int g_heap_free_n = 0;
 static uint32_t g_heap_free_bytes = 0, g_heap_live_bytes = 0;
 static uint32_t g_heap_untracked = 0, g_heap_oom = 0;
+static uint64_t g_heap_seq = 1, g_heap_mut_gen = 1;
+uint64_t xbox_heap_mutation_gen(void) { return g_heap_mut_gen; }
 
 static uint32_t heap_hash(uint32_t va) { return (va >> 4) * 2654435761u; }
 
@@ -237,6 +239,7 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
             memset((void *)((uintptr_t)best_va + xbox_GetMemoryOffset()), 0, size);
             heap_live_put(best_va, size);
             g_heap_alloc_count++;
+            g_heap_mut_gen = ++g_heap_seq;
             return best_va;
         }
     }
@@ -264,6 +267,7 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
     memset((void *)((uintptr_t)result + xbox_GetMemoryOffset()), 0, size);
     heap_live_put(result, size);
     g_heap_alloc_count++;
+    g_heap_mut_gen = ++g_heap_seq;
     return result;
 }
 
@@ -273,6 +277,7 @@ void xbox_HeapFree(uint32_t xbox_va)
     if (xbox_va < 2) return;
     size = heap_live_take(xbox_va);
     if (!size) return;                    /* unknown or double free: ignore */
+    g_heap_mut_gen = ++g_heap_seq;
     if (!heap_free_insert(xbox_va, size))
         fprintf(stderr, "xbox_HeapFree: free list full, %u bytes at %08X lost\n", size, xbox_va);
 }
@@ -304,6 +309,7 @@ uint32_t xbox_HeapReserveTop(uint32_t size, uint32_t alignment)
     base = (g_heap_limit - size) & ~(alignment - 1);
     g_heap_limit = base;
     memset((void *)((uintptr_t)base + xbox_GetMemoryOffset()), 0, size);
+    g_heap_mut_gen = ++g_heap_seq;
     return base;
 }
 
@@ -324,6 +330,7 @@ uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment)
 
     g_high_next = result + size;
     memset((void *)((uintptr_t)result + xbox_GetMemoryOffset()), 0, size);
+    g_heap_mut_gen = ++g_heap_seq;
     return result;
 }
 
@@ -449,6 +456,37 @@ int xbox_heap_checkpoint_restore(XboxHeapCheckpoint *s,const void *saved,size_t 
 #define LOAD(field) memcpy(&field,&p->field,sizeof(field));
     HEAP_CHECKPOINT_FIELDS(LOAD)
 #undef LOAD
+    g_heap_mut_gen = ++g_heap_seq;
+    return 1;
+}
+int xbox_heap_lean_capture(XboxHeapCheckpoint *s,void *out,size_t bytes,uint64_t *gen_out)
+{
+    if(!out || bytes!=sizeof(HeapSnapshot) || !checkpoint_current(s)) return 0;
+    HeapSnapshot *p=(HeapSnapshot *)out;
+    p->magic=UINT64_C(0x444F413348454150);p->version=1;
+    p->generation=s->generation;p->mapping=s->mapping;
+#define SAVE(field) memcpy(&p->field,&field,sizeof(field));
+    HEAP_CHECKPOINT_FIELDS(SAVE)
+#undef SAVE
+    if(gen_out) *gen_out = g_heap_mut_gen;
+    return 1;
+}
+int xbox_heap_lean_validate(XboxHeapCheckpoint *s,const void *saved,size_t bytes)
+{
+    const HeapSnapshot *p=(const HeapSnapshot *)saved;
+    return saved && bytes==sizeof(HeapSnapshot) && checkpoint_current(s) &&
+        p->magic==UINT64_C(0x444F413348454150) && p->version==1 &&
+        p->generation==s->generation && p->mapping==s->mapping && !p->g_heap_untracked;
+}
+int xbox_heap_lean_restore(XboxHeapCheckpoint *s,const void *saved,size_t bytes,uint64_t gen)
+{
+    if(!xbox_heap_lean_validate(s,saved,bytes)) return 0;
+    if(gen && gen==g_heap_mut_gen) return 1;
+    const HeapSnapshot *p=(const HeapSnapshot *)saved;
+#define LOAD(field) memcpy(&field,&p->field,sizeof(field));
+    HEAP_CHECKPOINT_FIELDS(LOAD)
+#undef LOAD
+    g_heap_mut_gen = gen ? gen : ++g_heap_seq;
     return 1;
 }
 #undef HEAP_CHECKPOINT_FIELDS

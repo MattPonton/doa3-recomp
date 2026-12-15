@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "doa3_version.h"
 
 /* kernel.h (kept out: this file is host-only) */
 typedef const unsigned char *(*xbox_vfile_provider)(const char *xbox_path, uint32_t *size);
@@ -588,7 +589,7 @@ static int fallback(int grp, d2_costume *c, int opt)
  * looks at all of them would hold over 500 MB. Before a conversion, the
  * least recently opened ones beyond D2_KEEP are freed, unless an open
  * memory file still reads from them; a freed one is converted again when
- * it is next opened (about 20 ms). */
+ * it is next opened (about 10 ms since 2.0.1.15, was 20). */
 #define D2_KEEP 32
 static unsigned s_tick;
 static void cache_trim(const d2_costume *keep, int keep_opt)
@@ -1039,3 +1040,15 @@ int doa2u_number(int grp, int i)
 {
     return grp >= 0 && grp < DOA2U_GROUPS && i >= 0 && i < s_n[grp] ? s_cos[grp][i].num : -1;
 }
+
+/* Tools of local test builds (doa2u_local.inc, not in the repository);
+ * without it, doa2u_local_tools does nothing. */
+#if defined(__has_include)
+#if __has_include("doa2u_local.inc")
+#define DOA2U_HAVE_LOCAL_TOOLS 1
+#include "doa2u_local.inc"
+#endif
+#endif
+#ifndef DOA2U_HAVE_LOCAL_TOOLS
+void doa2u_local_tools(void) {}
+#endif

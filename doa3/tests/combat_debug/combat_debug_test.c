@@ -387,7 +387,463 @@ int main(void)
     online=0;
     combat_debug_set_flags(0);
     CHECK(!combat_debug_snapshot(&snapshot));
+
+    /* Frame meter: records an exchange, computes conventional startup + total +
+     * advantage, freezes after COMBAT_METER_HOLD idle frames, resets on next action,
+     * and scrolls cleanly past COMBAT_METER_FRAMES. */
+    combat_frame_meter_reset();
+    {
+        CombatFrameMeter m;
+        combat_frame_meter_snapshot(&m);
+        CHECK(!m.visible && m.length == 0);
+        /* Idle frames before any activity are ignored. */
+        for (int i = 0; i < 5; ++i) combat_frame_meter_push(COMBAT_METER_IDLE, COMBAT_METER_IDLE);
+        combat_frame_meter_snapshot(&m);
+        CHECK(!m.visible && m.length == 0);
+
+        /* P1 11F startup (11 STR + 2 ACT + 13 RCV = 26F); P2 blocks on frame 12 for 12F (12..23) -> -3F. */
+        for (int f = 1; f <= 26; ++f) {
+            CombatMeterPhase p1 = combat_frame_meter_move_phase((unsigned)f, 11, 2, 13);
+            CombatMeterPhase p2 = (f >= 12 && f <= 23) ? COMBAT_METER_GUARD_STUN : COMBAT_METER_IDLE;
+            combat_frame_meter_push(p1, p2);
+        }
+        /* Push 10 idle frames -> meter freezes and advantage is complete (-3F). */
+        for (int i = 0; i < COMBAT_METER_HOLD; ++i)
+            combat_frame_meter_push(COMBAT_METER_IDLE, COMBAT_METER_IDLE);
+        combat_frame_meter_snapshot(&m);
+        CHECK(m.visible && m.length == 26 + COMBAT_METER_HOLD);
+        CHECK(m.summary_valid && m.attacker == 0 && m.startup == 11);
+        CHECK(m.has_total && m.total == 26);
+        CHECK(m.has_advantage && m.advantage == -3);
+
+        /* Extra idle frames while frozen do not grow the bar. */
+        combat_frame_meter_push(COMBAT_METER_IDLE, COMBAT_METER_IDLE);
+        combat_frame_meter_snapshot(&m);
+        CHECK(m.length == 26 + COMBAT_METER_HOLD);
+
+        /* Next non-idle frame resets the frozen meter and starts a new exchange. */
+        combat_frame_meter_push(COMBAT_METER_IDLE, COMBAT_METER_STARTUP);
+        combat_frame_meter_snapshot(&m);
+        CHECK(m.length == 1 && m.summary_valid && m.attacker == 1 && m.startup == 1);
+
+        /* Long exchange past the meter's length scrolls without overflowing. */
+        for (int i = 0; i < COMBAT_METER_FRAMES + 20; ++i)
+            combat_frame_meter_push(COMBAT_METER_HIT_STUN, COMBAT_METER_RECOVERY);
+        combat_frame_meter_snapshot(&m);
+        CHECK(m.length == COMBAT_METER_FRAMES);
+    }
+
+    /* DOA3.1 Skill Info: live tick-by-tick frames (13(2)23), ticking CR(-2..+37),
+     * 0-startup Hold (0(22)8), Catch Throw vs Throw, Jump P/K, Taunt (0(0)66),
+     * and multi-hit / string chaining (17(3)44(5)24). */
+    MEM8(0x596A37) = 2; MEM8(0xC59866) = 0;
+    MEM8(0x59CF59) = 9; MEM8(0x59CFC1) = 13; /* P1 = Bass (9) */
+    MEM8(0x59CF5B) = 0; MEM8(0x59CF58 + 0x32) = 0;
+    MEM8(0x59CFC3) = 1; MEM8(0x59CFC0 + 0x32) = 0;
+    MEM32(0x5A0CF4) = 0xE00000;
+    MEM32(0xE00000) = 0xE06000; /* sec 0: moves */
+    MEM32(0xE00008) = 0xE07000; /* sec 2: hits */
+    MEM32(0xE00050) = 0xE00100; /* sec 0x14: frames */
+    /* Move 42: Bass P+K-like 13(2)23 = 38F */
+    MEM16(0xE00100 + 42 * 12) = 13;
+    MEM16(0xE00102 + 42 * 12) = 2;
+    MEM16(0xE00104 + 42 * 12) = 23;
+    MEM8(0xE06000 + 42 * 8 + 4) = 5;
+    MEM16(0xE07000 + 5 * 0x24 + 0x18) = 2;  /* MID P */
+    MEM8(0xE07000 + 5 * 0x24 + 0x1E) = 6;   /* priority 6 */
+    MEM8(0xE07000 + 5 * 0x24 + 0x23) = 24;  /* base damage 24 */
+    /* Catch throw table at 0x2D2D80: Bass (9), move 0x131 */
+    MEM16(0x2D2D80) = 9; MEM16(0x2D2D82) = 0x131;
+    MEM16(0x2D2D84) = 0xFF; MEM16(0x2D2D86) = 0xFFFF;
+
+    MEM8(0x59CF8C) = 1; /* crouching */
+    MEM8(0x9B23DC) = 1; /* P1 back turned */
+    MEM8(0x9B2434 + 1) = 1; MEM16(0x9B2454 + 2) = 18; MEM16(0x9B2740 + 2) = 40;
+    MEM32(0x9B3788 + 4) = 54;
+    combat_debug_set_flags(COMBAT_FRAMES | COMBAT_FRAME_METER);
+
+    /* Tick through Bass P+K, hitting P2 into Critical Stun on frame 14 and holding
+     * CR for 37F after Bass finishes. The phase byte is written as the game does,
+     * one frame late (0 on 1-13, 1 on 14-15, 2 after), so the real move is
+     * 12(2)24 = 38F; each phase change relabels the frame before it. */
+    MEM16(0x59CF86) = 42; MEM8(0x59CF8B) = 3;
+    MEM8(0x59CFF3) = 0; MEM16(0x59CFEE) = 0; MEM8(0x59CFFC) = 0; MEM8(0x59D008) = 0;
+    for (unsigned f = 1u; f <= 38u; ++f) {
+        MEM16(0x9B28A0) = (uint16_t)f;
+        MEM8(0x59CF91) = (uint8_t)(f <= 13u ? 0u : f <= 15u ? 1u : 2u);
+        if (f == 14u) {
+            MEM8(0x59CF96) = 1; /* HitOther */
+            CombatContact cc = combat_debug_contact_begin();
+            MEM8(0x59CF96) = 0;
+            MEM8(0x59CFF3) = 8; /* Critical Stun */
+            MEM16(0x59CFEE) = 0x4010;
+            MEM8(0x59CFFC) = 1; /* PlayNewAnimation */
+            combat_debug_contact_end(cc);
+            MEM8(0x59CFFC) = 0;
+        }
+        combat_debug_logic_tick();
+        combat_debug_capture();
+        CHECK(combat_debug_snapshot(&snapshot));
+        if (f == 1u) {
+            CHECK(snapshot.move_info[0].seg_count == 1 && snapshot.move_info[0].segs[0].frames == 1);
+            CHECK(snapshot.move_info[0].total_frames == 1);
+        } else if (f == 13u) {
+            CHECK(snapshot.move_info[0].seg_count == 1 && snapshot.move_info[0].segs[0].frames == 13);
+        } else if (f == 14u) {
+            CHECK(snapshot.move_info[0].seg_count == 2 && snapshot.move_info[0].segs[0].frames == 12 &&
+                  snapshot.move_info[0].segs[1].frames == 2);
+            CHECK(snapshot.move_info[0].outcome == COMBAT_OUTCOME_CRITICAL &&
+                  snapshot.move_info[0].has_cr_advantage && snapshot.move_info[0].advantage == -25);
+        } else if (f == 20u) {
+            CHECK(snapshot.move_info[0].seg_count == 3 && snapshot.move_info[0].segs[0].frames == 12 &&
+                  snapshot.move_info[0].segs[1].frames == 2 && snapshot.move_info[0].segs[2].frames == 6);
+        } else if (f == 37u) {
+            CHECK(snapshot.move_info[0].advantage == -2);
+        } else if (f == 38u) {
+            CHECK(snapshot.move_info[0].seg_count == 3 && snapshot.move_info[0].segs[0].frames == 12 &&
+                  snapshot.move_info[0].segs[1].frames == 2 && snapshot.move_info[0].segs[2].frames == 24);
+            CHECK(snapshot.move_info[0].total_frames == 38);
+            CHECK(snapshot.move_info[0].advantage == -1);
+        }
+    }
+    /* Frame 39: Bass returns to IDLE while P2 is still in CR -> CR(+-0), then ticks up to CR(+37). */
+    MEM8(0x59CF8B) = 0; MEM16(0x59CF86) = 0;
+    for (unsigned extra = 0u; extra <= 37u; ++extra) {
+        if (extra == 37u) { MEM8(0x59CFF3) = 0; MEM16(0x59CFEE) = 0; } /* CR ends on +37 */
+        combat_debug_logic_tick();
+        combat_debug_capture();
+        CHECK(combat_debug_snapshot(&snapshot));
+        CHECK(snapshot.move_info[0].outcome == COMBAT_OUTCOME_CRITICAL &&
+              snapshot.move_info[0].has_cr_advantage &&
+              snapshot.move_info[0].advantage == (short)extra);
+    }
+    /* Metadata checks preserved alongside live tracking. */
+    CHECK(snapshot.move_info[0].move_kind == COMBAT_MOVE_KIND_STRIKE);
+    CHECK(snapshot.move_info[0].move_category == COMBAT_MOVE_CAT_MID_P);
+    CHECK(snapshot.move_info[0].has_priority && snapshot.move_info[0].priority == 6);
+    CHECK(snapshot.move_info[0].status == COMBAT_STATUS_CROUCHING);
+    CHECK(snapshot.move_info[0].facing == 1);
+    CHECK(snapshot.move_info[0].crit_damage == 18 && snapshot.move_info[0].crit_limit == 40);
+    CHECK(snapshot.move_info[0].combo_damage == 54 && snapshot.move_info[0].max_combo == 54);
+
+    /* Standing Hold: 0(22)8 (no +1 startup inflation). */
+    MEM16(0xE00100 + 50 * 12) = 0; MEM16(0xE00102 + 50 * 12) = 22; MEM16(0xE00104 + 50 * 12) = 8;
+    MEM16(0x59CF86) = 50; MEM8(0x59CF8B) = 5;
+    for (unsigned f = 1u; f <= 30u; ++f) {
+        MEM16(0x9B28A0) = (uint16_t)f;
+        combat_debug_logic_tick();
+    }
+    MEM8(0x59CF8B) = 0; combat_debug_logic_tick(); combat_debug_capture();
+    CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].move_kind == COMBAT_MOVE_KIND_HOLD);
+    CHECK(snapshot.move_info[0].seg_count == 3 && snapshot.move_info[0].segs[0].frames == 0 &&
+          snapshot.move_info[0].segs[1].frames == 22 && snapshot.move_info[0].segs[2].frames == 8);
+    CHECK(snapshot.move_info[0].total_frames == 30);
+
+    /* Catch Throw vs regular Throw. */
+    MEM16(0xE00100 + 0x131 * 12) = 6; MEM16(0xE00102 + 0x131 * 12) = 2; MEM16(0xE00104 + 0x131 * 12) = 20;
+    MEM16(0x59CF86) = 0x131; MEM8(0x59CF8B) = 16; MEM16(0x9B28A0) = 1;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].move_kind == COMBAT_MOVE_KIND_CATCH_THROW);
+    MEM8(0x59CF8B) = 0; combat_debug_logic_tick();
+    MEM16(0xE00100 + 0x120 * 12) = 5; MEM16(0xE00102 + 0x120 * 12) = 2; MEM16(0xE00104 + 0x120 * 12) = 20;
+    MEM16(0x59CF86) = 0x120; MEM8(0x59CF8B) = 16; MEM16(0x9B28A0) = 1;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].move_kind == COMBAT_MOVE_KIND_THROW);
+    MEM8(0x59CF8B) = 0; combat_debug_logic_tick();
+
+    /* Jumping Strike categories: JUMP P (0xFFF5..0xFFFE) and JUMP K (0xFFEB..0xFFF4). */
+    MEM16(0xE00100 + 60 * 12) = 10; MEM16(0xE00102 + 60 * 12) = 4; MEM16(0xE00104 + 60 * 12) = 15;
+    MEM8(0xE06000 + 60 * 8 + 4) = 6;
+    MEM16(0xE07000 + 6 * 0x24 + 0x18) = 0xFFF6; MEM8(0xE07000 + 6 * 0x24 + 0x1A) = 2; /* JUMP MID P */
+    MEM16(0x59CF86) = 60; MEM8(0x59CF8B) = 2; MEM8(0x59CF91) = 0; MEM16(0x9B28A0) = 1;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].move_category == COMBAT_MOVE_CAT_MID_P && snapshot.move_info[0].move_jump);
+    MEM8(0x59CF8B) = 0; combat_debug_logic_tick();
+    MEM16(0xE07000 + 6 * 0x24 + 0x18) = 0xFFEC; MEM8(0xE07000 + 6 * 0x24 + 0x1A) = 0; /* JUMP HIGH K (level 0 = High) */
+    MEM16(0x59CF86) = 60; MEM8(0x59CF8B) = 2; MEM8(0x59CF91) = 0; MEM16(0x9B28A0) = 1;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].move_category == COMBAT_MOVE_CAT_HIGH_K && snapshot.move_info[0].move_jump);
+    MEM8(0x59CF8B) = 0; combat_debug_logic_tick();
+
+    /* Taunt (0(0)66) chained into string strike -> 0(0)70(4)12; Multi-hit -> 17(3)44(5)24. */
+    MEM16(0x59CF86) = 0x90; MEM8(0x59CF8B) = 13; /* PLAYER_STATE_OTHER taunt */
+    for (unsigned f = 1u; f <= 66u; ++f) {
+        MEM16(0x9B28A0) = (uint16_t)f;
+        combat_debug_logic_tick();
+    }
+    combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].seg_count == 3 && snapshot.move_info[0].segs[0].frames == 0 &&
+          snapshot.move_info[0].segs[1].frames == 0 && snapshot.move_info[0].segs[2].frames == 66);
+    /* Chain directly into a strike without returning to IDLE. Byte 0 on 1-4, 1 on
+     * 5-8, 2 after (one frame late) = a real 3(4)13 strike -> 0(0)69(4)13. */
+    MEM16(0x59CF86) = 42; MEM8(0x59CF8B) = 3;
+    for (unsigned f = 1u; f <= 20u; ++f) {
+        MEM16(0x9B28A0) = (uint16_t)f;
+        MEM8(0x59CF91) = (uint8_t)(f <= 4u ? 0u : f <= 8u ? 1u : 2u);
+        combat_debug_logic_tick();
+    }
+    combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].seg_count == 5 &&
+          snapshot.move_info[0].segs[0].frames == 0 && snapshot.move_info[0].segs[1].frames == 0 &&
+          snapshot.move_info[0].segs[2].frames == 69 && snapshot.move_info[0].segs[3].frames == 4 &&
+          snapshot.move_info[0].segs[4].frames == 13 && snapshot.move_info[0].total_frames == 86);
+    /* MOVE FRAMES: the chained strike on its own is 3(4)13, total 20. */
+    CHECK(snapshot.move_info[0].move_seg_count == 3 &&
+          snapshot.move_info[0].move_segs[0].frames == 3 && snapshot.move_info[0].move_segs[1].frames == 4 &&
+          snapshot.move_info[0].move_segs[2].frames == 13 && snapshot.move_info[0].move_total_frames == 20);
+    MEM8(0x59CF8B) = 0; combat_debug_logic_tick();
+
+    /* Multi-hit single move; the byte pattern (one frame late) is a real 16(3)44(5)25. */
+    MEM16(0x59CF86) = 42; MEM8(0x59CF8B) = 3;
+    for (unsigned f = 1u; f <= 93u; ++f) {
+        MEM16(0x9B28A0) = (uint16_t)f;
+        MEM8(0x59CF91) = (uint8_t)(f <= 17u ? 0u : f <= 20u ? 1u : f <= 64u ? 2u : f <= 69u ? 1u : 2u);
+        combat_debug_logic_tick();
+    }
+    combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].seg_count == 5 &&
+          snapshot.move_info[0].segs[0].frames == 16 && snapshot.move_info[0].segs[1].frames == 3 &&
+          snapshot.move_info[0].segs[2].frames == 44 && snapshot.move_info[0].segs[3].frames == 5 &&
+          snapshot.move_info[0].segs[4].frames == 25 && snapshot.move_info[0].total_frames == 93);
+    /* A multi-hit single move is one move ID: MOVE FRAMES matches STRING FRAMES. */
+    CHECK(snapshot.move_info[0].move_seg_count == 5 &&
+          snapshot.move_info[0].move_segs[0].frames == 16 && snapshot.move_info[0].move_segs[2].frames == 44 &&
+          snapshot.move_info[0].move_segs[4].frames == 25 && snapshot.move_info[0].move_total_frames == 93);
+    MEM8(0x59CF8B) = 0; combat_debug_logic_tick();
+
+    /* Recorded from the game (Hayate 66PP, Dec 11 2026): 66P (13A) reads byte 0 on
+     * frames 1-13, 1 on 14-15, 2 on 16-25; the follow-up (140) starts with the old
+     * 2 on its frame 1, then 0 on 2-24, 1 on 25-26, 2 on 27-51. Records: 12/2/24
+     * and 23/2/26. MOVE FRAMES is the follow-up alone; the string keeps the gap. */
+    combat_frame_meter_reset();
+    MEM16(0xE00100 + 0x13A * 12) = 12; MEM16(0xE00102 + 0x13A * 12) = 2; MEM16(0xE00104 + 0x13A * 12) = 24;
+    MEM16(0xE00100 + 0x140 * 12) = 23; MEM16(0xE00102 + 0x140 * 12) = 2; MEM16(0xE00104 + 0x140 * 12) = 26;
+    MEM16(0x59CF86) = 0x13A; MEM8(0x59CF8B) = 3;
+    for (unsigned f = 1u; f <= 25u; ++f) {
+        MEM16(0x9B28A0) = (uint16_t)f;
+        MEM8(0x59CF91) = (uint8_t)(f <= 13u ? 0u : f <= 15u ? 1u : 2u);
+        combat_debug_logic_tick();
+    }
+    MEM16(0x59CF86) = 0x140;
+    for (unsigned f = 1u; f <= 51u; ++f) {
+        MEM16(0x9B28A0) = (uint16_t)f;
+        MEM8(0x59CF91) = (uint8_t)(f == 1u ? 2u : f <= 24u ? 0u : f <= 26u ? 1u : 2u);
+        combat_debug_logic_tick();
+    }
+    combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].move_seg_count == 3 &&
+          snapshot.move_info[0].move_segs[0].frames == 23 && snapshot.move_info[0].move_segs[1].frames == 2 &&
+          snapshot.move_info[0].move_segs[2].frames == 26 && snapshot.move_info[0].move_total_frames == 51);
+    CHECK(snapshot.move_info[0].seg_count == 5 &&
+          snapshot.move_info[0].segs[0].frames == 12 && snapshot.move_info[0].segs[1].frames == 2 &&
+          snapshot.move_info[0].segs[2].frames == 34 && snapshot.move_info[0].segs[3].frames == 2 &&
+          snapshot.move_info[0].segs[4].frames == 26 && snapshot.move_info[0].total_frames == 76);
+    /* The meter's cells and STARTUP summary say the same: 12 startup, active on 13-14. */
+    CHECK(snapshot.meter.summary_valid && snapshot.meter.startup == 12u);
+    CHECK(snapshot.meter.phases[0][11] == COMBAT_METER_STARTUP &&
+          snapshot.meter.phases[0][12] == COMBAT_METER_ACTIVE &&
+          snapshot.meter.phases[0][13] == COMBAT_METER_ACTIVE &&
+          snapshot.meter.phases[0][14] == COMBAT_METER_RECOVERY);
+    MEM8(0x59CF8B) = 0; combat_debug_logic_tick();
+
+    /* Frame Meter: Unholdable Critical Stun frames (deep orange) vs Holdable CR (yellow),
+     * plus grounded Wall Hit / Wall Crumple (0x41D0/0x41D1 -> deep orange, NOT KND). */
+    combat_frame_meter_reset();
+    /* The Frame Meter runs on its own with Show Move Info off. */
+    combat_debug_set_flags(COMBAT_FRAME_METER);
+    MEM8(0x59C5B8 + 1) = 0;  /* P2 holds not globally disabled */
+    MEM8(0x9B23DC + 1) = 0;  /* P2 facing forward */
+    /* Global reaction record for 0x4020 (0x2C94E0 + (0x4020 - 0x401E)*0x10): hold_delay = 10 */
+    MEM8(0x2C94E0 + 2 * 0x10 + 4) = 10;
+    MEM8(0x59CFF3) = 8; MEM16(0x59CFEE) = 0x4020; MEM8(0x59CFFC) = 0; MEM8(0x59D008) = 0;
+    MEM16(0x9B272C + 2) = 9; /* frame 9 < 10 -> UNHOLDABLE */
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.length >= 1 &&
+          snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_UNHOLDABLE_STUN);
+    {   /* Turning Move Info back on keeps the meter's history. */
+        unsigned len = snapshot.meter.length;
+        combat_debug_set_flags(COMBAT_FRAMES | COMBAT_FRAME_METER);
+        combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+        CHECK(snapshot.meter.length == len);
+    }
+    MEM16(0x9B272C + 2) = 10; /* frame 10 >= 10 -> HOLDABLE (yellow) */
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_HIT_STUN);
+    /* Back-turned in CR: always UNHOLDABLE even after hold_delay! */
+    MEM8(0x9B23DC + 1) = 1;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_UNHOLDABLE_STUN);
+    MEM8(0x9B23DC + 1) = 0;
+    /* Wall Crumple (0x4273 front, 0x4274 back), Wall Stagger (0x4271/0x4272 -> 0x428F/0x4290),
+     * and Danger Zone hit (0x41D0): UNHOLDABLE standing stun, not KND. */
+    MEM8(0x59CFF3) = 9;
+    {
+        const uint16_t wall_moves[] = { 0x4273u, 0x4274u, 0x4271u, 0x4272u, 0x428Fu, 0x4290u, 0x41D0u };
+        for (unsigned wi = 0u; wi < sizeof(wall_moves) / sizeof(wall_moves[0]); ++wi) {
+            MEM16(0x59CFEE) = wall_moves[wi];
+            combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+            CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_UNHOLDABLE_STUN);
+        }
+    }
+    /* Hard Wall Splat / KO (st == 9, 0x42A1 / 0x41D2): KND. */
+    MEM16(0x59CFEE) = 0x42A1;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_KNOCKDOWN);
+    MEM16(0x59CFEE) = 0x41D2;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_KNOCKDOWN);
+
+    /* Connected 0-frame Hold (st == 6, opp_st == 11, e.g. Gen Fu 49F) leaving P1 at +12,
+     * with COMBAT_METER_GRAB on P1 and COMBAT_METER_UNHOLDABLE_STUN on P2. */
+    MEM8(0x59CF8B) = 0; MEM8(0x59CFF3) = 0; combat_debug_logic_tick();
+    combat_frame_meter_reset();
+    MEM8(0x59CF8B) = 6; MEM16(0x59CF86) = 0x185;
+    MEM8(0x59CFF3) = 11; MEM16(0x59CFEE) = 0x42C0; MEM8(0x9B26FD) = 1; /* HCH */
+    for (unsigned f = 0u; f < 10u; ++f) combat_debug_logic_tick();
+    combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[0][snapshot.meter.length - 1] == COMBAT_METER_GRAB);
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_UNHOLDABLE_STUN);
+    /* P1 finishes hold; P2 stays held 12 more frames -> +12. */
+    MEM8(0x59CF8B) = 0;
+    for (unsigned f = 0u; f < 12u; ++f) combat_debug_logic_tick();
+    MEM8(0x59CFF3) = 0;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].valid && snapshot.move_info[0].move_kind == COMBAT_MOVE_KIND_HOLD &&
+          snapshot.move_info[0].outcome == COMBAT_OUTCOME_HIT && snapshot.move_info[0].advantage == 12 &&
+          snapshot.move_info[0].counter == COMBAT_COUNTER_HCH);
+    CHECK(snapshot.meter.summary_valid && snapshot.meter.has_advantage && snapshot.meter.advantage == 12);
+
+    /* Down Throw on an already-downed opponent (e.g. Bass 2T: opp 12 -> 10 -> 0) leaving +10. */
+    MEM8(0x9B26FD) = 0;
+    combat_frame_meter_reset();
+    MEM8(0x59CFF3) = 12; MEM16(0x59CFEE) = 0x6E; MEM8(0x59CFFC) = 1;
+    MEM16(0xE00100 + 0x105 * 12) = 4; MEM16(0xE00102 + 0x105 * 12) = 2; MEM16(0xE00104 + 0x105 * 12) = 18;
+    MEM8(0x59CF8B) = 16; MEM16(0x59CF86) = 0x105;
+    for (unsigned f = 1u; f <= 4u; ++f) { MEM16(0x9B28A0) = (uint16_t)f; combat_debug_logic_tick(); }
+    MEM8(0x59CF8B) = 4; MEM16(0x59CF86) = 0x106;
+    MEM8(0x59CFF3) = 10; MEM16(0x59CFEE) = 0x42C2;
+    for (unsigned f = 0u; f < 8u; ++f) combat_debug_logic_tick();
+    MEM8(0x59CF8B) = 0;
+    for (unsigned f = 0u; f < 10u; ++f) combat_debug_logic_tick();
+    MEM8(0x59CFF3) = 0;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].valid && snapshot.move_info[0].move_kind == COMBAT_MOVE_KIND_THROW &&
+          snapshot.move_info[0].outcome == COMBAT_OUTCOME_HIT && snapshot.move_info[0].advantage == 10);
+    CHECK(snapshot.meter.summary_valid && snapshot.meter.has_advantage && snapshot.meter.advantage == 10);
+
+    /* Slamming Throw (st == 4 -> 0, opp 10 -> 12): still reports KND. */
+    MEM8(0x59CF8B) = 4; MEM16(0x59CF86) = 0x107;
+    MEM8(0x59CFF3) = 10; MEM16(0x59CFEE) = 0x42C4;
+    for (unsigned f = 0u; f < 6u; ++f) combat_debug_logic_tick();
+    MEM8(0x59CF8B) = 0; MEM8(0x59CFF3) = 12; MEM16(0x59CFEE) = 0x6E;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.move_info[0].valid && snapshot.move_info[0].outcome == COMBAT_OUTCOME_KNOCKDOWN);
+
+    /* Combo Throw / Combo Hold / Throw Escape Frame Meter window highlights.
+     * Build a synthetic command table for P1 at 0xE10000 (root + 0x04 -> 0xE10000):
+     *   cat 5 (Combo Throw): scripts for 0x168 (Bass Kitchen Sink) and 0x16C (Hayabusa Izuna)
+     *   cat 6 (Combo Hold):  script for 0x1B8 (Hayabusa 4F vs Mid Punch)
+     *   cat 0x10 (Escape):   script for 0x169 (Bass Kitchen Sink victim; NO entry for 0x16D or 0x1B9!)
+     * Global cat 0x10 (0x2C9420 + 0x40 -> 0xE10200): Neutral Throw Escape (0x84 -> 0x86, win=16). */
+    MEM32(0xE00004) = 0xE10000;
+    MEM32(0xE10000 + 5 * 4) = 0xE10100;
+    MEM32(0xE10000 + 6 * 4) = 0xE10120;
+    MEM32(0xE10000 + 0x10 * 4) = 0xE10140;
+    MEM32(0x2C9420 + 0x10 * 4) = 0xE10160;
+    /* Script 1 (cat 5, 0x168 -> 0x16A): backwards bytes at 0xE10200..0xE10209 */
+    MEM16(0xE10200) = 0x16A; MEM8(0xE10202) = 0x22;
+    MEM8(0xE10203) = 0x68; MEM8(0xE10204) = 0x01; MEM8(0xE10205) = 0x14;
+    MEM8(0xE10206) = 0xFF; MEM8(0xE10207) = 0x00;
+    MEM8(0xE10208) = 0x03; MEM8(0xE10209) = 0x06;
+    /* Script 2 (cat 5, 0x16C -> 0x16E): backwards bytes at 0xE10210..0xE10219 */
+    MEM16(0xE10210) = 0x16E; MEM8(0xE10212) = 0x22;
+    MEM8(0xE10213) = 0x6C; MEM8(0xE10214) = 0x01; MEM8(0xE10215) = 0x14;
+    MEM8(0xE10216) = 0xFF; MEM8(0xE10217) = 0x00;
+    MEM8(0xE10218) = 0x03; MEM8(0xE10219) = 0x06;
+    MEM32(0xE10100) = 0xE10209; MEM32(0xE10104) = 0xE10219; MEM32(0xE10108) = 0;
+    /* Script 3 (cat 6, 0x1B8 -> 0x1BA): backwards bytes at 0xE10220..0xE10229 */
+    MEM16(0xE10220) = 0x1BA; MEM8(0xE10222) = 0x22;
+    MEM8(0xE10223) = 0xB8; MEM8(0xE10224) = 0x01; MEM8(0xE10225) = 0x14;
+    MEM8(0xE10226) = 0xFF; MEM8(0xE10227) = 0x00;
+    MEM8(0xE10228) = 0x01; MEM8(0xE10229) = 0x06;
+    MEM32(0xE10120) = 0xE10229; MEM32(0xE10124) = 0;
+    /* Script 4 (cat 0x10, 0x169 -> 0x16C): backwards bytes at 0xE10230..0xE10239 */
+    MEM16(0xE10230) = 0x16C; MEM8(0xE10232) = 0x22;
+    MEM8(0xE10233) = 0x69; MEM8(0xE10234) = 0x01; MEM8(0xE10235) = 0x14;
+    MEM8(0xE10236) = 0xFF; MEM8(0xE10237) = 0x00;
+    MEM8(0xE10238) = 0x03; MEM8(0xE10239) = 0x06;
+    MEM32(0xE10140) = 0xE10239; MEM32(0xE10144) = 0;
+    /* Script 5 (global cat 0x10, 0x17(0x84) win=16 -> 0x86): backwards bytes at 0xE10240..0xE10249 */
+    MEM16(0xE10240) = 0x86; MEM8(0xE10242) = 0x22;
+    MEM8(0xE10243) = 0x84; MEM8(0xE10244) = 0x00; MEM8(0xE10245) = 0x17;
+    MEM8(0xE10246) = 16;   MEM8(0xE10247) = 0x00;
+    MEM8(0xE10248) = 0x03; MEM8(0xE10249) = 0x06;
+    MEM32(0xE10160) = 0xE10249; MEM32(0xE10164) = 0;
+
+    /* 1) Two-sided Combo Throw (Bass 214F+P): BOTH rows highlight in [37..87], normal outside. */
+    MEM8(0x59CF8B) = 0; MEM8(0x59CFF3) = 0; combat_debug_logic_tick();
+    combat_frame_meter_reset();
+    MEM16(0x59CF88) = 0xFFFF; MEM16(0x59CFF0) = 0xFFFF; /* NextMove = -1 */
+    MEM8(0x4DA338) = 1; MEM8(0x4DA339) = 1;
+    MEM16(0x4DA190) = 37; MEM16(0x4DA192) = 37; MEM16(0x4DA314) = 87;
+    MEM8(0x59CF8B) = 4; MEM16(0x59CF86) = 0x168;
+    MEM8(0x59CFF3) = 10; MEM16(0x59CFEE) = 0x169;
+    MEM16(0x4DA378) = 36; MEM16(0x4DA37A) = 36; /* before window */
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[0][snapshot.meter.length - 1] == COMBAT_METER_GRAB);
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_UNHOLDABLE_STUN);
+    MEM16(0x4DA378) = 37; MEM16(0x4DA37A) = 37; /* inside window */
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[0][snapshot.meter.length - 1] == COMBAT_METER_GRAB_WINDOW);
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_GRAB_ESCAPE);
+    MEM16(0x59CF88) = 0x16A; /* P1 buffered Combo Throw -> P1 window closes */
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[0][snapshot.meter.length - 1] == COMBAT_METER_GRAB);
+    MEM16(0x59CF88) = 0xFFFF; MEM16(0x4DA378) = 88; MEM16(0x4DA37A) = 88; /* after window */
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[0][snapshot.meter.length - 1] == COMBAT_METER_GRAB);
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_UNHOLDABLE_STUN);
+
+    /* 2) One-sided Combo Throw (Hayabusa 426F+P): ONLY P1 highlights; P2 stays UNH. */
+    MEM8(0x4DA338) = 1; MEM8(0x4DA339) = 0;
+    MEM16(0x4DA190) = 15; MEM16(0x4DA192) = 15; MEM16(0x4DA314) = 62;
+    MEM8(0x59CF8B) = 4; MEM16(0x59CF86) = 0x16C;
+    MEM8(0x59CFF3) = 10; MEM16(0x59CFEE) = 0x16D;
+    MEM16(0x4DA378) = 20; MEM16(0x4DA37A) = 20;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[0][snapshot.meter.length - 1] == COMBAT_METER_GRAB_WINDOW);
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_UNHOLDABLE_STUN);
+
+    /* 3) One-sided Combo Hold (Hayabusa 4F vs Mid Punch): ONLY P1 highlights; P2 stays UNH. */
+    MEM8(0x4DA338) = 1; MEM8(0x4DA339) = 0;
+    MEM16(0x4DA190) = 15; MEM16(0x4DA192) = 15; MEM16(0x4DA314) = 39;
+    MEM8(0x59CF8B) = 6; MEM16(0x59CF86) = 0x1B8;
+    MEM8(0x59CFF3) = 11; MEM16(0x59CFEE) = 0x1B9;
+    MEM16(0x4DA378) = 20; MEM16(0x4DA37A) = 20;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[0][snapshot.meter.length - 1] == COMBAT_METER_GRAB_WINDOW);
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_UNHOLDABLE_STUN);
+
+    /* 4) Neutral Throw (0x84 / 0x85): ONLY P2 highlights on frames [1..17]; P1 stays GRB. */
+    MEM8(0x4DA338) = 0; MEM8(0x4DA339) = 1;
+    MEM16(0x4DA190) = 15; MEM16(0x4DA192) = 15; MEM16(0x4DA314) = 19;
+    MEM8(0x59CF8B) = 4; MEM16(0x59CF86) = 0x84;
+    MEM8(0x59CFF3) = 10; MEM16(0x59CFEE) = 0x85;
+    MEM16(0x4DA378) = 1; MEM16(0x4DA37A) = 1;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[0][snapshot.meter.length - 1] == COMBAT_METER_GRAB);
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_GRAB_ESCAPE);
+    MEM16(0x4DA378) = 17; MEM16(0x4DA37A) = 17;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_GRAB_ESCAPE);
+    MEM16(0x4DA378) = 18; MEM16(0x4DA37A) = 18;
+    combat_debug_logic_tick(); combat_debug_capture(); CHECK(combat_debug_snapshot(&snapshot));
+    CHECK(snapshot.meter.phases[0][snapshot.meter.length - 1] == COMBAT_METER_GRAB);
+    CHECK(snapshot.meter.phases[1][snapshot.meter.length - 1] == COMBAT_METER_UNHOLDABLE_STUN);
+
+    combat_debug_set_flags(0);
     VirtualFree((void *)g_xbox_mem_offset,0,MEM_RELEASE);
-    puts("Combat timing, projection, collision volumes, stage hazards, and controls passed.");
+    puts("Combat timing, projection, collision volumes, stage hazards, move info, frame meter, and controls passed.");
     return 0;
 }

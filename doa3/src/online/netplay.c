@@ -77,8 +77,9 @@ enum { LEAVE_LEFT = 0, LEAVE_CANCEL, LEAVE_DESYNC, LEAVE_MISMATCH, LEAVE_BADSTAR
 typedef struct { uint32_t magic; uint8_t type; uint8_t flags; uint16_t len; } pk_hdr;
 /* rollback.104: the version text follows the old fields, so an older build
  * still reads its part (and a shorter packet from one has no text). */
-typedef struct { uint32_t proto, build; uint8_t layout[10]; uint8_t laysel; char ver[24]; uint32_t token; } pk_hello;   /* rollback.220: token, the host's session secret */
-typedef struct { uint32_t proto, build; uint8_t accept; char reason[96]; char ver[24]; } pk_welcome;
+typedef struct { uint32_t proto, build; uint8_t layout[10]; uint8_t laysel; char ver[24]; uint32_t token; uint32_t disc; } pk_hello;   /* rollback.220: token, the host's session secret; 2.0.1.42: disc, the room version's files (xbox_path_disc_fingerprint_for) */
+typedef struct { uint32_t proto, build; uint8_t accept; char reason[96]; char ver[24]; uint8_t code; } pk_welcome;   /* 2.0.1.42: code, WELCOME_FILES */
+#define WELCOME_FILES 1   /* 2.0.1.42: refused: the game files differ from the host's */
 #define PK_HELLO_OLD   (offsetof(pk_hello, ver))
 #define PK_WELCOME_OLD (offsetof(pk_welcome, ver))
 typedef struct { uint32_t t; } pk_ping;
@@ -128,7 +129,17 @@ static int xp_find(const struct sockaddr_in *a)
     return -1;
 }
 static int xp_count(void) { return s_xp[0].on + s_xp[1].on; }
-static void toast(const char *fmt, ...);
+static void toast(int kind, const char *fmt, ...);
+/* 2.0.1.42: the files the room's version runs with: the room's version is
+ * set before the HELLO (OpConnect / Create room), else the running one */
+static uint32_t room_files(void)
+{
+    extern int netboot_session_version(void);
+    extern uint32_t xbox_path_disc_fingerprint_for(const wchar_t *overlay);
+    extern const wchar_t *xbox_path_3pp_dir(void);
+    return xbox_path_disc_fingerprint_for(netboot_session_version() == 2 /* DOA3_VERSION_PLUS */ ? xbox_path_3pp_dir() : NULL);
+}
+static void toast_k(int kind, uint32_t key, const char *fmt, ...);
 static float    s_rtt_avg;
 static int      s_rtt_n;
 static int      s_delay_auto = 1, s_delay_manual = 3, s_delay_used = 2;
@@ -166,9 +177,11 @@ static int my_link(void)
 {
     static int v = -1;
     static DWORD t;
-    DWORD now = GetTickCount(), idx = 0;
+    DWORD now = GetTickCount();
     if (v >= 0 && now - t < 30000) return v;
     t = now; v = 0;
+#ifdef _WIN32
+    DWORD idx = 0;
     if (GetBestInterface(0x08080808u, &idx) == NO_ERROR) {
         ULONG sz = 16384;
         IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)malloc(sz), *p;
@@ -183,6 +196,26 @@ static int my_link(void)
                 if (p->IfIndex == idx) { v = p->IfType == IF_TYPE_IEEE80211 ? 2 : p->IfType == IF_TYPE_ETHERNET_CSMACD ? 1 : 0; break; }
         free(a);
     }
+#else
+    /* Linux / Steam Deck: find default-route interface in /proc/net/route and
+     * check /sys/class/net/<iface>/wireless to distinguish Wi-Fi (2) vs Wired (1). */
+    FILE *f = fopen("/proc/net/route", "r");
+    if (f) {
+        char line[256];
+        if (fgets(line, sizeof line, f)) { /* skip header */
+            while (fgets(line, sizeof line, f)) {
+                char iface[64]; unsigned long dest = 1;
+                if (sscanf(line, "%63s %lx", iface, &dest) == 2 && dest == 0) {
+                    char wpath[128];
+                    snprintf(wpath, sizeof wpath, "/sys/class/net/%s/wireless", iface);
+                    v = (access(wpath, F_OK) == 0) ? 2 : 1;
+                    break;
+                }
+            }
+        }
+        fclose(f);
+    }
+#endif
     return v;
 }
 static int s_peer_link;   /* rollback.466: player 2's (the host's, on a joiner) */
@@ -205,8 +238,14 @@ static int kicked_addr(const struct sockaddr_in *a)
     return 0;
 }
 static DWORD    s_join_toast_t;                   /* host: someone connected, the toast not given yet */
-static char     s_toast[96];
-static volatile LONG s_toast_n;
+/* 2.0.1.36: the notices queue (two in one poll both show), each with its kind */
+#define NPL_TOAST_Q 8
+static struct { char text[96]; int kind; uint32_t key; } s_tq[NPL_TOAST_Q];   /* 2.0.1.40: key */
+static int      s_tq_n;
+static SRWLOCK  s_tq_lock = SRWLOCK_INIT;
+static int      s_drop_bye;                       /* 2.0.1.42: drop_peer: the other side said BYE */
+static volatile LONG s_files_note;                /* 2.0.1.42: refused, different game files (the Online screen's alert) */
+static int      s_notify = 1;                     /* 2.0.1.36: [Online] Notifications (new public rooms, offline) */
 static int      s_room_type = LOBBY_TYPE_SINGLES, s_room_players = 2;  /* rollback.226: the room's type and player count; rollback.346: VS Singles until one is chosen (was FREE PLAY, rollback.234) */
 static volatile LONG s_req_lobby;                 /* the Online screen wants the lobby (socket open offline) */
 
@@ -328,9 +367,9 @@ static void clear_persistent_banner(void)
 
 static void addr_str(const struct sockaddr_in *a, char *buf, int cap)
 {
+    const uint8_t *b = (const uint8_t *)&a->sin_addr.s_addr;
     _snprintf(buf, cap - 1, "%u.%u.%u.%u:%u",
-              a->sin_addr.S_un.S_un_b.s_b1, a->sin_addr.S_un.S_un_b.s_b2,
-              a->sin_addr.S_un.S_un_b.s_b3, a->sin_addr.S_un.S_un_b.s_b4,
+              (unsigned)b[0], (unsigned)b[1], (unsigned)b[2], (unsigned)b[3],
               (unsigned)ntohs(a->sin_port));
     buf[cap - 1] = 0;
 }
@@ -926,12 +965,16 @@ static void banner_for_event(DWORD ms) { set_banner(s_event, ms); }
 static void drop_peer(const char *why)
 {
     int was_match = s_state == NPL_INMATCH;
+    int host_room = s_is_host && s_state == NPL_CONNECTED;   /* 2.0.1.41: the Left notice says it, no banner */
+    int joined_room = !s_is_host && s_state == NPL_CONNECTED;   /* 2.0.1.42 */
+    int bye = s_drop_bye;
+    s_drop_bye = 0;
     if (s_is_host && s_state == NPL_CONNECTED && xp_count()) {
         /* rollback.251: player 2 left a four-player room: player 3 moves up */
         int i = s_xp[0].on ? 0 : 1;
         np_xpeer x = s_xp[i];
         if (why) set_event("%s", why);
-        toast("%s left your room", s_peer_name[0] ? s_peer_name : "A player");
+        if (why) toast(NPL_TOAST_LEFT, "%s left your room", s_peer_name[0] ? s_peer_name : "A player");   /* 2.0.1.39: not a kick */
         memset(&s_xp[i], 0, sizeof s_xp[i]);
         s_peer = x.a;
         strncpy(s_peer_str, x.str, sizeof s_peer_str - 1); s_peer_str[sizeof s_peer_str - 1] = 0;
@@ -946,6 +989,10 @@ static void drop_peer(const char *why)
     }
     if (why) set_event("%s", why);
     if (was_match && why) netplay_session_set_end_note(why);
+    /* 2.0.1.39 (Matt): the host's notice when the only other player leaves a
+     * room (a reason: not the host's kick or its own leaving) */
+    if (why && s_is_host && s_state == NPL_CONNECTED && s_have_peer)
+        toast(NPL_TOAST_LEFT, "%s left your room", s_peer_name[0] ? s_peer_name : "A player");
     s_have_peer = 0;
     s_peer_str[0] = 0;
     s_peer_ready_t = 0;
@@ -971,7 +1018,10 @@ static void drop_peer(const char *why)
     if (!s_is_host) sock_close();
     netplay_set_armed(0, s_is_host ? NP_ROLE_HOST : NP_ROLE_JOINER);
     if (was_match) s_peer_left = 1;     /* the exchange loop ends the session */
-    if (why) banner_for_event(6000);
+    if (why && joined_room) {   /* 2.0.1.42 (Matt): a notice, over the menu too (was a banner) */
+        toast(NPL_TOAST_FAIL, "%s", bye ? "The host closed the room." : "Lost the connection to the host. The room has closed.");
+        clear_persistent_banner();
+    } else if (why && !host_room) banner_for_event(6000);
     else clear_persistent_banner();
 }
 
@@ -1038,8 +1088,9 @@ static void on_connected(const struct sockaddr_in *from)
         fprintf(stderr, "[NETPLAY] connected to %s\n", log_who(w, sizeof w, s_peer_name, s_peer_key, s_is_host ? "the other player" : "the host")); }
     set_event("Connected.");   /* rollback.258: no addresses on screen */
     s_event[0] = 0;   /* the status line already says it */
-    set_banner(s_is_host ? "A player has joined. Start netplay once all players are ready."
-                         : "Joined a room. Ready up to allow the host to start.", 10000);
+    /* 2.0.1.41 (Matt): no banner here any more ("A player has joined..." /
+     * "Joined a room..."): the host has the Joined notice, and the joiner
+     * is looking at the room */
 }
 
 
@@ -1053,15 +1104,35 @@ static void build_name(const char *ver, char *out, size_t cap)
     out[cap - 1] = 0;
 }
 
-/* rollback.244: a short notice for the host over the game (doa3_ui.cpp) */
-static void toast(const char *fmt, ...)
+/* rollback.244: a short notice for the host over the game (doa3_ui.cpp).
+ * 2.0.1.36: queued, with its kind (NPL_TOAST_*) */
+static void toast_v(int kind, uint32_t key, const char *fmt, va_list ap)
+{
+    AcquireSRWLockExclusive(&s_tq_lock);
+    if (s_tq_n < NPL_TOAST_Q) {
+        char *t = s_tq[s_tq_n].text;
+        _vsnprintf(t, sizeof s_tq[0].text - 1, fmt, ap);
+        t[sizeof s_tq[0].text - 1] = 0;
+        s_tq[s_tq_n].kind = kind;
+        s_tq[s_tq_n].key = key;
+        s_tq_n++;
+    }
+    ReleaseSRWLockExclusive(&s_tq_lock);
+}
+static void toast(int kind, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    _vsnprintf(s_toast, sizeof(s_toast) - 1, fmt, ap);
+    toast_v(kind, 0, fmt, ap);
     va_end(ap);
-    s_toast[sizeof(s_toast) - 1] = 0;
-    InterlockedIncrement(&s_toast_n);
+}
+/* 2.0.1.40: with the player's key (the UI shows one Ready a player) */
+static void toast_k(int kind, uint32_t key, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    toast_v(kind, key, fmt, ap);
+    va_end(ap);
 }
 
 static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, const uint8_t *body, unsigned blen)
@@ -1117,6 +1188,15 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
             set_event("Refused a player: Old code was used.");
             return;
         }
+        if (!from_peer && xi < 0 && hl.disc != room_files()) {   /* 2.0.1.42: found before the restart, not after it */
+            w.accept = 0;
+            w.code = WELCOME_FILES;
+            strcpy(w.reason, "The game files in HDD\\D are not the same as the host's.");
+            send_raw(from, PK_WELCOME, &w, sizeof(w));
+            fprintf(stderr, "[NETPLAY] refusing a player: different game files (mine %08X, theirs %08X)\n", room_files(), hl.disc);
+            set_event("Refused a player: different game files.");
+            return;
+        }
         if (!s_have_peer) {
             memcpy(s_peer_layout, hl.layout, 10);
             s_peer_laysel = hl.laysel;
@@ -1160,13 +1240,19 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
             build_name(DOA3_VER_STR, mine, sizeof mine);
             set_event("Different application version (host %s, yours %s).", theirs, mine);
             go_offline();
-            banner_for_event(8000);
+            toast(NPL_TOAST_FAIL, "%s", s_event);   /* 2.0.1.42 (Matt): a notice, over the menu too (was a banner) */
+            return;
+        }
+        if (!w.accept && w.code == WELCOME_FILES) {   /* 2.0.1.42 (Matt): an alert on the Online screen */
+            set_event("%s", w.reason);
+            go_offline();
+            InterlockedExchange(&s_files_note, 1);
             return;
         }
         if (!w.accept) {
             set_event("%s", w.reason[0] ? w.reason : "The host refused the connection.");
             go_offline();
-            banner_for_event(8000);
+            toast(NPL_TOAST_FAIL, "%s", s_event);   /* 2.0.1.42 */
             return;
         }
         on_connected(from);
@@ -1181,6 +1267,7 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
             hl.build = netplay_build_stamp();
             strcpy(hl.ver, DOA3_VER_STR);
             hl.token = s_join_token;
+            hl.disc = room_files();   /* 2.0.1.42 */
             netplay_local_layout(hl.layout, &hl.laysel);
             send_raw(from, PK_HELLO, &hl, sizeof(hl));
         }
@@ -1374,8 +1461,8 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
             x->ready = pp.ready ? 1 : 0;
             x->d2 = pp.d2 & 3;   /* rollback.401; rollback.474: bit 1 3++ */
             x->link = pp.link <= 2 ? pp.link : 0;   /* rollback.466 */
-            if (x->toast_t) { x->toast_t = 0; toast("%s joined your room", x->name[0] ? x->name : "A player"); }
-            if (x->ready && !was) toast("%s is ready", x->name[0] ? x->name : "A player");
+            if (x->toast_t) { x->toast_t = 0; toast(NPL_TOAST_JOINED, "%s joined your room", x->name[0] ? x->name : "A player"); }
+            if (x->ready && !was) toast_k(NPL_TOAST_READY, x->key, "%s is ready", x->name[0] ? x->name : "A player");
             break;
         }
         if (pp.name[0]) strcpy(s_peer_name, pp.name);
@@ -1385,9 +1472,9 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
         s_peer_link = pp.link <= 2 ? pp.link : 0;   /* rollback.466 */
         if (s_is_host && s_join_toast_t) {
             s_join_toast_t = 0;
-            toast("%s joined your room", s_peer_name[0] ? s_peer_name : "A player");
+            toast(NPL_TOAST_JOINED, "%s joined your room", s_peer_name[0] ? s_peer_name : "A player");
         }
-        if (s_is_host && s_peer_ready_up && !was_ready) toast("%s is ready", s_peer_name[0] ? s_peer_name : "The other player");
+        if (s_is_host && s_peer_ready_up && !was_ready) toast_k(NPL_TOAST_READY, s_peer_key, "%s is ready", s_peer_name[0] ? s_peer_name : "The other player");
         break;
     }
     case PK_KICK:   /* rollback.333: the host removed us */
@@ -1400,12 +1487,12 @@ static void handle_control(const struct sockaddr_in *from, const pk_hdr *h, cons
     case PK_BYE:
         if (xi >= 0) {   /* rollback.251 */
             set_event("%s left.", s_xp[xi].name[0] ? s_xp[xi].name : "A player");
-            toast("%s left your room", s_xp[xi].name[0] ? s_xp[xi].name : "A player");
+            toast(NPL_TOAST_LEFT, "%s left your room", s_xp[xi].name[0] ? s_xp[xi].name : "A player");
             memset(&s_xp[xi], 0, sizeof s_xp[xi]);
             memset(&s_netboot, 0, sizeof s_netboot);
             break;
         }
-        if (from_peer) drop_peer("The other player disconnected.");
+        if (from_peer) { s_drop_bye = 1; drop_peer("The other player disconnected."); }   /* 2.0.1.42: s_drop_bye, it said goodbye */
         break;
     default:
         break;
@@ -1580,6 +1667,7 @@ static void poll_network(void)
             hl.build = netplay_build_stamp();
             strcpy(hl.ver, DOA3_VER_STR);
             hl.token = s_join_token;
+            hl.disc = room_files();   /* 2.0.1.42 */
             netplay_local_layout(hl.layout, &hl.laysel);
             send_candidates(PK_HELLO, &hl, sizeof(hl));
             {   /* also call out on the local network (usual ports) */
@@ -1606,7 +1694,7 @@ static void poll_network(void)
         if (now - s_connect_t0 > CONNECT_TIMEOUT_MS) {
             go_offline();
             set_event("Could not reach the host. Check the code and that the host is still hosting.");
-            banner_for_event(8000);
+            toast(NPL_TOAST_FAIL, "%s", s_event);   /* 2.0.1.42 */
         }
         break;
     case NPL_CONNECTED:
@@ -1653,9 +1741,11 @@ static void poll_network(void)
         {   int i;   /* rollback.251: players 3 and 4 that went quiet */
             for (i = 0; i < 2; i++) {
                 if (!s_xp[i].on) continue;
-                if (s_xp[i].toast_t && now - s_xp[i].toast_t > 2000) { s_xp[i].toast_t = 0; toast("%s joined your room", s_xp[i].name[0] ? s_xp[i].name : "A player"); }
+                if (s_xp[i].toast_t && now - s_xp[i].toast_t > 2000) { s_xp[i].toast_t = 0; toast(NPL_TOAST_JOINED, "%s joined your room", s_xp[i].name[0] ? s_xp[i].name : "A player"); }
                 if ((long)(now - s_xp[i].last_rx) > (long)PEER_TIMEOUT_MS) {
                     set_event("Connection to %s lost.", s_xp[i].name[0] ? s_xp[i].name : "a player");
+                    if (s_state == NPL_CONNECTED)   /* 2.0.1.42: as player 2's (drop_peer) */
+                        toast(NPL_TOAST_LEFT, "%s left your room", s_xp[i].name[0] ? s_xp[i].name : "A player");
                     memset(&s_xp[i], 0, sizeof s_xp[i]);
                     memset(&s_netboot, 0, sizeof s_netboot);
                 }
@@ -1663,7 +1753,7 @@ static void poll_network(void)
         }
         if (s_is_host && s_join_toast_t && now - s_join_toast_t > 2000) {   /* an older build: no name */
             s_join_toast_t = 0;
-            toast("%s joined your room", s_peer_name[0] ? s_peer_name : "A player");
+            toast(NPL_TOAST_JOINED, "%s joined your room", s_peer_name[0] ? s_peer_name : "A player");
         }
         /* signed: drain() above may have stamped a packet newer than `now` */
         if ((long)(now - s_peer_last_rx) > (long)PEER_TIMEOUT_MS) {
@@ -2040,6 +2130,22 @@ void netplay_poll(void)
 {
     if (s_in_exchange) return;
 
+    {   /* 2.0.1.36: offline with Notifications on, the lobby says when someone
+         * makes a public room, so its socket opens without the Online screen
+         * (tried again each 30 s while the server is unset or the port busy) */
+        extern int netboot_active(void);
+        extern int netboot_is_replay_viewer(void);
+        static DWORD s_notify_try;
+        /* 2.0.1.43 (Matt): watching a saved replay counts as offline */
+        int offline = s_state == NPL_OFFLINE && (!netboot_active() || netboot_is_replay_viewer());
+        DWORD now = GetTickCount();
+        if (s_notify && offline && s_sock == INVALID_SOCKET && !s_req_lobby &&
+            (!s_notify_try || now - s_notify_try >= 30000)) {
+            s_notify_try = now;
+            InterlockedExchange(&s_req_lobby, 1);
+        }
+        lobby_set_notify(s_notify && offline);
+    }
     if (s_req_lobby) {   /* rollback.220: the lobby needs the socket, also offline */
         InterlockedExchange(&s_req_lobby, 0);
         if (s_wsa && s_sock == INVALID_SOCKET && s_state == NPL_OFFLINE && lobby_server()[0] && sock_open(s_port, 0))
@@ -2093,6 +2199,15 @@ void netplay_poll(void)
     }
     poll_network();
     gk_lobby_update();
+    {   /* 2.0.1.24: the hosted room's players in, the host too (the room
+         * list's PLAYERS); lobby.c sends it when it changes */
+        int in = 0, k;
+        if (s_is_host && (s_state == NPL_HOSTING || s_state == NPL_CONNECTED)) {
+            in = 1 + (s_have_peer ? 1 : 0);
+            for (k = 0; k < 2; k++) in += s_xp[k].on ? 1 : 0;
+        }
+        lobby_set_players_in(in);
+    }
 }
 
 void netplay_host(unsigned short port)
@@ -2132,16 +2247,26 @@ void netplay_host_update_lobby(void)
 void netplay_set_replay_private(int on) { s_replay_priv = on ? 1 : 0; }
 int  netplay_replay_private(void) { return s_replay_priv; }
 void netplay_set_ready(int on) { s_my_ready = on ? 1 : 0; s_ping_sent = 0; }   /* sent at the next poll */
-int  netplay_take_toast(char *buf, int cap)
+int  netplay_take_toast(char *buf, int cap, int *kind, uint32_t *key)
 {
-    static LONG s_seen;
-    LONG n = s_toast_n;
-    if (n == s_seen || !buf || cap <= 0) return 0;
-    s_seen = n;
-    _snprintf(buf, (size_t)cap - 1, "%s", s_toast);
-    buf[cap - 1] = 0;
-    return 1;
+    int got = 0;
+    if (!buf || cap <= 0) return 0;
+    AcquireSRWLockExclusive(&s_tq_lock);
+    if (s_tq_n > 0) {
+        _snprintf(buf, (size_t)cap - 1, "%s", s_tq[0].text);
+        buf[cap - 1] = 0;
+        if (kind) *kind = s_tq[0].kind;
+        if (key) *key = s_tq[0].key;
+        memmove(s_tq, s_tq + 1, sizeof s_tq[0] * (size_t)(s_tq_n - 1));
+        s_tq_n--;
+        got = 1;
+    }
+    ReleaseSRWLockExclusive(&s_tq_lock);
+    return got;
 }
+/* 2.0.1.36 (Matt): the Online screen's Notifications switch */
+int  netplay_notifications(void) { return s_notify; }
+void netplay_set_notifications(int on) { s_notify = on ? 1 : 0; }
 /* rollback.226: the room's type (lobby.h's LOBBY_TYPE_*) and player count.
  * The co-op types and Sparring turn the Co-Op session on (the other player
  * takes the partner or the dummy), the VS ones off. Four players are listed
@@ -2160,6 +2285,7 @@ int netplay_host_pin(void) { return s_host_pin; }
 
 void netplay_kick(int slot) { if (slot >= 1 && slot <= 3) InterlockedExchange(&s_req_kick, slot); }   /* rollback.333 */
 int  netplay_take_kicked(void) { return InterlockedExchange(&s_kicked_note, 0) != 0; }
+int  netplay_take_files_refused(void) { return InterlockedExchange(&s_files_note, 0) != 0; }   /* 2.0.1.42 */
 void netplay_disconnect(void)
 {
     InterlockedExchange(&s_req_disconnect, 1);
@@ -2398,6 +2524,40 @@ int netplay_banner(char *buf, int cap)
     return 1;
 }
 
+/* 2.0.1.42 (Matt): the banners show as notices at the bottom center (was a
+ * box at the top); their color by what they say: errors (out of sync, a
+ * lost connection, a room or session that cannot go on), warnings (waiting,
+ * a player left, a match or replay over), the rest information. One table
+ * here for the texts of netplay.c and netboot.c both. */
+static int banner_severity(const char *t)
+{
+    static const char *const err[] = {
+        "The match went out of sync", "The two games went out of sync", "Netplay could not correct",
+        "Lost the connection", "The connection to the host ended", "The room has closed",
+        "This session requires", "The match was played on a different", "The session already has",
+        "The host is running a different", "The game files", "The given code", "The match start data",
+        "The other player's game reported a desync", "The other player could not use",
+        "The other player stopped responding", "Connection lost", "Connection to the other player lost",
+        "The other player's connection timed out", "Different application version", "Could not reach",
+        "The host refused", NULL };
+    static const char *const warn[] = {
+        "Waiting", "Match over", "The host started a different battle type", "The other player chose",
+        "The other player left", "The other player ended", "The other player disconnected",
+        "The session has ended", "The replay has ended", "Player ", NULL };
+    int i;
+    if (!t) return NPL_SEV_INFO;
+    if (strstr(t, "out of sync") || strstr(t, "playing separately")) return NPL_SEV_ERROR;
+    for (i = 0; err[i]; i++) if (!strncmp(t, err[i], strlen(err[i]))) return NPL_SEV_ERROR;
+    for (i = 0; warn[i]; i++) if (!strncmp(t, warn[i], strlen(warn[i]))) return NPL_SEV_WARNING;
+    return NPL_SEV_INFO;
+}
+int netplay_banner_ex(char *buf, int cap, int *sev)
+{
+    int on = netplay_banner(buf, cap);
+    if (sev) *sev = on ? banner_severity(buf) : NPL_SEV_INFO;
+    return on;
+}
+
 /* ── settings ──────────────────────────────────────────────────────── */
 
 static const char *ini_path(void)
@@ -2435,6 +2595,7 @@ int netplay_settings_load(void)
     s_diag = GetPrivateProfileIntA("Online", "DiagLogs", 0, p) ? 1 : 0;
     s_coop = GetPrivateProfileIntA("Online", "CoOp", 0, p) ? 1 : 0;
     s_replay_priv = GetPrivateProfileIntA("Online", "PrivateReplay", 1, p) ? 1 : 0;   /* rollback.244 */
+    s_notify = GetPrivateProfileIntA("Online", "Notifications", 1, p) ? 1 : 0;   /* 2.0.1.36 */
     s_port = (port > 0 && port < 65536) ? (unsigned short)port : DEFAULT_PORT;
     netplay_set_delay(da, d);
     return GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES;
@@ -2454,6 +2615,7 @@ int netplay_settings_save(void)
     ok = WritePrivateProfileStringA("Online", "DiagLogs", s_diag ? "1" : "0", p) && ok;
     ok = WritePrivateProfileStringA("Online", "CoOp", s_coop ? "1" : "0", p) && ok;
     ok = WritePrivateProfileStringA("Online", "PrivateReplay", s_replay_priv ? "1" : "0", p) && ok;   /* rollback.244 */
+    ok = WritePrivateProfileStringA("Online", "Notifications", s_notify ? "1" : "0", p) && ok;   /* 2.0.1.36 */
     return ok;
 }
 

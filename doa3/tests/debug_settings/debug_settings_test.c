@@ -18,7 +18,7 @@ int main(void)
     int explicit_perf = GetEnvironmentVariableA("DOA3_PERF_CAPTURE", NULL, 0) != 0;
     char temp[MAX_PATH];
     int result = 0;
-    const uint32_t flags[] = {0x59FB3C, 0x59FB3D, 0x5A0B47, 0x5A0C72};
+    const uint32_t flags[] = {0x5A0B47, 0x5A0C72};
     if (!GetTempPathA(sizeof(temp), temp) ||
         !GetTempFileNameA(temp, "dbg", 0, ini_path)) return 1;
     /* 1.0.2: Unlock all is the dip switch [DipSwitches] UnlockAll; an ini
@@ -76,6 +76,10 @@ int main(void)
     CHECK(doa3_debug_unlock_read8(0x59FB29, 0) == 0);
     CHECK(doa3_debug_unlock_read8(0x5A0B5C, 0) == 0);
     CHECK(doa3_debug_unlock_read8(0x59D0D6, 0) == 0);
+    /* 2.0.1.18: the Staff Credits option and its gate are the save's own */
+    CHECK(doa3_debug_unlock_read8(0x59FB3C, 0) == 0);
+    CHECK(doa3_debug_unlock_read8(0x59FB3D, 0) == 0);
+    CHECK(doa3_debug_unlock_read8(0x59FB3C, 1) == 1);
 
     CHECK(WritePrivateProfileStringA("Audio", "MasterVolume", "37", ini_path));
     CHECK(debug_settings_save());

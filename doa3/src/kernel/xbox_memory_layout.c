@@ -16,6 +16,10 @@
 #include "xbox_heap.h"
 #include <stdio.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 /* Section info from XBE analysis */
 
@@ -49,6 +53,10 @@ static ptrdiff_t g_memory_offset = 0;  /* actual_base - XBOX_BASE_ADDRESS */
  * (which wrap modulo 64 MB on real Xbox hardware) correctly modify the
  * underlying data. */
 static HANDLE g_mapping_handle = NULL;
+#ifndef _WIN32
+static int g_memfd = -1;
+static void *g_linux_va_window = NULL;
+#endif
 
 /* Mirror view pointers for cleanup */
 static void *g_mirror_views[XBOX_NUM_MIRRORS] = {0};
@@ -116,6 +124,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      * With file mapping views, we create aliased mappings at 64 MB intervals
      * that all point to the same physical memory.
      */
+#ifdef _WIN32
     g_mapping_handle = CreateFileMappingA(
         INVALID_HANDLE_VALUE,   /* page file backed */
         NULL,                   /* default security */
@@ -184,6 +193,69 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     }
 
     g_memory_offset = (uintptr_t)g_memory_base - XBOX_MAP_START;
+#else
+    /* Linux / POSIX: reserve a full contiguous 4 GB guest address window
+     * aligned to 4 GB (so (uint32_t)g_xbox_mem_offset == 0 and every 32-bit
+     * Xbox VA maps directly to base + va with zero host-allocation collisions),
+     * then back the base view + all 64/128 MB mirror views from a single
+     * memfd_create() shared memory object. */
+    g_memfd = memfd_create("doa3_xbox_ram", MFD_CLOEXEC);
+    if (g_memfd < 0 || ftruncate(g_memfd, (off_t)g_memory_size) != 0) {
+        fprintf(stderr, "xbox_MemoryLayoutInit: memfd_create/ftruncate failed\n");
+        if (g_memfd >= 0) { close(g_memfd); g_memfd = -1; }
+        return FALSE;
+    }
+    {
+        static const uintptr_t try_4g[] = {
+            0x100000000ULL,
+            0x200000000ULL,
+            0x400000000ULL,
+            0x800000000ULL,
+            0x1000000000ULL,
+            0
+        };
+        const size_t win_sz = 0x100000000ULL; /* full 4 GB Xbox VA space */
+        for (int i = 0; try_4g[i] != 0; ++i) {
+            void *p = mmap((void *)try_4g[i], win_sz, PROT_NONE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (p != MAP_FAILED && (uintptr_t)p == try_4g[i]) {
+                g_linux_va_window = p;
+                break;
+            }
+            if (p != MAP_FAILED) munmap(p, win_sz);
+        }
+        if (!g_linux_va_window) {
+            /* Fallback: allocate 8 GB and carve a 4 GB aligned window */
+            void *raw = mmap(NULL, win_sz * 2, PROT_NONE,
+                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (raw != MAP_FAILED) {
+                uintptr_t aligned = ((uintptr_t)raw + (win_sz - 1)) & ~(win_sz - 1);
+                if (aligned > (uintptr_t)raw)
+                    munmap(raw, aligned - (uintptr_t)raw);
+                uintptr_t tail = aligned + win_sz;
+                uintptr_t end  = (uintptr_t)raw + win_sz * 2;
+                if (end > tail)
+                    munmap((void *)tail, end - tail);
+                g_linux_va_window = (void *)aligned;
+            }
+        }
+    }
+    if (!g_linux_va_window) {
+        fprintf(stderr, "xbox_MemoryLayoutInit: failed to reserve 4 GB VA window\n");
+        close(g_memfd); g_memfd = -1;
+        return FALSE;
+    }
+    g_memory_base = mmap(g_linux_va_window, g_memory_size, PROT_READ | PROT_WRITE,
+                         MAP_SHARED | MAP_FIXED, g_memfd, 0);
+    if (g_memory_base == MAP_FAILED) {
+        fprintf(stderr, "xbox_MemoryLayoutInit: failed to map base view from memfd\n");
+        munmap(g_linux_va_window, 0x100000000ULL); g_linux_va_window = NULL;
+        close(g_memfd); g_memfd = -1;
+        g_memory_base = NULL;
+        return FALSE;
+    }
+    g_memory_offset = (ptrdiff_t)((uintptr_t)g_memory_base - XBOX_MAP_START);
+#endif
 
     if (g_memory_offset == 0) {
         fprintf(stderr, "xbox_MemoryLayoutInit: mapped %zu KB at 0x%08X (original Xbox address)\n",
@@ -220,6 +292,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      * inaccessible, so accesses still fault into the emulator. Do it here,
      * before the heap and the kernel bridges allocate anything.
      */
+#ifdef _WIN32
     {
         void *mmio = (void *)((uintptr_t)XBOX_NV2A_MMIO_BASE + g_memory_offset);
         LPVOID r = VirtualAlloc(mmio, XBOX_NV2A_MMIO_SIZE,
@@ -240,16 +313,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         }
     }
 
-    /*
-     * Back the USB controller page (Xbox VA 0xFED00000) now, before any host
-     * allocation can land on it. Nothing here needs to trap: the VEH commits
-     * a zero page on first touch, but the window was never held, so a host
-     * allocation could sit on it first -- seen on a 3416x1920 borderless
-     * launch, where the guest's reads of the MCPX I/O pages hit someone
-     * else's memory (then the AC97 codec semaphore, which DirectSound no
-     * longer touches now that it is high level). Guest stores there would
-     * also land in that foreign allocation. Commit it ourselves, zeroed.
-     */
     {
         void *want = (void *)((uintptr_t)0xFED00000u + g_memory_offset);
         LPVOID r = VirtualAlloc(want, 0x10000u, MEM_RESERVE | MEM_COMMIT,
@@ -265,6 +328,21 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             if (r) VirtualFree(r, 0, MEM_RELEASE);
         }
     }
+#else
+    /* On Linux, 0xFD000000..0xFDFFFFFF is already PROT_NONE inside the 4 GB VA window. */
+    fprintf(stderr, "xbox_MemoryLayoutInit: NV2A MMIO aperture reserved at %p (Xbox VA 0x%08X, %u MB)\n",
+            (void *)((uintptr_t)XBOX_NV2A_MMIO_BASE + g_memory_offset),
+            (unsigned)XBOX_NV2A_MMIO_BASE, (unsigned)(XBOX_NV2A_MMIO_SIZE / (1024 * 1024)));
+    {
+        void *want = (void *)((uintptr_t)0xFED00000u + g_memory_offset);
+        void *r = mmap(want, 0x10000u, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        if (r == want) {
+            memset(r, 0, 0x10000u);
+            fprintf(stderr, "xbox_MemoryLayoutInit: I/O page backed at %p (Xbox VA 0xFED00000)\n", want);
+        }
+    }
+#endif
 
     /*
      * Helper macro: convert Xbox VA to actual mapped address.
@@ -449,12 +527,18 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         #define XBOX_KERNEL_BASE 0x80010000u
         #define KERNEL_PAGE_SIZE 4096
         uintptr_t kernel_native = XBOX_KERNEL_BASE + g_memory_offset;
+#ifdef _WIN32
         g_kernel_memory = VirtualAlloc(
             (LPVOID)kernel_native,
             KERNEL_PAGE_SIZE,
             MEM_RESERVE | MEM_COMMIT,
             PAGE_READWRITE
         );
+#else
+        void *km = mmap((void *)kernel_native, KERNEL_PAGE_SIZE, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        g_kernel_memory = (km == MAP_FAILED) ? NULL : km;
+#endif
         if (g_kernel_memory) {
             /* Zero-fill then set e_lfanew = 0x80 (offset to PE header).
              * With the rest zeroed, NumberOfSections = 0 and the INIT
@@ -495,6 +579,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         for (int m = 0; m < XBOX_NUM_MIRRORS; m++) {
             uintptr_t mirror_base = (uintptr_t)g_memory_base +
                                     (uintptr_t)(m + 1) * g_memory_size;
+#ifdef _WIN32
             g_mirror_views[m] = MapViewOfFileEx(
                 g_mapping_handle,
                 FILE_MAP_ALL_ACCESS,
@@ -506,17 +591,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 g_mirror_sizes[m] = g_memory_size;
                 mirrors_ok++;
             } else {
-                /* A full-size view can fail simply because the address
-                 * range is a little short, and losing the whole mirror
-                 * leaves a 128 MB hole that guest code walks straight
-                 * into -- every access there faults through the VEH and
-                 * reads garbage. Mirror 11 at 0x78000000 is the case that
-                 * bit us: the range is MEM_FREE but only 0x7FE0000 bytes
-                 * of it, because KUSER_SHARED_DATA sits at 0x7FFE0000.
-                 * Map as much as will fit rather than nothing at all --
-                 * that covered every faulting address we had seen in the
-                 * hole (guest 0x5FC00004, 0x5FD1BE90, 0x5FE4F910, all
-                 * below the 0x5FFE0000 cut-off). */
                 DWORD err = GetLastError();
                 MEMORY_BASIC_INFORMATION mbi;
                 SIZE_T avail = 0;
@@ -545,6 +619,17 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                             (unsigned long long)mbi.RegionSize);
                 }
             }
+#else
+            void *mv = mmap((void *)mirror_base, g_memory_size, PROT_READ | PROT_WRITE,
+                            MAP_SHARED | MAP_FIXED, g_memfd, 0);
+            if (mv != MAP_FAILED) {
+                g_mirror_views[m] = mv;
+                g_mirror_sizes[m] = g_memory_size;
+                mirrors_ok++;
+            } else {
+                fprintf(stderr, "  Mirror %d: FAILED at %p\n", m + 1, (void *)mirror_base);
+            }
+#endif
         }
         fprintf(stderr, "  RAM mirror: %d full + %d partial of %d views\n",
                 mirrors_ok, mirrors_partial, XBOX_NUM_MIRRORS);
@@ -557,6 +642,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
 void xbox_MemoryLayoutShutdown(void)
 {
     xbox_heap_checkpoint_invalidate();
+#ifdef _WIN32
     if (g_kernel_memory) {
         VirtualFree(g_kernel_memory, 0, MEM_RELEASE);
         g_kernel_memory = NULL;
@@ -579,6 +665,17 @@ void xbox_MemoryLayoutShutdown(void)
         CloseHandle(g_mapping_handle);
         g_mapping_handle = NULL;
     }
+#else
+    g_kernel_memory = NULL;
+    for (int m = 0; m < XBOX_NUM_MIRRORS; m++) g_mirror_views[m] = NULL;
+    if (g_linux_va_window) {
+        munmap(g_linux_va_window, 0x100000000ULL);
+        g_linux_va_window = NULL;
+    }
+    g_memory_base = NULL;
+    g_memory_size = 0;
+    if (g_memfd >= 0) { close(g_memfd); g_memfd = -1; }
+#endif
     fprintf(stderr, "xbox_MemoryLayoutShutdown: released\n");
 }
 

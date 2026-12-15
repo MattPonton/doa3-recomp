@@ -103,7 +103,16 @@ int  netplay_replay_private(void);
 void netplay_set_ready(int on);
 void netplay_kick(int slot);          /* rollback.333: host, before the start: remove player slot+1 (1-3) from the room for as long as it is open */
 int  netplay_take_kicked(void);       /* rollback.333: 1 once after the host removed this game */
-int  netplay_take_toast(char *buf, int cap);
+int  netplay_take_files_refused(void);   /* 2.0.1.42: 1 once after the host refused this game: different game files */
+/* rollback.244: the host's room notices; 2.0.1.36: queued, each with its kind */
+/* 2.0.1.42: FAIL, a joiner's error (could not join, the room closed), shown over the menu too */
+enum { NPL_TOAST_INFO = 0, NPL_TOAST_JOINED, NPL_TOAST_READY, NPL_TOAST_LEFT, NPL_TOAST_KICKED, NPL_TOAST_FAIL };
+/* 2.0.1.40: key, the player's lobby key (0: unknown) */
+int  netplay_take_toast(char *buf, int cap, int *kind, uint32_t *key);
+/* 2.0.1.36 (Matt): [Online] Notifications, on by default: offline, a notice
+ * when someone makes a public room (saved by netplay_settings_save) */
+int  netplay_notifications(void);
+void netplay_set_notifications(int on);
 /* rollback.226: the room's type (lobby.h LOBBY_TYPE_*) and player count (2 / 4) */
 void netplay_set_room_kind(int type, int players);
 void netplay_host_update_lobby(void);   /* rollback.465: Room options changed the privacy / PIN */
@@ -113,6 +122,9 @@ int  netplay_room_players(void);
 void netplay_get(npl_status *out);
 /* Text to show over the game (waiting, disconnected, desync); 0 = none. */
 int  netplay_banner(char *buf, int cap);
+/* 2.0.1.42: the same, with its severity (the notices') */
+enum { NPL_SEV_SUCCESS = 0, NPL_SEV_ERROR, NPL_SEV_WARNING, NPL_SEV_INFO };
+int  netplay_banner_ex(char *buf, int cap, int *sev);
 
 /* Settings ([Online] in doa3_settings.ini). */
 unsigned short netplay_port(void);

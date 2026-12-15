@@ -42,6 +42,9 @@ void pgraph_d3d11_shutdown(void);
  * Changed or unverified content uploads again, bypassing sampled fingerprints.
  * Does not restore GPU targets or logical draw state. */
 void pgraph_d3d11_invalidate_guest_uploads(void);
+/* Selective invalidation: only textures whose source/palette overlaps a dirty
+ * guest RAM range (range_dirty returns non-zero) are marked for validation. */
+void pgraph_d3d11_invalidate_guest_uploads_if(int (*range_dirty)(uint32_t va, uint32_t bytes));
 /* Owner-thread A/B control: force uploads at restore barriers. Returns the
  * previous setting; caller must restore it even when verification fails. */
 int pgraph_d3d11_force_guest_uploads(int force);
