@@ -59,4 +59,6 @@ size_t xbox_stream_file_full_size(void);
 int xbox_stream_file_full_capture(void *out,size_t bytes);
 int xbox_stream_file_full_validate(const void *saved,size_t bytes);
 int xbox_stream_file_full_restore(const void *saved,size_t bytes);
+uint64_t xbox_stream_file_io_gen(void);
+int xbox_stream_file_full_restore_validated(const void *saved,size_t bytes,uint64_t gen);
 #endif

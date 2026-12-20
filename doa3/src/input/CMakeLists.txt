@@ -11,12 +11,15 @@ target_include_directories(input_compat PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(input_compat
-    xinput
-    dinput8
-    dxguid
-    hid
-)
+target_link_libraries(input_compat PUBLIC doa3_platform)
+if(WIN32)
+    target_link_libraries(input_compat PUBLIC
+        xinput
+        dinput8
+        dxguid
+        hid
+    )
+endif()
 
 if(MSVC)
     target_compile_options(input_compat PRIVATE

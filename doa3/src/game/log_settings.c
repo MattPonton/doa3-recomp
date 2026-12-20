@@ -19,7 +19,11 @@ static void route_stderr(void)
          * doa3_netplay_log.txt, so a replay or an offline run afterwards does
          * not write over the session's log (Matt) */
         const char *name = strstr(GetCommandLineA(), " --netboot ") ? "doa3_netplay_log.txt" : "doa3_log.txt";
+#ifdef _WIN32
         freopen(g_enabled ? name : "NUL", "w", stderr);
+#else
+        if (!freopen(g_enabled ? name : "/dev/null", "w", stderr)) {}
+#endif
         setvbuf(stderr, NULL, _IONBF, 0);
     }
     xbox_log_set_enabled(g_enabled);

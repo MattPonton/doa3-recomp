@@ -11,6 +11,13 @@ extern "C" {
 /* Master output level, 0 (silent) through 100 (unchanged). */
 int audio_get_volume(void);
 void audio_set_volume(int percent);
+/* Preferred playback device specifier ("" = system default). Changing this
+ * bumps the generation counter so the mixer thread reopens the output device
+ * live via alcReopenDeviceSOFT without restarting. */
+#define AUDIO_DEVICE_NAME_MAX 256
+void audio_output_device_get(char *out, size_t cap);
+void audio_output_device_set(const char *name);
+long audio_output_device_generation(void);
 /* Streamer mode: silence the game's licensed songs (Nine Lives, Home
  * Tonight) through the game's own music volume while they play. */
 int audio_streamer_mode_get(void);

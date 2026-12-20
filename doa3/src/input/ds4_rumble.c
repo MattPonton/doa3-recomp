@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+
 struct Ds4Rumble {
     HANDLE device, changed, stop, thread, complete;
     volatile LONG motors, result;
@@ -120,3 +122,10 @@ void ds4_rumble_close(Ds4Rumble *rumble)
     if (rumble->device && rumble->device != INVALID_HANDLE_VALUE) CloseHandle(rumble->device);
     free(rumble);
 }
+#else
+void ds4_rumble_report(BYTE report[32], WORD left, WORD right) { (void)left; (void)right; memset(report, 0, 32); }
+void ds5_rumble_report(BYTE report[48], WORD left, WORD right) { (void)left; (void)right; memset(report, 0, 48); }
+Ds4Rumble *ds4_rumble_open(const WCHAR *path) { (void)path; return NULL; }
+DWORD ds4_rumble_set(Ds4Rumble *rumble, WORD left, WORD right) { (void)rumble; (void)left; (void)right; return ERROR_DEVICE_NOT_CONNECTED; }
+void ds4_rumble_close(Ds4Rumble *rumble) { (void)rumble; }
+#endif

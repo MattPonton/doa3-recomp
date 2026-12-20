@@ -25,6 +25,7 @@
 #define PP3_COS_NAME  "costumes.afs"
 #define PP3_COS_SIZE  146941952u
 #define PP3_COS_FNV   0xBB949892B7E9A60Cull   /* FNV-1a 64 of the 1.49 file */
+#define PP3_COS_CRC   0xD1DB71B2u             /* 2.0.1.28: its CRC32, as the release archive lists it */
 #define PP3_NAME_MAX  16                      /* bytes per name-table entry, NUL included */
 
 #ifdef __cplusplus
@@ -57,6 +58,7 @@ int doa3pp_cos_entry(int k, char prefix[4], int *cos, int *alt, int *proxy,
 int doa3pp_cos_replace_on(void);
 /* rollback.479: costume k's slot has hairstyle alternates (Matt's list). */
 int doa3pp_cos_hair(int k);
+int doa3pp_cos_no_sword(int k);   /* 2.0.1.18: entry k is a Kasumi costume without a sword */
 /* rollback.481: the archive is open this session (it cannot be replaced). */
 int doa3pp_cos_in_use(void);
 

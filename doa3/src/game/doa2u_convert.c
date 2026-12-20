@@ -38,14 +38,21 @@ static void logf_(Ctx *c, const char *fmt, ...)
     va_end(ap);
     if (k > 0) c->logat += (size_t)k < c->loglen - c->logat ? (size_t)k : c->loglen - c->logat - 1;
 }
+/* 2.0.1.15: the standard 4 MB chunks are kept for the next conversion
+ * instead of freed (a conversion works in about 20 MB: fresh memory from
+ * the system costs a page fault and a zero fill on every first touch, a
+ * third of a conversion's time). Only the game thread converts. */
+#define ARENA_CHUNK ((size_t)4 << 20)
+static Chunk *s_spare;
 static void *amalloc(Ctx *c, size_t n)
 {
     Chunk *h = c->chunks;
     uint8_t *p;
     n = (n + 15) & ~(size_t)15;
     if (!h || h->used + n > h->cap) {
-        size_t cap = n > (4u << 20) ? n : (4u << 20);
-        h = (Chunk *)malloc(sizeof(Chunk) + 16 + cap);
+        size_t cap = n > ARENA_CHUNK ? n : ARENA_CHUNK;
+        if (cap == ARENA_CHUNK && s_spare) { h = s_spare; s_spare = h->next; }
+        else h = (Chunk *)malloc(sizeof(Chunk) + 16 + cap);
         if (!h) fail(c, "out of memory");
         h->next = c->chunks; h->used = 0; h->cap = cap;
         c->chunks = h;
@@ -57,7 +64,12 @@ static void *amalloc(Ctx *c, size_t n)
 }
 static void afree_all(Ctx *c)
 {
-    while (c->chunks) { Chunk *n = c->chunks->next; free(c->chunks); c->chunks = n; }
+    while (c->chunks) {
+        Chunk *n = c->chunks->next;
+        if (c->chunks->cap == ARENA_CHUNK) { c->chunks->next = s_spare; s_spare = c->chunks; }
+        else free(c->chunks);   /* a one-off larger chunk */
+        c->chunks = n;
+    }
 }
 
 /* growable byte buffer (arena) */
@@ -152,12 +164,19 @@ static void mt_init(MT *m, uint32_t s)
 static uint32_t mt_next(MT *m)
 {
     uint32_t y;
-    if (m->i >= 624) {
+    if (m->i >= 624) {   /* the same twist, split so no index wraps (2.0.1.15) */
+        uint32_t *t = m->mt;
         int k;
-        for (k = 0; k < 624; k++) {
-            y = (m->mt[k] & 0x80000000u) | (m->mt[(k + 1) % 624] & 0x7FFFFFFFu);
-            m->mt[k] = m->mt[(k + 397) % 624] ^ (y >> 1) ^ ((y & 1) ? 0x9908B0DFu : 0);
+        for (k = 0; k < 227; k++) {
+            y = (t[k] & 0x80000000u) | (t[k + 1] & 0x7FFFFFFFu);
+            t[k] = t[k + 397] ^ (y >> 1) ^ ((0u - (y & 1)) & 0x9908B0DFu);
         }
+        for (; k < 623; k++) {
+            y = (t[k] & 0x80000000u) | (t[k + 1] & 0x7FFFFFFFu);
+            t[k] = t[k - 227] ^ (y >> 1) ^ ((0u - (y & 1)) & 0x9908B0DFu);
+        }
+        y = (t[623] & 0x80000000u) | (t[0] & 0x7FFFFFFFu);
+        t[623] = t[396] ^ (y >> 1) ^ ((0u - (y & 1)) & 0x9908B0DFu);
         m->i = 0;
     }
     y = m->mt[m->i++];
@@ -184,7 +203,12 @@ int doa2u_decrypt(uint8_t *d, size_t n, int is_cat)
     m = (MT *)malloc(sizeof(MT));
     if (!m) return 0;
     mt_init(m, key);
-    for (i = 0; i < words; i++) W32p(d + start + 4 * i, U32p(d + start + 4 * i) ^ (mt_next(m) + 0x31415926u));
+    for (i = 0; i < words; i++) {   /* whole words: the target is little-endian too */
+        uint32_t w;
+        memcpy(&w, d + start + 4 * i, 4);
+        w ^= mt_next(m) + 0x31415926u;
+        memcpy(d + start + 4 * i, &w, 4);
+    }
     free(m);
     W32p(d, magic);
     return 1;
@@ -1509,23 +1533,43 @@ static void enc_channel(Ctx *x, const int *vidx, size_t nv, const int *base, int
     Buf L = { 0 };
     uint32_t offs0, off;
     int j;
+    size_t hcap = 16, hs, *slot, *cnt, *first, *last, *nxt;
+    /* 2.0.1.15: the groups (in first-seen order) are found through a hash
+     * of the key, and each group's vertices through a list (both were
+     * scans: of every group so far, of every vertex per group) */
+    while (hcap < 2 * nv) hcap *= 2;
+    slot = (size_t *)amalloc(x, sizeof(size_t) * hcap);
+    for (hs = 0; hs < hcap; hs++) slot[hs] = (size_t)-1;
     for (i = 0; i < nv; i++) {
         int *k = keys + w * i, t;
+        uint32_t h = 0x811C9DC5u;
         for (t = 0; t < 3; t++) k[t] = base[3 * i + t];
         for (j = 0; j < nt; j++)
             for (t = 0; t < 3; t++) {
                 int val = targets[j][3 * i + t];
                 k[3 + 3 * j + t] = val > 32767 ? 32767 : val < -32767 ? -32767 : val;
             }
-        for (g = 0; g < ng; g++) if (!memcmp(keys + w * rep[g], k, sizeof(int) * w)) break;
-        if (g == ng) rep[ng++] = i;
+        for (g = 0; g < w; g++) { h ^= (uint32_t)k[g]; h *= 0x01000193u; }
+        for (hs = h & (hcap - 1);; hs = (hs + 1) & (hcap - 1)) {
+            if (slot[hs] == (size_t)-1) { slot[hs] = ng; rep[ng] = i; g = ng++; break; }
+            if (!memcmp(keys + w * rep[slot[hs]], k, sizeof(int) * w)) { g = slot[hs]; break; }
+        }
         gid[i] = g;
     }
+    cnt = (size_t *)amalloc(x, sizeof(size_t) * (ng ? ng : 1));
+    first = (size_t *)amalloc(x, sizeof(size_t) * (ng ? ng : 1));
+    last = (size_t *)amalloc(x, sizeof(size_t) * (ng ? ng : 1));
+    nxt = (size_t *)amalloc(x, sizeof(size_t) * (nv ? nv : 1));
+    for (g = 0; g < ng; g++) cnt[g] = 0;
+    for (i = 0; i < nv; i++) {
+        g = gid[i];
+        nxt[i] = (size_t)-1;
+        if (cnt[g]++) nxt[last[g]] = i; else first[g] = i;
+        last[g] = i;
+    }
     for (g = 0; g < ng; g++) {
-        size_t cnt = 0;
-        for (i = 0; i < nv; i++) cnt += gid[i] == g;
-        bu16(x, &L, (unsigned)cnt);
-        for (i = 0; i < nv; i++) if (gid[i] == g) bu16(x, &L, (unsigned)vidx[i]);
+        bu16(x, &L, (unsigned)cnt[g]);
+        for (i = first[g]; i != (size_t)-1; i = nxt[i]) bu16(x, &L, (unsigned)vidx[i]);
     }
     bu16(x, &L, 0);
     memset(out, 0, sizeof *out);
@@ -1918,14 +1962,17 @@ static uint8_t *build_lnk(Conv *v, const Cat *Cat_, size_t *out_n)
                 if ((e->obj & 0xFFFF) != (uint32_t)Cat_->main_[1] || !e->nv) continue;   /* empty: Zack */
                 nn = (size_t *)amalloc(x, sizeof(size_t) * (R->G ? R->G : 1));
                 double *norms = (double *)amalloc(x, sizeof(double) * (R->G ? R->G : 1));
+                /* 2.0.1.15: the entry's rest positions read once (the loop
+                 * read the same values, bounds-checked, for every group) */
+                double *P0 = (double *)amalloc(x, sizeof(double) * 3 * e->nv);
+                for (q = 0; q < e->nv; q++) { int a; for (a = 0; a < 3; a++) P0[3 * q + a] = ENT_POS(e, 0, q, a); }
                 for (g = 0; g < R->G; g++) {
                     double rb[3], bd = 0, dd[3];
                     int a;
                     for (a = 0; a < 3; a++) rb[a] = R->base[3 * g + a] / 32767.0;
                     for (q = 0; q < e->nv; q++) {
-                        double sm;
-                        for (a = 0; a < 3; a++) dd[a] = rb[a] - ENT_POS(e, 0, q, a);
-                        sm = np_sq3(dd);
+                        double sm, d0 = rb[0] - P0[3 * q], d1 = rb[1] - P0[3 * q + 1], d2 = rb[2] - P0[3 * q + 2];
+                        sm = d0 * d0 + (d1 * d1 + d2 * d2);   /* np_sq3's order */
                         if (q == 0 || sm < bd) { bd = sm; nn[g] = q; }
                     }
                     for (a = 0; a < 3; a++) dd[a] = rb[a] - ENT_POS(e, 0, nn[g], a);
@@ -2073,7 +2120,7 @@ static uint8_t *build_lnk(Conv *v, const Cat *Cat_, size_t *out_n)
                  * on Ayane shapes agree with the rendered map on 10 of 12) */
                 RefChan *R = &ref[cp];
                 size_t g, *hnn;
-                double *norms, *dg;
+                double *norms, *dg, *hg, *rp;
                 int k2;
                 if (!R->ok) continue;
                 if (R->n > 64) fail(x, "hand poses");
@@ -2082,25 +2129,37 @@ static uint8_t *build_lnk(Conv *v, const Cat *Cat_, size_t *out_n)
                 norms = (double *)amalloc(x, sizeof(double) * (R->G ? R->G : 1));
                 dg = (double *)amalloc(x, sizeof(double) * 3 * (R->G ? R->G : 1));
                 if (!nv) fail(x, "empty hand entry");
-                for (g = 0; g < R->G; g++) {
-                    double bd = 0, dd[3], sm;
-                    for (q = 0; q < nv; q++) {
-                        for (a = 0; a < 3; a++) dd[a] = R->base[3 * g + a] / 32767.0 - HP(0, q, a);
-                        sm = np_sq3(dd);
-                        if (q == 0 || sm < bd) { bd = sm; hnn[g] = q; }
+                {   /* 2.0.1.15: pose 0's positions read once */
+                    double *P0 = (double *)amalloc(x, sizeof(double) * 3 * nv);
+                    for (q = 0; q < nv; q++) for (a = 0; a < 3; a++) P0[3 * q + a] = HP(0, q, a);
+                    for (g = 0; g < R->G; g++) {
+                        double bd = 0, sm, r0 = R->base[3 * g] / 32767.0, r1 = R->base[3 * g + 1] / 32767.0, r2 = R->base[3 * g + 2] / 32767.0;
+                        for (q = 0; q < nv; q++) {
+                            double d0 = r0 - P0[3 * q], d1 = r1 - P0[3 * q + 1], d2 = r2 - P0[3 * q + 2];
+                            sm = d0 * d0 + (d1 * d1 + d2 * d2);   /* np_sq3's order */
+                            if (q == 0 || sm < bd) { bd = sm; hnn[g] = q; }
+                        }
                     }
+                }
+                /* 2.0.1.15: each DOAU pose's positions at the groups' nearest
+                 * vertices, and each DOA3 pose's, worked out once (the loop
+                 * did both for every pair) */
+                hg = (double *)amalloc(x, sizeof(double) * 3 * (R->G ? R->G : 1) * e->cnt);
+                rp = (double *)amalloc(x, sizeof(double) * 3 * (R->G ? R->G : 1));
+                {   uint32_t jj;
+                    for (jj = 0; jj < e->cnt; jj++)
+                        for (g = 0; g < R->G; g++) for (a = 0; a < 3; a++) hg[(jj * R->G + g) * 3 + a] = HP(jj, hnn[g], a);
                 }
                 for (k2 = -1; k2 < (int)hn; k2++) {   /* -1: the rest shape */
                     double be = 0;
                     uint32_t jj;
                     int bj = 0;
+                    for (g = 0; g < R->G; g++)
+                        for (a = 0; a < 3; a++) rp[3 * g + a] = R->base[3 * g + a] / 32767.0 + (k2 >= 0 ? R->t[k2][3 * g + a] / 32767.0 : 0.0);
                     for (jj = 0; jj < e->cnt; jj++) {
                         double err, mean[3] = { 0, 0, 0 };
-                        for (g = 0; g < R->G; g++)
-                            for (a = 0; a < 3; a++) {
-                                double rp = R->base[3 * g + a] / 32767.0 + (k2 >= 0 ? R->t[k2][3 * g + a] / 32767.0 : 0.0);
-                                dg[3 * g + a] = rp - HP(jj, hnn[g], a);
-                            }
+                        const double *hj = hg + (size_t)jj * R->G * 3;
+                        for (g = 0; g < 3 * R->G; g++) dg[g] = rp[g] - hj[g];
                         for (a = 0; a < 3; a++) {
                             double sm = 0;
                             for (g = 0; g < R->G; g++) sm += dg[3 * g + a];

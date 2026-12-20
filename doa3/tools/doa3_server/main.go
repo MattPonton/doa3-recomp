@@ -46,9 +46,9 @@ import (
 const (
 	magic     = 0x424C3344 // "D3LB"
 	protoVer  = 3
-	serverVer = 4 // rollback.432: game variants (3.1 / 3.2 / 3++) in HELLO and LIST
+	serverVer = 6 // rollback.432: game variants (3.1 / 3.2 / 3++) in HELLO and LIST; 5 (2.0.1.24): players in, in HOST and LIST; 6 (2.0.1.36): ROOMNEW
 	// the program's version: protocol.release.fix (the Windows file details carry it too: versioninfo.rc)
-	Version    = "3.2.1" // rollback.441/447: game variants (JPN / EUR / 3++) in HELLO, LIST and joins; same build only
+	Version    = "3.5.0" // rollback.441/447: game variants (JPN / EUR / 3++) in HELLO, LIST and joins; same build only; 3.3.0: players in; 3.4.0: new public rooms announced; 3.4.1: every 30 s a player; 3.5.0: doa3_server.ini, read live
 	hdrLen     = 8
 	nameLen    = 24
 	clientTTL  = 20 * time.Second
@@ -86,6 +86,12 @@ const (
 	tRData   = 109 // to a spectator: pairs
 	tRelay   = 110 // to a spectator: watch this relay
 	tRHeadR  = 111 // to a spectator: the relay's header
+	tRoomNew = 112 // 3.4.0: to a game that asked (HELLO flag 1): someone made a public room
+)
+
+const (
+	helloNotify  = 1           // HELLO flags bit 0: send me ROOMNEW
+	announceKeep = 1024 // player keys remembered for the announce gap (3.5.0: doa3_server.ini, config.go)
 )
 
 const (
@@ -151,6 +157,7 @@ type client struct {
 	state     uint8 // 1 open, 2 in a match
 	specs     uint8
 	flags     uint8
+	playersIn uint8 // 2.0.1.24: players in the room, the host too (HOST's 10th byte; absent: 0, not said)
 	lastConn  time.Time
 	hostSince time.Time
 	pin       uint16
@@ -158,6 +165,7 @@ type client struct {
 	code      string
 	wrongPINs uint16
 	kicked    map[uint32]bool // player keys the host removed from this room
+	notify    bool            // 3.4.0: HELLO flag 1, wants ROOMNEW
 }
 
 type relay struct {
@@ -212,12 +220,18 @@ type server struct {
 	nextID  uint32
 	started time.Time
 	rx, tx  uint64
+	// 3.4.0: when each player key's room was last announced
+	announced map[uint32]time.Time
+	// 3.5.0: the settings in doa3_server.ini, read again when it changes
+	cfg     config
+	cfgFile *configFile
 }
 
 func main() {
 	port := flag.Int("port", 3030, "UDP port")
 	bind := flag.String("bind", "0.0.0.0", "address to listen on")
 	ver := flag.Bool("version", false, "print the version and exit")
+	cfgPath := flag.String("config", "", "settings file (default: doa3_server.ini next to the executable)")
 	flag.Parse()
 	if *ver {
 		fmt.Printf("doa3_server %s (protocol %d)\n", Version, protoVer)
@@ -241,9 +255,12 @@ func main() {
 		tries:   map[string]*pinTries{},
 		relays:  map[uint32]*relay{},
 		nextID:  1,
+		announced: map[uint32]time.Time{},
 		started: time.Now(),
 	}
 	log.Printf("doa3_server %s (protocol %d) listening on UDP %s:%d", Version, protoVer, *bind, *port)
+	s.cfgFile = &configFile{path: configPath(*cfgPath)}
+	s.cfg = s.cfgFile.start(time.Now())
 	s.run()
 }
 
@@ -265,6 +282,7 @@ func (s *server) run() {
 			s.sweep(now)
 			lastSweep = now
 		}
+		s.cfg, _ = s.cfgFile.poll(s.cfg, now) // 3.5.0: doa3_server.ini changed
 		if now.Sub(lastStats) >= 10*time.Minute {
 			hosts := 0
 			for _, c := range s.byID {
@@ -400,6 +418,43 @@ func (s *server) send(to *net.UDPAddr, typ uint8, seq uint16, body []byte) {
 	s.tx++
 }
 
+// 3.4.0: tell the games that asked (HELLO flag 1) of the same build that c
+// made a public room: session u32, key u32, flags u8, variant u8, name[24].
+// Not c itself or another game of the same player, and a player's rooms at
+// most once every announce_gap_seconds (doa3_server.ini; a room closed and made again is not news twice).
+func (s *server) announce(c *client, now time.Time) {
+	gap := s.cfg.announceGap // 3.5.0: doa3_server.ini
+	if t, ok := s.announced[c.key]; ok && now.Sub(t) < gap {
+		return
+	}
+	if len(s.announced) >= announceKeep {
+		for k, t := range s.announced {
+			if now.Sub(t) >= gap {
+				delete(s.announced, k)
+			}
+		}
+		if len(s.announced) >= announceKeep {
+			return
+		}
+	}
+	s.announced[c.key] = now
+	b := make([]byte, 4+4+1+1+nameLen)
+	binary.LittleEndian.PutUint32(b[0:], c.id)
+	binary.LittleEndian.PutUint32(b[4:], c.key)
+	b[8] = c.flags
+	b[9] = c.variant
+	copy(b[10:10+nameLen-1], c.name)
+	told := 0
+	for _, o := range s.byID {
+		if o == c || !o.notify || o.build != c.build || o.key == c.key {
+			continue
+		}
+		s.send(o.addr, tRoomNew, 0, b)
+		told++
+	}
+	log.Printf("%s (%08X) made a public room: told %d games", c.name, c.key, told)
+}
+
 func (s *server) sendErr(to *net.UDPAddr, seq uint16, code, forType uint8) {
 	s.sendErrArg(to, seq, code, forType, 0)
 }
@@ -446,6 +501,7 @@ func (s *server) handle(p []byte, from *net.UDPAddr, now time.Time) {
 			s.perIP[ip]++
 		}
 		c.build = binary.LittleEndian.Uint32(body[0:])
+		c.notify = body[8]&helloNotify != 0 // 3.4.0
 		c.variant = 0
 		if len(body) > 4+4+1+nameLen+4+2 { // rollback.432
 			c.variant = body[4+4+1+nameLen+4+2]
@@ -505,7 +561,9 @@ func (s *server) handle(p []byte, from *net.UDPAddr, now time.Time) {
 		// rollback.432: page u8, then 1 for the long list: also the rooms of
 		// the other game variants (3.1 / 3.2 / 3++, seen but not joinable),
 		// each entry with the variant u8 after the name
-		ext := len(body) >= 2 && body[1] == 1
+		ext := len(body) >= 2 && body[1] >= 1
+		// 2.0.1.24: long = 2 also adds the players in u8 after the variant
+		ext2 := len(body) >= 2 && body[1] >= 2
 		// rollback.447: one DOA3.exe runs every variant, so only its own build's rooms
 		// (an older build's showed too, Matt); the long list adds their variants
 		listed := func(build uint32, variant uint8) bool {
@@ -555,6 +613,9 @@ func (s *server) handle(p []byte, from *net.UDPAddr, now time.Time) {
 			if ext {
 				el++ // rollback.432: the variant
 			}
+			if ext2 {
+				el++ // 2.0.1.24: the players in
+			}
 			e := make([]byte, el)
 			binary.LittleEndian.PutUint32(e[0:], h.id)
 			binary.LittleEndian.PutUint32(e[4:], h.key)
@@ -567,15 +628,20 @@ func (s *server) handle(p []byte, from *net.UDPAddr, now time.Time) {
 			if ext {
 				e[11+nameLen] = h.variant
 			}
+			if ext2 {
+				e[12+nameLen] = h.playersIn // 0 for a finished session (state 3)
+			}
 			out = append(out, e...)
 		}
 		s.send(from, tListR, seq, out)
 
 	case tHost:
-		// state u8, specs u8, flags u8, pin u16, token u32 -> session u32, code[6]
+		// state u8, specs u8, flags u8, pin u16, token u32, then (2.0.1.24) players in u8, then (3.4.0)
+		// announce u8 (1: a room the player just made in Create room) -> session u32, code[6]
 		if len(body) < 9 {
 			return
 		}
+		fresh := !c.hosting
 		if !c.hosting {
 			c.hostSince = now
 			c.code = s.newCode()
@@ -593,6 +659,13 @@ func (s *server) handle(p []byte, from *net.UDPAddr, now time.Time) {
 			c.flags &^= flagPrivate
 		}
 		c.token = binary.LittleEndian.Uint32(body[5:])
+		c.playersIn = 0
+		if len(body) >= 10 {
+			c.playersIn = min(body[9], 4)
+		}
+		if fresh && len(body) >= 11 && body[10] == 1 && c.state == 1 && c.flags&flagPrivate == 0 {
+			s.announce(c, now)
+		}
 		r := make([]byte, 4+codeLen)
 		binary.LittleEndian.PutUint32(r, c.id)
 		copy(r[4:], c.code)

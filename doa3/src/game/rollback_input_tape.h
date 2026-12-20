@@ -39,6 +39,9 @@ int doa3_input_tape_set_state(Doa3InputTape *,uint64_t frame,uint32_t port,uint3
 void doa3_input_tape_set_lenient(Doa3InputTape *,int on);
 /* rollback.117: netplay -- forget the last recorded frame (`frame`) */
 int doa3_input_tape_drop_last(Doa3InputTape *,uint64_t frame);
+/* 2.0.1.10: keep only the last `n` recorded frames (between frames), so a
+ * long session's tape never fills and needs no renewal */
+int doa3_input_tape_keep_last(Doa3InputTape *,unsigned n);
 DWORD doa3_input_state(DWORD port,XBOX_INPUT_STATE *);
 DWORD doa3_input_mask(void);
 DWORD doa3_input_reconfigured(void);

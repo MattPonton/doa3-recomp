@@ -3,6 +3,11 @@
 
 set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/third_party/imgui)
 
+set(UI_IMGUI_PLATFORM_BACKEND
+    $<$<PLATFORM_ID:Windows>:${IMGUI_DIR}/backends/imgui_impl_win32.cpp>
+    $<$<NOT:$<PLATFORM_ID:Windows>>:${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp>
+)
+
 add_library(doa3_ui STATIC
     doa3_ui.cpp
     pause_menu.cpp
@@ -15,10 +20,12 @@ add_library(doa3_ui STATIC
     ${IMGUI_DIR}/imgui_draw.cpp
     ${IMGUI_DIR}/imgui_tables.cpp
     ${IMGUI_DIR}/imgui_widgets.cpp
-    ${IMGUI_DIR}/backends/imgui_impl_win32.cpp
+    ${UI_IMGUI_PLATFORM_BACKEND}
     ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
 )
-target_compile_definitions(doa3_ui PRIVATE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
+if(WIN32)
+    target_compile_definitions(doa3_ui PRIVATE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
+endif()
 
 target_include_directories(doa3_ui PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -27,15 +34,20 @@ target_include_directories(doa3_ui PUBLIC
 
 target_link_libraries(doa3_ui PRIVATE
     input_compat
-    d3d11
-    d3dcompiler
-    dxgi
-    xinput
-    user32
-    dwmapi
-    comdlg32
-    shell32
+    doa3_platform
 )
+if(WIN32)
+    target_link_libraries(doa3_ui PRIVATE
+        d3d11
+        d3dcompiler
+        dxgi
+        xinput
+        user32
+        dwmapi
+        comdlg32
+        shell32
+    )
+endif()
 
 # ImGui is third-party: build it clean but do not hold it to our warning level.
 if(MSVC)

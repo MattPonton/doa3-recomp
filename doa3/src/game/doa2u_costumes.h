@@ -76,6 +76,9 @@ int doa2u_names(int grp, int i, int a, char xpr[DOA2U_NAME], char cat[DOA2U_NAME
 int doa2u_d2_style(int grp, int i);              /* rollback.418/419 */
 int doa2u_d3_style(int grp, int k, int *d3num);   /* rollback.419 */
 int doa2u_d3_extra(int grp, int i, int *d3num, int *d3alt, char xpr[DOA2U_NAME], char cat[DOA2U_NAME]);
+/* Tools of local test builds (see doa2u_costumes.c); otherwise nothing.
+ * Called once doa2u_init has run (or was skipped). */
+void doa2u_local_tools(void);
 
 /* The two hex digits of costume i's file name (for logs), or -1. */
 int doa2u_number(int grp, int i);

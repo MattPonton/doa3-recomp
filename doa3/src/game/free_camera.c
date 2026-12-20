@@ -1,5 +1,8 @@
 #include "window_host.h"   /* rollback.449 */
 #include "free_camera.h"
+#ifndef _WIN32
+#include <SDL3/SDL.h>
+#endif
 #include "free_camera_math.h"
 #include "input/xinput_xbox.h"
 #include "online/netplay_session.h"
@@ -43,8 +46,15 @@ float free_camera_projection_fov(unsigned index, float radians)
 void free_camera_release_mouse(void)
 {
     if (s_captured) {
+#ifdef _WIN32
         ClipCursor(NULL);
         SetCursor(LoadCursor(NULL, IDC_ARROW));
+        doa3_host_set_cursor(1);
+#else
+        SDL_Window *w = (SDL_Window *)doa3_linux_get_sdl_window();
+        if (w) SDL_SetWindowRelativeMouseMode(w, false);
+        ShowCursor(TRUE);
+#endif
     }
     s_captured = 0;
     s_mouse_x = s_mouse_y = 0;
@@ -99,6 +109,7 @@ int free_camera_wndproc(HWND window, UINT message, WPARAM wp, LPARAM lp)
         SetCursor(NULL);
         return 1;
     }
+#ifdef _WIN32
     if (message == WM_INPUT && s_captured) {
         RAWINPUT input;
         UINT size = sizeof(input);
@@ -109,8 +120,19 @@ int free_camera_wndproc(HWND window, UINT message, WPARAM wp, LPARAM lp)
         }
         /* DefWindowProc must still perform WM_INPUT foreground cleanup. */
     }
+#endif
     return 0;
 }
+
+#ifndef _WIN32
+void free_camera_sdl_motion(float dx, float dy)
+{
+    if (s_captured) {
+        s_mouse_x += (LONG)dx;
+        s_mouse_y += (LONG)dy;
+    }
+}
+#endif
 
 static float key(int code) { return (GetAsyncKeyState(code) & 0x8000) ? 1.0f : 0.0f; }
 
@@ -129,8 +151,12 @@ void free_camera_tick(HWND window, int menu_open)
         free_camera_release_mouse();
         return;
     }
+#ifdef _WIN32
     if (!s_registered) {
-        RAWINPUTDEVICE device = {1, 2, 0, window};
+        /* RIDEV_INPUTSINK lets raw mouse deltas reach the child process while
+         * the top-level host window holds foreground focus; gated above by
+         * doa3_window_foreground(window). */
+        RAWINPUTDEVICE device = {1, 2, (DWORD)(doa3_host_presents() ? RIDEV_INPUTSINK : 0), window};
         s_registered = RegisterRawInputDevices(&device, 1, sizeof(device)) != 0;
     }
     {
@@ -139,7 +165,13 @@ void free_camera_tick(HWND window, int menu_open)
         MapWindowPoints(window, NULL, (POINT *)&rect, 2);
         ClipCursor(&rect);
         SetCursor(NULL);
+        if (!s_captured) doa3_host_set_cursor(0);
     }
+#else
+    if (!s_captured && window) {
+        SDL_SetWindowRelativeMouseMode((SDL_Window *)window, true);
+    }
+#endif
     if (!s_captured) { s_mouse_x = s_mouse_y = 0; dt = 0; }
     s_captured = 1;
     dt = fmaxf(0, fminf(dt, 0.05f));

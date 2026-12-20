@@ -498,8 +498,11 @@ int xbox_path_disc_list_next(int *next, WIN32_FIND_DATAW *fd);
 void xbox_path_disc_canonical_name(WCHAR *name, size_t cap);   /* the disc's files in a fixed order */
 /* rollback.97: sizes of the disc's files, compared when netplay connects */
 uint32_t xbox_path_disc_fingerprint(void);
+/* 2.0.1.42: a version's files (overlay its folder over HDD\\D, NULL the JAPAN ones) */
+uint32_t xbox_path_disc_fingerprint_for(const WCHAR *overlay);
 /* rollback.99: HDD\\E\\TDATA\\<title>\\DOA3SAVE.DAT, whatever E: maps to */
 void xbox_path_offline_save(WCHAR *out, size_t cap);
+void xbox_path_offline_save_for(uint32_t title_id, WCHAR *out, size_t cap);
 
 /* ============================================================================
  * Pool Allocator (kernel_pool.c)

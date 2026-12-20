@@ -40,24 +40,89 @@ static int         g_oal_num_free;
 static int16_t     g_oal_scratch[OUT_BUF_SAMPLES][OUT_CHANNELS];
 static int         g_oal_initialized = 0;
 static int         g_oal_frames_written = 0;
+static long        g_oal_device_gen = -1;
+static SRWLOCK     g_oal_enum_lock = SRWLOCK_INIT;
+/* 2.0.1.27 (Matt): with the output on System Default, OpenAL Soft does not
+ * move to a new system default by itself; it reports the change
+ * (ALC_SOFT_system_events, from its own thread), and the mixer thread
+ * reopens the device on the new default (oal_service_device_switch). */
+static volatile LONG g_oal_default_changed;
+static void ALC_APIENTRY oal_event(ALCenum type, ALCenum dev_type, ALCdevice *device, ALCsizei length,
+                                   const ALCchar *message, void *user) ALC_API_NOEXCEPT17
+{
+    (void)device; (void)length; (void)message; (void)user;
+    if (type == ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT && dev_type == ALC_PLAYBACK_DEVICE_SOFT)
+        InterlockedExchange(&g_oal_default_changed, 1);
+}
+static void oal_watch_default(void)
+{
+    static int s_done;
+    ALCenum ev = ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT;
+    if (s_done) return;
+    s_done = 1;
+    if (!alcIsExtensionPresent(NULL, "ALC_SOFT_system_events") ||
+        alcEventIsSupportedSOFT(ev, ALC_PLAYBACK_DEVICE_SOFT) != ALC_EVENT_SUPPORTED_SOFT) {
+        fprintf(stderr, "[OAL] this audio system does not report default output changes; System Default stays on the device it opened\n");
+        return;
+    }
+    alcEventCallbackSOFT(oal_event, NULL);
+    alcEventControlSOFT(1, &ev, ALC_TRUE);
+}
+
+/* 48 kHz like the console; no HRTF or limiter on the finished mix */
+static const ALCint k_oal_attrs[] = {
+    ALC_FREQUENCY, OUT_SAMPLE_RATE,
+    ALC_HRTF_SOFT, ALC_FALSE,
+    ALC_OUTPUT_LIMITER_SOFT, ALC_FALSE,
+    0
+};
+
+int oal_enum_output_devices(char names[][256], int max_count)
+{
+    const ALCchar *list = NULL;
+    int count = 0;
+    if (!names || max_count <= 0) return 0;
+
+    AcquireSRWLockExclusive(&g_oal_enum_lock);
+    if (alcIsExtensionPresent(NULL, "ALC_ENUMERATE_ALL_EXT"))
+        list = alcGetString(NULL, ALC_ALL_DEVICES_SPECIFIER);
+    else if (alcIsExtensionPresent(NULL, "ALC_ENUMERATION_EXT"))
+        list = alcGetString(NULL, ALC_DEVICE_SPECIFIER);
+
+    while (list && *list && count < max_count) {
+        size_t len = strlen(list);
+        snprintf(names[count], 256, "%s", list);
+        count++;
+        list += len + 1;
+    }
+    ReleaseSRWLockExclusive(&g_oal_enum_lock);
+    return count;
+}
 
 int oal_init(void)
 {
-    /* 48 kHz like the console; no HRTF or limiter on the finished mix */
-    const ALCint attrs[] = {
-        ALC_FREQUENCY, OUT_SAMPLE_RATE,
-        ALC_HRTF_SOFT, ALC_FALSE,
-        ALC_OUTPUT_LIMITER_SOFT, ALC_FALSE,
-        0
-    };
+    char want[AUDIO_DEVICE_NAME_MAX];
     int i;
 
-    g_oal_device = alcOpenDevice(NULL);
+    g_oal_device_gen = audio_output_device_generation();
+    audio_output_device_get(want, sizeof(want));
+    oal_watch_default();   /* 2.0.1.27 */
+    InterlockedExchange(&g_oal_default_changed, 0);
+
+    if (want[0]) {
+        g_oal_device = alcOpenDevice(want);
+        if (!g_oal_device) {
+            fprintf(stderr, "[OAL] saved output device \"%s\" unavailable; falling back to system default\n", want);
+            g_oal_device = alcOpenDevice(NULL);
+        }
+    } else {
+        g_oal_device = alcOpenDevice(NULL);
+    }
     if (!g_oal_device) {
         fprintf(stderr, "[OAL] no output device\n");
         return 0;
     }
-    g_oal_context = alcCreateContext(g_oal_device, attrs);
+    g_oal_context = alcCreateContext(g_oal_device, k_oal_attrs);
     if (!g_oal_context || !alcSetThreadContext(g_oal_context)) {
         if (g_oal_context) alcDestroyContext(g_oal_context);
         alcCloseDevice(g_oal_device);
@@ -97,6 +162,47 @@ int oal_init(void)
     g_oal_frames_written = 0;
 
     return 1;
+}
+
+int oal_service_device_switch(void)
+{
+    long gen = audio_output_device_generation();
+    char want[AUDIO_DEVICE_NAME_MAX];
+    const ALCchar *target;
+    ALCboolean ok;
+
+    if (gen == g_oal_device_gen) {
+        /* 2.0.1.27: the system default output changed: follow it when the
+         * setting is System Default (a chosen device stays) */
+        if (!g_oal_initialized || !InterlockedExchange(&g_oal_default_changed, 0)) return g_oal_initialized;
+        audio_output_device_get(want, sizeof(want));
+        if (want[0]) return g_oal_initialized;
+        fprintf(stderr, "[OAL] the system default output changed; following it\n");
+    } else {
+        if (!g_oal_initialized) return oal_init();
+        g_oal_device_gen = gen;
+        audio_output_device_get(want, sizeof(want));
+    }
+    target = want[0] ? want : NULL;
+
+    ok = alcReopenDeviceSOFT(g_oal_device, target, k_oal_attrs);
+    if (!ok && target) {
+        fprintf(stderr, "[OAL] failed to switch output device to \"%s\"; falling back to system default\n", want);
+        ok = alcReopenDeviceSOFT(g_oal_device, NULL, k_oal_attrs);
+    }
+    if (ok) {
+        const ALCchar *active = alcGetString(g_oal_device, ALC_ALL_DEVICES_SPECIFIER);
+        ALint queued = 0, state = AL_STOPPED;
+        alGetSourcei(g_oal_source, AL_BUFFERS_QUEUED, &queued);
+        alGetSourcei(g_oal_source, AL_SOURCE_STATE, &state);
+        if (queued > 0 && state != AL_PLAYING)
+            alSourcePlay(g_oal_source);
+        fprintf(stderr, "[OAL] switched output device to \"%s\"\n", active ? active : "?");
+    } else {
+        fprintf(stderr, "[OAL] alcReopenDeviceSOFT failed (err=0x%X)\n", (unsigned)alcGetError(g_oal_device));
+    }
+    fflush(stderr);
+    return g_oal_initialized;
 }
 
 void oal_shutdown(void)

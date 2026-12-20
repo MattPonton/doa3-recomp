@@ -36,6 +36,7 @@ typedef struct {
     uint8_t  watch_open;     /* rollback.244: private, but watching needs no PIN */
     uint8_t  d2;             /* rollback.402: the session uses the DOA2U costumes (flags bit 7) */
     uint8_t  variant;        /* rollback.432: LOBBY_VARIANT_* (another variant's room: seen, not joinable) */
+    uint8_t  in;             /* 2.0.1.24: players in the room, the host too; 0 not said (a server before 5) */
     char     name[LOBBY_NAME_MAX + 1];
 } lobby_entry;
 
@@ -90,6 +91,21 @@ void lobby_pump(void);                   /* every frame */
 int  lobby_handle(const uint8_t *buf, int n, const struct sockaddr_in *from);   /* 1: a lobby packet */
 
 void lobby_host(int state, int specs, int priv, int pin, uint32_t token);   /* priv: bit 0 private, bit 1 watching needs no PIN (rollback.244) */
+void lobby_set_players_in(int n);   /* 2.0.1.24: players in the hosted room, the host too */
+/* 2.0.1.36 (Matt): new public rooms, for the offline notice (server 6). With
+ * notify on, HELLO asks the server for them (ROOMNEW); each is queued (4 at
+ * most) for lobby_take_room_new. lobby_announce_next_host: the next room this
+ * game hosts was made in Create room, so the server tells the others. */
+typedef struct {
+    uint32_t session, key;
+    uint8_t  type;           /* LOBBY_TYPE_* */
+    uint8_t  players;        /* 2-4 */
+    uint8_t  variant;        /* LOBBY_VARIANT_* */
+    char     name[LOBBY_NAME_MAX + 1];
+} lobby_room_new;
+void lobby_set_notify(int on);
+void lobby_announce_next_host(void);
+int  lobby_take_room_new(lobby_room_new *out);
 void lobby_set_doa2u(int on);   /* rollback.402: the hosted session uses the DOA2U costumes (shown in the list) */
 void lobby_set_room_kind(int type, int players);   /* rollback.226: sent with HOST */
 void lobby_unhost(void);

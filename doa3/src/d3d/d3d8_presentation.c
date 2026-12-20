@@ -1,9 +1,18 @@
 #include "d3d8_presentation.h"
 #include "../perf_capture.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static BOOL tearing_supported(void)
 {
+#ifndef _WIN32
+    /* On Linux / Steam Deck (DXVK-Native over Vulkan), ALLOW_TEARING forces
+     * VK_PRESENT_MODE_IMMEDIATE_KHR and causes visible tearing in FMVs and
+     * gameplay. Leave tearing off by default unless explicitly opted in. */
+    const char *e = getenv("DOA3_ALLOW_TEARING");
+    if (!e || strcmp(e, "1") != 0) return FALSE;
+#endif
     IDXGIFactory1 *factory = NULL;
     IDXGIFactory5 *modern = NULL;
     BOOL supported = FALSE;
@@ -75,6 +84,13 @@ HRESULT d3d8_create_presentation(D3D_DRIVER_TYPE driver, UINT device_flags,
 HRESULT d3d8_present_swap_chain(IDXGISwapChain *swap, UINT swap_flags)
 {
     UINT flags = 0;
+    UINT sync_interval = 0;
+#ifndef _WIN32
+    /* On Linux / Steam Deck, use VSync (FIFO) unless tearing was opted in,
+     * eliminating FMV and gameplay screen tearing under Gamescope / Wayland / X11. */
+    if (!(swap_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING))
+        sync_interval = 1;
+#endif
     if (swap_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) {
         BOOL fullscreen = FALSE;
         /* ALLOW_TEARING is invalid in exclusive fullscreen, even if something
@@ -83,7 +99,7 @@ HRESULT d3d8_present_swap_chain(IDXGISwapChain *swap, UINT swap_flags)
             flags = DXGI_PRESENT_ALLOW_TEARING;
     }
     LONGLONG present_begin = doa3_perf_begin();
-    HRESULT hr = IDXGISwapChain_Present(swap, 0, flags);
+    HRESULT hr = IDXGISwapChain_Present(swap, sync_interval, flags);
     doa3_perf_end("DXGI Present", present_begin);
     return hr;
 }

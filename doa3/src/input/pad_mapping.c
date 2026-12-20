@@ -378,7 +378,11 @@ int pad_mapping_load(const char *path)
         if (line[0] == '[') {
             player = -2;
             if (!strncmp(line, "[Input]", 7)) player = -3;
+#ifdef _MSC_VER
             if (sscanf_s(line, "[Player%d]", &value) == 1 && value >= 1 && value <= 4) player = value - 1;
+#else
+            if (sscanf(line, "[Player%d]", &value) == 1 && value >= 1 && value <= 4) player = value - 1;
+#endif
             continue;
         }
         if (player == -2) continue;
@@ -390,8 +394,13 @@ int pad_mapping_load(const char *path)
             unsigned long d1; unsigned d2, d3, b[8];
             int slot = atoi(line + 11) - 1;
             if (slot >= 0 && slot < 4 &&
+#ifdef _MSC_VER
                 sscanf_s(eq + 1, "{%8lx-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x}", &d1, &d2, &d3,
                          &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7]) == 11) {
+#else
+                sscanf(eq + 1, "{%8lx-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x}", &d1, &d2, &d3,
+                       &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7]) == 11) {
+#endif
                 GUID g;
                 int k;
                 g.Data1 = d1; g.Data2 = (unsigned short)d2; g.Data3 = (unsigned short)d3;
@@ -402,14 +411,22 @@ int pad_mapping_load(const char *path)
         }
         if (player == -3) {
             char extra;
+#ifdef _MSC_VER
             if (sscanf_s(eq + 1, "%d %c", &value, &extra, 1u) == 1 &&
+#else
+            if (sscanf(eq + 1, "%d %c", &value, &extra) == 1 &&
+#endif
                 (value == 0 || value == 1)) {
                 if (!strcmp(line, "FocusOnly")) g_focus_only = value;
                 /* CaptureMenu: ignored (rollback.339) */
             }
             continue;
         }
+#ifdef _MSC_VER
         if (player >= 0 && sscanf_s(eq + 1, "%d", &value) == 1) {
+#else
+        if (player >= 0 && sscanf(eq + 1, "%d", &value) == 1) {
+#endif
             if (!strcmp(line, "Device")) {
                 if (value >= PAD_DEVICE_KEYBOARD && value < XBOX_HOST_CONTROLLERS) g_devices[player] = value;
                 continue;

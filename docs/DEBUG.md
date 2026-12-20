@@ -1,9 +1,9 @@
 # Debug tools
 
 The **Debug** tab of the Escape menu holds developer and inspection tools.
-They are not needed to play, some may change or be removed before v1.0, and
-most are unavailable during online play. Sections start collapsed; click a
-heading to expand it.
+It appears when the game is started with the environment variable
+`DOA3_DEBUG=1`. They are not needed to play, some may change or be removed before v1.0, and
+most are unavailable during online play.
 
 ## Camera controls
 
@@ -114,7 +114,7 @@ Each `performance_frames.csv` row also splits the frame into game code
 (`game_ms`), graphics command translation (`pb_ms`, `flush_ms`), the previous
 frame's present and pacing wait, and counts its draws.
 
-**Create a trace file** (now under **Game > Logging** in the menu) records one frame's
+**Create a trace file** (under **Debug > Diagnostics**) records one frame's
 graphics commands (`mtrace_manual_*.txt`) and a screenshot (`aa_*.bmp`) in the
 `Diagnostics` folder, whether or not automatic captures are on. Open the menu
 while a visual bug is on screen and press it; the game keeps running behind

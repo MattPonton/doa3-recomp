@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+
 static IDirectInput8A *s_input;
 static volatile LONG s_discovery_pending = 1;
 static struct {
@@ -297,3 +299,16 @@ const char *ds4_model_name(int slot)
     if (s_pads[slot].generic) return s_pads[slot].name;
     return s_pads[slot].ps5 ? "PS5 controller" : "PS4 controller";
 }
+#else
+/* On Linux, SDL3 handles Xbox, Steam Deck, PS4/PS5, Switch Pro, and generic
+ * gamepads uniformly through the 4 XInput slots in win32_compat.c. */
+int ds4_probe(void) { return 0; }
+void ds4_devices_changed(void) {}
+DWORD ds4_read(int slot, XINPUT_STATE *state) { (void)slot; (void)state; return ERROR_DEVICE_NOT_CONNECTED; }
+DWORD ds4_set_rumble(int slot, const XINPUT_VIBRATION *motors) { (void)slot; (void)motors; return ERROR_DEVICE_NOT_CONNECTED; }
+int ds4_has_rumble(int slot) { (void)slot; return 0; }
+const char *ds4_model_name(int slot) { (void)slot; return "Gamepad"; }
+void ds4_translate(const DIJOYSTATE2 *raw, XINPUT_GAMEPAD *pad) { (void)raw; if (pad) memset(pad, 0, sizeof(*pad)); }
+int ds4_slot_guid(int slot, GUID *out) { (void)slot; (void)out; return 0; }
+void ds4_pin(int slot, const GUID *id) { (void)slot; (void)id; }
+#endif

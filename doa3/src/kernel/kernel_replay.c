@@ -70,6 +70,25 @@ int xbox_kernel_replay_frame_budget(unsigned frames)
 int xbox_kernel_replay_check(uint32_t ordinal,int supported)
 {
     if(!active && !audit_active)return 1;
+    if(supported){
+        static __declspec(thread) DWORD tls_tid;
+        DWORD tid=tls_tid;
+        if(!tid)tid=tls_tid=GetCurrentThreadId();
+        /* Lock-free owner-thread fast path: active/audit_active and their
+         * counters are owned exclusively by one thread while active. Any
+         * rejection, wrong thread, epoch change or budget limit falls through
+         * to the locked slow path below. */
+        if(active && !audit_active && owner==tid && g_xbox_det_active &&
+           epoch==xbox_det_epoch() && !report.reason && report.accepted<call_limit){
+            ++report.accepted;
+            return 1;
+        }
+        if(audit_active && !active && audit_owner==tid && g_xbox_det_active &&
+           audit_epoch==xbox_det_epoch()){
+            if(audit.accepted!=UINT32_MAX)++audit.accepted;
+            return 1;
+        }
+    }
     int ok=1;AcquireSRWLockExclusive(&lock);
     if(audit_active){
         if(audit_owner!=GetCurrentThreadId() || !g_xbox_det_active || audit_epoch!=xbox_det_epoch())audit.invalid=1;

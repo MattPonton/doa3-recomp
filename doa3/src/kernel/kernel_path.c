@@ -274,6 +274,10 @@ int xbox_path_netplay_disc_open_hidden(const WCHAR *win_path)
     if (!win_path || !xbox_path_netplay_profile()) return 0;
     wcscpy_s(dir, MAX_PATH, win_path);
     sep = wcsrchr(dir, L'\\');
+    {
+        WCHAR *fsep = wcsrchr(dir, L'/');
+        if (fsep && (!sep || fsep > sep)) sep = fsep;
+    }
     if (!sep || !sep[1]) return 0;
     *sep = 0;
     if (!xbox_path_netplay_disc_root(dir)) return 0;
@@ -354,13 +358,26 @@ int xbox_path_disc_list_next(int *next, WIN32_FIND_DATAW *fd)
 }
 
 /* rollback.99: the player's own save (HDD\\E), even in the netplay profile. */
-void xbox_path_offline_save(WCHAR *out, size_t cap)
+void xbox_path_offline_save_for(uint32_t title_id, WCHAR *out, size_t cap)
 {
     if (!s_initialized) xbox_path_init(NULL, NULL);
-    swprintf_s(out, cap, L"%s\\E\\TDATA\\%08x\\DOA3SAVE.DAT", s_hdd_dir, (unsigned)s_title_id);
+    swprintf_s(out, cap, L"%s\\E\\TDATA\\%08x\\DOA3SAVE.DAT", s_hdd_dir, (unsigned)title_id);
+}
+
+void xbox_path_offline_save(WCHAR *out, size_t cap)
+{
+    xbox_path_offline_save_for(s_title_id, out, cap);
 }
 
 uint32_t xbox_path_disc_fingerprint(void)
+{
+    return xbox_path_disc_fingerprint_for(s_overlay);
+}
+
+/* 2.0.1.42: the files a version would run with (overlay: its folder over
+ * HDD\D, as xbox_path_disc_file; NULL or "" the JAPAN files), so a room's
+ * can be checked before the restart into it */
+uint32_t xbox_path_disc_fingerprint_for(const WCHAR *overlay)
 {
     uint32_t h = 2166136261u;
     int i;
@@ -369,7 +386,12 @@ uint32_t xbox_path_disc_fingerprint(void)
         WIN32_FILE_ATTRIBUTE_DATA a;
         uint32_t v[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu };      /* missing */
         int k;
-        xbox_path_disc_file(s_disc_files[i], p, MAX_PATH);   /* rollback.441: 3++ differs */
+        p[0] = 0;
+        if (overlay && overlay[0]) {   /* rollback.441: 3++ differs */
+            swprintf_s(p, MAX_PATH, L"%s\\%s", overlay, s_disc_files[i]);
+            if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) p[0] = 0;
+        }
+        if (!p[0]) swprintf_s(p, MAX_PATH, L"%s\\%s", xbox_path_disc_dir(), s_disc_files[i]);
         if (GetFileAttributesExW(p, GetFileExInfoStandard, &a) &&
             !(a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
             v[0] = a.nFileSizeLow; v[1] = a.nFileSizeHigh;

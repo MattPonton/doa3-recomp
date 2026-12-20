@@ -3,10 +3,16 @@
 
 #include "xbe_layout.h"   /* DOA3_XBE_REGION */
 #include "imgui.h"
+#ifdef _WIN32
 #include "backends/imgui_impl_win32.h"
+#else
+#include "backends/imgui_impl_sdl3.h"
+#include <SDL3/SDL.h>
+#endif
 #include "backends/imgui_impl_dx11.h"
 
 #include <d3d11.h>
+#include <dxgi1_2.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <stdio.h>
@@ -14,9 +20,12 @@
 
 extern "C" {
 #include "../game/xiso_extract.h"
+#include "../game/window_host.h"
 }
 
+#ifdef _WIN32
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+#endif
 
 namespace {
 
@@ -39,6 +48,8 @@ char   g_worker_err[512];
 ID3D11Device           *g_dev;
 ID3D11DeviceContext    *g_ctx;
 IDXGISwapChain         *g_swap;
+ID3D11Texture2D        *g_shared_tex;
+IDXGIKeyedMutex        *g_shared_km;
 ID3D11RenderTargetView *g_rtv;
 UINT g_w, g_h;
 
@@ -62,7 +73,10 @@ void Browse()
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrTitle = L"Select your " DOA3_GAME_TITLE_W L" disc image";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) SetImage(file);
+    doa3_host_dialog_begin();   /* 2.0.1.29: in front of the game window every time */
+    const BOOL picked = GetOpenFileNameW(&ofn);
+    doa3_host_dialog_end();
+    if (picked) SetImage(file);
 }
 
 DWORD WINAPI Worker(LPVOID)
@@ -115,12 +129,106 @@ void CreateRTV()
     }
 }
 
+IDXGIAdapter1 *FindHostAdapter()
+{
+    LUID luid = { 0, 0 };
+    if (!doa3_host_adapter_luid(&luid)) return nullptr;
+    IDXGIFactory1 *factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory)) || !factory)
+        return nullptr;
+    IDXGIAdapter1 *found = nullptr;
+    for (UINT i = 0; ; ++i) {
+        IDXGIAdapter1 *ad = nullptr;
+        if (FAILED(factory->EnumAdapters1(i, &ad)) || !ad) break;
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(ad->GetDesc1(&desc)) &&
+            desc.AdapterLuid.LowPart == luid.LowPart &&
+            desc.AdapterLuid.HighPart == luid.HighPart) {
+            found = ad;
+            break;
+        }
+        ad->Release();
+    }
+    factory->Release();
+    return found;
+}
+
+void ReleaseSharedTarget()
+{
+    if (g_shared_tex || g_shared_km) doa3_host_unregister_surface();
+    if (g_rtv)        { g_rtv->Release();        g_rtv = nullptr; }
+    if (g_shared_km)  { g_shared_km->Release();  g_shared_km = nullptr; }
+    if (g_shared_tex) { g_shared_tex->Release(); g_shared_tex = nullptr; }
+}
+
+bool CreateSharedTarget(UINT w, UINT h)
+{
+    if (!w) w = 640;
+    if (!h) h = 480;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+
+    ID3D11Texture2D *tex = nullptr;
+    ID3D11RenderTargetView *rtv = nullptr;
+    IDXGIKeyedMutex *km = nullptr;
+    IDXGIResource1 *res1 = nullptr;
+    HANDLE nt_handle = nullptr;
+
+    if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &tex)) || !tex) goto fail;
+    if (FAILED(g_dev->CreateRenderTargetView(tex, nullptr, &rtv)) || !rtv) goto fail;
+    if (FAILED(tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void **)&km)) || !km) goto fail;
+    if (FAILED(tex->QueryInterface(__uuidof(IDXGIResource1), (void **)&res1)) || !res1) goto fail;
+    if (FAILED(res1->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                                        nullptr, &nt_handle)) || !nt_handle) goto fail;
+    res1->Release();
+    res1 = nullptr;
+    if (!doa3_host_register_surface(nt_handle, w, h)) {
+        CloseHandle(nt_handle);
+        goto fail;
+    }
+    CloseHandle(nt_handle);
+    g_shared_tex = tex;
+    g_shared_km = km;
+    g_rtv = rtv;
+    g_w = w;
+    g_h = h;
+    return true;
+fail:
+    if (res1) res1->Release();
+    if (km) km->Release();
+    if (rtv) rtv->Release();
+    if (tex) tex->Release();
+    return false;
+}
+
 bool CreateDevice()
 {
     RECT rc;
     GetClientRect(g_hwnd, &rc);
     g_w = (UINT)(rc.right - rc.left);
     g_h = (UINT)(rc.bottom - rc.top);
+
+    if (doa3_host_presents()) {
+        IDXGIAdapter1 *ad = FindHostAdapter();
+        HRESULT hr = D3D11CreateDevice(ad, ad ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+                                       nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                       &g_dev, nullptr, &g_ctx);
+        if (ad) ad->Release();
+        if (SUCCEEDED(hr) && CreateSharedTarget(g_w, g_h))
+            return true;
+        ReleaseSharedTarget();
+        if (g_ctx) { g_ctx->Release(); g_ctx = nullptr; }
+        if (g_dev) { g_dev->Release(); g_dev = nullptr; }
+        ShowWindow(g_hwnd, SW_SHOW);
+    }
 
     DXGI_SWAP_CHAIN_DESC sd;
     memset(&sd, 0, sizeof sd);
@@ -145,8 +253,12 @@ bool CreateDevice()
 void DestroyDevice()
 {
     if (g_ctx) { g_ctx->ClearState(); g_ctx->Flush(); }
-    if (g_rtv)  { g_rtv->Release();  g_rtv = nullptr; }
-    if (g_swap) { g_swap->Release(); g_swap = nullptr; }
+    if (g_shared_tex || g_shared_km) {
+        ReleaseSharedTarget();
+    } else {
+        if (g_rtv)  { g_rtv->Release();  g_rtv = nullptr; }
+        if (g_swap) { g_swap->Release(); g_swap = nullptr; }
+    }
     if (g_ctx)  { g_ctx->Release();  g_ctx = nullptr; }
     if (g_dev)  { g_dev->Release();  g_dev = nullptr; }
 }
@@ -157,6 +269,12 @@ void ResizeIfNeeded()
     GetClientRect(g_hwnd, &rc);
     UINT w = (UINT)(rc.right - rc.left), h = (UINT)(rc.bottom - rc.top);
     if (!w || !h || (w == g_w && h == g_h)) return;
+    if (g_shared_tex) {
+        if (g_ctx) g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        ReleaseSharedTarget();
+        CreateSharedTarget(w, h);
+        return;
+    }
     if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; }
     g_swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
     g_w = w; g_h = h;
@@ -247,9 +365,18 @@ extern "C" int doa3_setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         DragFinish(drop);
         return 1;
     }
+    if (msg == WM_COPYDATA) {
+        const COPYDATASTRUCT *cd = (const COPYDATASTRUCT *)lp;
+        if (cd && cd->dwData == DOA3_HOST_COPYDATA_DROPFILE && cd->lpData && cd->cbData >= sizeof(WCHAR)) {
+            if (g_state == ST_PICK) SetImage((const WCHAR *)cd->lpData);
+            return 1;
+        }
+    }
+#ifdef _WIN32
     if (ImGui::GetCurrentContext() &&
         ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp) && msg == WM_SETCURSOR)
         return 1;   /* cursor set; the Esc overlay would hide it (1.0.2) */
+#endif
     if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) {
         SetCursor(LoadCursor(NULL, IDC_ARROW));
         return 1;
@@ -281,33 +408,68 @@ extern "C" int doa3_setup_run(HWND hwnd, const WCHAR *assets_dir)
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NavEnableKeyboard;
     ImGui::StyleColorsDark();
+#ifdef _WIN32
     ImGui_ImplWin32_Init(hwnd);
+#else
+    ImGui_ImplSDL3_InitForD3D((SDL_Window *)hwnd);
+#endif
     ImGui_ImplDX11_Init(g_dev, g_ctx);
     DragAcceptFiles(hwnd, TRUE);
+    doa3_host_accept_files(1);
+    doa3_host_set_cursor(1);
     g_active = true;
 
     while (!quit && g_state != ST_DONE) {
+#ifdef _WIN32
         MSG m;
         while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
             if (m.message == WM_QUIT) { quit = true; break; }
-            TranslateMessage(&m);
+            if (!doa3_host_presents()) TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+#else
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            ImGui_ImplSDL3_ProcessEvent(&ev);
+            if (ev.type == SDL_EVENT_QUIT) { quit = true; break; }
+            if (ev.type == SDL_EVENT_DROP_FILE && ev.drop.data && g_state == ST_PICK) {
+                WCHAR wf[MAX_PATH];
+                MultiByteToWideChar(CP_UTF8, 0, ev.drop.data, -1, wf, MAX_PATH);
+                SetImage(wf);
+            }
+        }
+#endif
         if (quit) break;
         PollWorker();
         ResizeIfNeeded();
 
         ImGui_ImplDX11_NewFrame();
+#ifdef _WIN32
         ImGui_ImplWin32_NewFrame();
+#else
+        ImGui_ImplSDL3_NewFrame();
+#endif
         ImGui::NewFrame();
         Draw(&quit);
         ImGui::Render();
 
         const float black[4] = { 0, 0, 0, 1 };
-        g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
-        g_ctx->ClearRenderTargetView(g_rtv, black);
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_swap->Present(1, 0);
+        if (g_shared_km) {
+            if (SUCCEEDED(g_shared_km->AcquireSync(0, 500))) {
+                g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
+                g_ctx->ClearRenderTargetView(g_rtv, black);
+                ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+                g_shared_km->ReleaseSync(1);
+                doa3_host_present_frame();
+            }
+            Sleep(16);
+        } else {
+            g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
+            g_ctx->ClearRenderTargetView(g_rtv, black);
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            g_swap->Present(1, 0);
+        }
     }
 
     StopWorker();
@@ -316,14 +478,27 @@ extern "C" int doa3_setup_run(HWND hwnd, const WCHAR *assets_dir)
     /* Leave the window black for the moment before the game's first present. */
     if (g_rtv) {
         const float black[4] = { 0, 0, 0, 1 };
-        g_ctx->ClearRenderTargetView(g_rtv, black);
-        g_swap->Present(0, 0);
+        if (g_shared_km) {
+            if (SUCCEEDED(g_shared_km->AcquireSync(0, 500))) {
+                g_ctx->ClearRenderTargetView(g_rtv, black);
+                g_shared_km->ReleaseSync(1);
+                doa3_host_present_frame();
+            }
+        } else {
+            g_ctx->ClearRenderTargetView(g_rtv, black);
+            g_swap->Present(0, 0);
+        }
     }
 
     g_active = false;
+    doa3_host_accept_files(0);
     DragAcceptFiles(hwnd, FALSE);
     ImGui_ImplDX11_Shutdown();
+#ifdef _WIN32
     ImGui_ImplWin32_Shutdown();
+#else
+    ImGui_ImplSDL3_Shutdown();
+#endif
     ImGui::DestroyContext();
     DestroyDevice();
     return result;

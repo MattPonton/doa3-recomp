@@ -35,6 +35,16 @@
 #include <stddef.h>
 #include <string.h>
 #include <math.h>    /* x87_frndint: floor/ceil/trunc/rint */
+#include "platform/recomp_math.h"
+
+#if !defined(_MSC_VER)
+#ifndef __forceinline
+#define __forceinline inline __attribute__((always_inline))
+#endif
+#ifndef __inline
+#define __inline inline
+#endif
+#endif
 
 /* ── Memory offset ──────────────────────────────────────── */
 
@@ -631,6 +641,13 @@ void xbox_fiber_timeslice(void);
 #define ebx g_ebx
 #define esi g_esi
 #define edi g_edi
+/* Cross-platform deterministic x87 transcendentals (Windows + Linux/Steam Deck) */
+#define sin(x)      recomp_sin(x)
+#define cos(x)      recomp_cos(x)
+#define tan(x)      recomp_tan(x)
+#define atan2(y, x) recomp_atan2(y, x)
+#define log(x)      recomp_log(x)
+#define pow(x, y)   recomp_pow(x, y)
 /* ebp is NOT global - it's local in each function.
  * For __SEH_prolog/epilog, use g_seh_ebp to bridge. */
 #endif

@@ -113,6 +113,22 @@ int doa3_input_tape_drop_last(Doa3InputTape *t,uint64_t frame)
     if (!boundary(t) || active || t->failed || !t->count || t->frames[t->count-1].id!=frame) return 0;
     --t->count;return 1;
 }
+/* 2.0.1.10: netplay -- the fight window kept a tape of every frame and,
+ * near full (600 frames, about 10 s), settled every prediction and started
+ * a new one, then ran NET_WARM frames lockstep: a stutter every 10 s at a
+ * fight delay below the ping (Matt and Jay, 60 ms: about 66 of the 76 waits
+ * a minute). A rollback needs only its last few frames, so the oldest are
+ * dropped instead and the rest move to the front, ids unchanged. */
+int doa3_input_tape_keep_last(Doa3InputTape *t,unsigned n)
+{
+    unsigned drop;
+    if (!boundary(t) || active || t->failed || !n) return 0;
+    if (t->count<=n) return 1;
+    drop=t->count-n;
+    memmove(t->frames,t->frames+drop,(size_t)n*sizeof(*t->frames));
+    t->count=n;
+    return 1;
+}
 int doa3_input_tape_stats(const Doa3InputTape *t,Doa3InputTapeStats *out)
 {
     if (!t || t->owner!=GetCurrentThreadId() || !out) return 0;

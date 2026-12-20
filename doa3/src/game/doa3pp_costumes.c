@@ -1,5 +1,6 @@
 /* DEAD OR ALIVE 3++ costumes (rollback.474). See doa3pp_costumes.h. */
 #include "doa3pp_costumes.h"
+#include "rar_extract.h"   /* 2.0.1.28 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +24,9 @@ extern void (*g_xbox_read_overlay)(void *handle, unsigned long long off, void *b
 /* rollback.479: hair 1 = the slot's alternates differ only by hairstyle
  * (a random pick treats them as one outfit, as Kasumi's disc slots):
  * marked on any one file of the slot. */
-static const struct { const char *name; unsigned char cos, alt, proxy, hair; } k_place[] = {
+/* 2.0.1.18: nosword 1 = a Kasumi costume without a sword whose proxy has
+ * one (her win pose that draws it is skipped, as for kas08 / 12 / 15). */
+static const struct { const char *name; unsigned char cos, alt, proxy, hair, nosword; } k_place[] = {
     { "ayaD0", 4, 0, 0x01 }, { "ayaD1", 4, 1, 0x01 }, { "ayaD2", 5, 0, 0x03 },
     { "basD0", 1, 1, 0x00 },   /* DOA5 default */
     { "basD1", 3, 1, 0x04, 1 },   /* viking silver (rollback.479, Matt: a hairstyle slot until a 3++ release separates the palettes more) */
@@ -48,7 +51,7 @@ static const struct { const char *name; unsigned char cos, alt, proxy, hair; } k
     { "kasD1", 7, 0, 0x05 },   /* DOA4 C4 (black C1, ponytail) */
     { "kasD2", 7, 1, 0x04 },   /* DOA4 C4 (black C1, braid) */
     { "kasD3", 7, 2, 0x01 },   /* DOA4 C4 (black C1, hair down) */
-    { "kasD4", 8, 0, 0x05 },   /* Usagi DOA4 C7 (ponytail); a new model, posed as the ponytail 05 */
+    { "kasD4", 8, 0, 0x05, 0, 1 },   /* Usagi DOA4 C7 (ponytail); a new model, posed as the ponytail 05; no sword (Matt) */
     { "kasD5", 9, 0, 0x05 },   /* NGS2 (ponytail) */
     { "kasD6", 9, 1, 0x04 },   /* NGS2 (braid) */
     { "kasD7", 9, 2, 0x01 },   /* NGS2 (hair down) */
@@ -210,9 +213,11 @@ int doa3pp_costumes_import(const WCHAR *file, XisoProgress *prog, char *err, siz
     if (fread(magic, 1, 4, f) != 4) magic[0] = 0;
     fclose(f);
     if (!memcmp(magic, "AFS\0", 4)) return import_loose(file, prog, err, errlen);
-    {   /* a disc image */
+    {
         static const XisoWanted kWant[1] = { { PP3_COS_NAME, PP3_COS_SIZE, PP3_COS_FNV } };
-        return xiso_import(file, kWant, 1, d, "DEAD OR ALIVE 3++", prog, err, errlen);
+        if (rar_is_archive(file))   /* 2.0.1.28: the release archive */
+            return rar_import(file, kWant, 1, d, "DEAD OR ALIVE 3++", prog, err, errlen);
+        return xiso_import(file, kWant, 1, d, "DEAD OR ALIVE 3++", prog, err, errlen);   /* a disc image */
     }
 }
 
@@ -435,3 +440,4 @@ int doa3pp_cos_replace_on(void)
 }
 
 int doa3pp_cos_hair(int k) { return k >= 0 && k < N_PLACE ? k_place[k].hair : 0; }   /* rollback.479 */
+int doa3pp_cos_no_sword(int k) { return k >= 0 && k < N_PLACE ? k_place[k].nosword : 0; }   /* 2.0.1.18 */

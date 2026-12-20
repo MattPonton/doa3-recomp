@@ -56,10 +56,12 @@ static BOOL cache_path(const unsigned char key[32], wchar_t path[MAX_PATH])
     if (!n) {
         /* Default: a ShaderCache folder next to DOA3.exe, like the port's
          * other files (no AppData). */
-        wchar_t *slash;
+        wchar_t *slash, *fslash;
         n = GetModuleFileNameW(NULL, folder, MAX_PATH);
         if (!n || n >= MAX_PATH - 100) return FALSE;
         slash = wcsrchr(folder, L'\\');
+        fslash = wcsrchr(folder, L'/');
+        if (fslash && (!slash || fslash > slash)) slash = fslash;
         if (!slash) return FALSE;
         wcscpy_s(slash + 1, MAX_PATH - (size_t)(slash + 1 - folder), L"ShaderCache");
         n = (DWORD)wcslen(folder);

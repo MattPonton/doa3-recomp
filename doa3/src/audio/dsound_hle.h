@@ -56,6 +56,15 @@ typedef struct DsFormat {
 int  ds_init(uint8_t *mem_base);
 void ds_shutdown(void);
 
+/* 2.0.1.36: Xbox ADPCM (tag 0x69) to 16-bit PCM, ADPCM_BLOCK_FRAMES (64)
+ * frames a block like the game's voices; `out` holds bytes / (36 * channels)
+ * * 64 * channels samples. Returns the frames written. */
+int  ds_adpcm_decode(const uint8_t *in, uint32_t bytes, int channels, int16_t *out);
+/* 2.0.1.36: a menu sound (the notices') mixed over the output, outside the
+ * game's voices and the rollback; `pcm` stays the caller's and must live on.
+ * A new one replaces the one playing. gain 0..1 (the master volume is on top). */
+void ds_ui_sound_play(const int16_t *pcm, uint32_t frames, int channels, uint32_t rate, float gain);
+
 /* Buffers are small positive handles (0 = none). A buffer created with a
  * size owns guest memory at `data_va` (the caller allocates it); one
  * created without gets its data from ds_buffer_set_data. */

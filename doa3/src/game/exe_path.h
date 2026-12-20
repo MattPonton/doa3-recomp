@@ -21,6 +21,10 @@ static void doa3_exe_dir_ansi(char *out, size_t n)
     out[0] = 0;
     if (!GetModuleFileNameW(NULL, wide, MAX_PATH)) return;
     slash = wcsrchr(wide, L'\\');
+    {
+        WCHAR *fslash = wcsrchr(wide, L'/');
+        if (fslash && (!slash || fslash > slash)) slash = fslash;
+    }
     if (slash) slash[1] = 0;
     if (WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide, -1, out, (int)n, NULL, &lossy) && !lossy)
         return;

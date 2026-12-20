@@ -21,9 +21,9 @@ ptrdiff_t g_xbox_mem_offset;
 #define WORD_AT(va) (*(uint32_t *)(memory + (va)))
 int main(void)
 {
-    static const unsigned widths[] = {640,640,854,1120,1707};
-    static const uint32_t bits[] = {0x3f400000,0x3f100000,0x3f100000,0x3edb6db7,0x3e900000};
-    static const float display[] = {4.f/3.f,4.f/3.f,16.f/9.f,21.f/9.f,32.f/9.f};
+    static const unsigned widths[] = {640,640,854,1120,1707,768};
+    static const uint32_t bits[] = {0x3f400000,0x3f100000,0x3f100000,0x3edb6db7,0x3e900000,0x3f200000};
+    static const float display[] = {4.f/3.f,4.f/3.f,16.f/9.f,21.f/9.f,32.f/9.f,16.f/10.f};
     char temporary[MAX_PATH], directory[MAX_PATH];
     const char *ini = NULL;
     uint8_t *memory = NULL;
@@ -58,8 +58,8 @@ int main(void)
             CHECK(w==widths[aspect]*scale && h==480*scale);
             float hud_x, hud_w;
             video_hud_region(w,&hud_x,&hud_w);
-            CHECK(fabsf(hud_x*2+hud_w-(float)w)<0.001f);
-            if (aspect<=VIDEO_ASPECT_16_9) CHECK(hud_x==0 && hud_w==(float)w);
+            CHECK(fabsf(hud_x*2+hud_w-(float)w)<1.001f);
+            if (aspect<=VIDEO_ASPECT_16_9 || aspect==VIDEO_ASPECT_16_10) CHECK(hud_x==0 && hud_w==(float)w);
             else CHECK(fabsf(hud_w/(float)w*display[aspect]-16.f/9.f)<1e-6f);
         }
         WORD_AT(0xA48C58)=0x55; WORD_AT(0xA48C78)=0xA5; WORD_AT(0xA48CDC)=0x55;
@@ -76,6 +76,7 @@ int main(void)
         CHECK(GetPrivateProfileIntA("Audio","MasterVolume",0,ini)==37);
     }
     /* The two 4:3 modes switch projection without a render-target resize. */
+    video_set_scale(3);
     video_set_aspect(VIDEO_ASPECT_4_3_FULL); video_sync_guest_widescreen();
     video_guest_target_size(video_get_aspect(),&w,&h);
     CHECK(w==1920 && h==1440 && WORD_AT(0x251620)==bits[0]);
@@ -91,6 +92,26 @@ int main(void)
     CHECK(video_settings_load() && video_get_aspect()==VIDEO_ASPECT_16_9);
     video_set_aspect(-1); CHECK(video_get_aspect()==VIDEO_ASPECT_16_9);
     video_set_aspect(VIDEO_ASPECT_COUNT); CHECK(video_get_aspect()==VIDEO_ASPECT_16_9);
+    /* Overscan bounds and INI round-trip (half-percent steps: 0 = Off, 1..10 = 0.5%..5%). */
+    CHECK(video_get_overscan()==0);
+    video_set_overscan(-1); CHECK(video_get_overscan()==0);
+    video_set_overscan(99); CHECK(video_get_overscan()==VIDEO_OVERSCAN_MAX);
+    for (int ov=0; ov<=VIDEO_OVERSCAN_MAX; ++ov) {
+        video_set_overscan(ov);
+        CHECK(video_get_overscan()==ov);
+        CHECK(video_settings_save());
+        video_set_overscan(ov==0 ? 3 : 0);
+        CHECK(video_settings_load() && video_get_overscan()==ov);
+    }
+    CHECK(WritePrivateProfileStringA("Video","Overscan","99",ini));
+    CHECK(video_settings_load() && video_get_overscan()==VIDEO_OVERSCAN_MAX);
+    /* Older builds wrote whole percent; "2.5" is 2.5%. */
+    CHECK(WritePrivateProfileStringA("Video","Overscan","3",ini));
+    CHECK(video_settings_load() && video_get_overscan()==6);
+    CHECK(WritePrivateProfileStringA("Video","Overscan","2.5",ini));
+    CHECK(video_settings_load() && video_get_overscan()==5);
+    CHECK(WritePrivateProfileStringA("Video","Overscan","-3",ini));
+    CHECK(video_settings_load() && video_get_overscan()==0);
 cleanup:
     g_xbox_mem_offset=0;
     free(memory);

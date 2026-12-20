@@ -685,14 +685,36 @@ int doa3_fight_checkpoint_render_probe(Doa3FightCheckpoint *s,
  * restore, so guest D3D stays consistent with the GPU it drives. */
 extern int g_xbox_fiber_full_quiet;
 #define LEAN_RING 16u
+#define LEAN_POOL (LEAN_RING + 2u)
 #define CMP_MAX_PAGES 4096u
-typedef struct { int valid; unsigned long long seq; unsigned char *buf; } LeanSlot;
+typedef struct { uint64_t gen; unsigned refs; unsigned char *buf; } LeanPoolSlot;
+typedef struct { int valid; unsigned long long seq; unsigned char *buf; int heap_slot, file_slot; } LeanSlot;
 static LeanSlot lean[LEAN_RING];
+static LeanPoolSlot heap_pool[LEAN_POOL], file_pool[LEAN_POOL];
+static int heap_last = -1, file_last = -1, lean_use_file_pool;
+static int cmp_heap_slot = -1, cmp_file_slot = -1;
 static size_t lean_size[DOA3_CP_PARTS],lean_off[DOA3_CP_PARTS],lean_bytes;
 static unsigned char *cmp_parts;static uint32_t *cmp_page_list;static unsigned char *cmp_pages;static unsigned cmp_npages;
 static uint32_t lean_dev;
 static double lean_save_ms_sum;static unsigned lean_save_n,lean_save_refused;
+static int lean_part_timing = -1;
 #define LEAN_SKIP(i) ((i)==DOA3_CP_GPU_FRONTEND)
+static int lean_pooled_part(unsigned i)
+{
+    return i==DOA3_CP_HEAP || (lean_use_file_pool && i==DOA3_CP_FILES);
+}
+static void pool_release(LeanPoolSlot *pool,int *idx)
+{
+    if(*idx>=0 && *idx<(int)LEAN_POOL){
+        if(pool[*idx].refs)--pool[*idx].refs;
+        *idx=-1;
+    }
+}
+static int pool_alloc(LeanPoolSlot *pool)
+{
+    for(int i=0;i<(int)LEAN_POOL;++i)if(!pool[i].refs)return i;
+    return -1;
+}
 /* The clock / audio pins are try-locks a host thread can hold for a moment;
  * inside a rollback transaction a refusal is never final, so retry. */
 static int acquire_patient(Doa3FightCheckpoint *s)
@@ -704,7 +726,11 @@ static int acquire_patient(Doa3FightCheckpoint *s)
     }
     return 0;
 }
-static double now_ms(void){LARGE_INTEGER c,f;QueryPerformanceCounter(&c);QueryPerformanceFrequency(&f);return 1000.0*(double)c.QuadPart/(double)f.QuadPart;}
+static double now_ms(void){
+    static double scale;
+    if(!scale){LARGE_INTEGER f;QueryPerformanceFrequency(&f);scale=1000.0/(double)f.QuadPart;}
+    LARGE_INTEGER c;QueryPerformanceCounter(&c);return (double)c.QuadPart*scale;
+}
 int doa3_fight_lean_begin(Doa3FightCheckpoint *s)
 {
     /* rollback.73: a full binding (sync test across whole matches) keeps
@@ -714,10 +740,29 @@ int doa3_fight_lean_begin(Doa3FightCheckpoint *s)
         xbox_heap_checkpoint_size(),xbox_fiber_converted_snapshot_size(),sizeof(xbox_det_checkpoint),
         xbox_stream_completion_snapshot_size(),sizeof(XboxInterruptSnapshot),sizeof(Nv2aQueueSnapshot),
         ds_rollback_size(),sizeof(Doa3XppSnapshot)};
+    if(lean_part_timing<0){const char *e=getenv("DOA3_LEAN_PROFILE");lean_part_timing=e && e[0]=='1';}
+    lean_use_file_pool=s->full!=0;
     lean_bytes=0;
-    for(unsigned i=0;i<DOA3_CP_PARTS;++i){lean_size[i]=sizes[i];lean_off[i]=lean_bytes;lean_bytes+=(sizes[i]+15)&~(size_t)15;}
-    for(unsigned i=0;i<LEAN_RING;++i){free(lean[i].buf);lean[i].buf=malloc(lean_bytes);lean[i].valid=0;if(!lean[i].buf)return 0;}
-    free(cmp_parts);cmp_parts=malloc(lean_bytes);
+    for(unsigned i=0;i<DOA3_CP_PARTS;++i){
+        lean_size[i]=sizes[i];
+        lean_off[i]=lean_bytes;
+        if(!LEAN_SKIP(i) && !lean_pooled_part(i))lean_bytes+=(sizes[i]+15)&~(size_t)15;
+    }
+    for(unsigned i=0;i<LEAN_RING;++i){
+        free(lean[i].buf);lean[i].buf=calloc(1,lean_bytes ? lean_bytes:16);
+        lean[i].valid=0;lean[i].heap_slot=-1;lean[i].file_slot=-1;
+        if(!lean[i].buf)return 0;
+    }
+    for(unsigned i=0;i<LEAN_POOL;++i){
+        free(heap_pool[i].buf);heap_pool[i].buf=malloc(lean_size[DOA3_CP_HEAP]);
+        heap_pool[i].refs=0;heap_pool[i].gen=0;
+        if(!heap_pool[i].buf)return 0;
+        free(file_pool[i].buf);file_pool[i].buf=lean_use_file_pool ? malloc(lean_size[DOA3_CP_FILES]):NULL;
+        file_pool[i].refs=0;file_pool[i].gen=0;
+        if(lean_use_file_pool && !file_pool[i].buf)return 0;
+    }
+    heap_last=file_last=cmp_heap_slot=cmp_file_slot=-1;
+    free(cmp_parts);cmp_parts=malloc(lean_bytes ? lean_bytes:16);
     if(!cmp_page_list)cmp_page_list=malloc(CMP_MAX_PAGES*sizeof(uint32_t));
     if(!cmp_pages)cmp_pages=malloc((size_t)CMP_MAX_PAGES*4096u);
     if(!cmp_parts || !cmp_page_list || !cmp_pages)return 0;
@@ -728,16 +773,37 @@ int doa3_fight_lean_begin(Doa3FightCheckpoint *s)
     return xbox_ram_delta_begin();
 }
 static double lean_part_ms[DOA3_CP_PARTS],lean_delta_ms;
-static int lean_capture(Doa3FightCheckpoint *s,unsigned char *out)
+static int lean_capture(Doa3FightCheckpoint *s,LeanSlot *slot)
 {
+    unsigned char *out=slot->buf;
     if(!acquire_patient(s))return 0;
     int ok=1;
     for(unsigned i=0;i<DOA3_CP_PARTS && ok;++i){
         if(LEAN_SKIP(i))continue;
         if(i==DOA3_CP_RAM){FightCpu cpu;cpu_capture(&cpu,s->loop);memcpy(out+lean_off[i],&cpu,sizeof cpu);continue;}
-        double t=now_ms();
-        ok=capture_part(&s->bindings[i],out+lean_off[i],lean_size[i])>0;
-        lean_part_ms[i]+=now_ms()-t;
+        double t=lean_part_timing ? now_ms():0;
+        if(i==DOA3_CP_HEAP){
+            uint64_t g=xbox_heap_mutation_gen();
+            if(heap_last>=0 && heap_pool[heap_last].refs>0 && heap_pool[heap_last].gen==g){
+                ++heap_pool[heap_last].refs;slot->heap_slot=heap_last;
+            }else{
+                int k=pool_alloc(heap_pool);
+                if(k<0 || !xbox_heap_lean_capture(s->heap,heap_pool[k].buf,lean_size[i],&heap_pool[k].gen)){ok=0;}
+                else{heap_pool[k].refs=1;heap_last=k;slot->heap_slot=k;}
+            }
+        }else if(lean_use_file_pool && i==DOA3_CP_FILES){
+            uint64_t g=xbox_stream_file_io_gen();
+            if(file_last>=0 && file_pool[file_last].refs>0 && file_pool[file_last].gen==g){
+                ++file_pool[file_last].refs;slot->file_slot=file_last;
+            }else{
+                int k=pool_alloc(file_pool);
+                if(k<0 || !xbox_stream_file_full_capture(file_pool[k].buf,lean_size[i])){ok=0;}
+                else{file_pool[k].gen=g;file_pool[k].refs=1;file_last=k;slot->file_slot=k;}
+            }
+        }else{
+            ok=capture_part(&s->bindings[i],out+lean_off[i],lean_size[i])>0;
+        }
+        if(lean_part_timing)lean_part_ms[i]+=now_ms()-t;
     }
     release(s);
     return ok;
@@ -747,11 +813,17 @@ int doa3_fight_lean_save(Doa3FightCheckpoint *s,int new_boundary)
 {
     double t=now_ms();
     if(new_boundary && !xbox_ram_delta_boundary())return 0;
-    lean_delta_ms+=now_ms()-t;
+    if(lean_part_timing)lean_delta_ms+=now_ms()-t;
     unsigned long long seq=xbox_ram_delta_seq();
     LeanSlot *slot=&lean[seq%LEAN_RING];
-    slot->seq=seq;slot->valid=lean_capture(s,slot->buf);
-    if(!slot->valid)++lean_save_refused;
+    pool_release(heap_pool,&slot->heap_slot);
+    pool_release(file_pool,&slot->file_slot);
+    slot->seq=seq;slot->valid=lean_capture(s,slot);
+    if(!slot->valid){
+        pool_release(heap_pool,&slot->heap_slot);
+        pool_release(file_pool,&slot->file_slot);
+        ++lean_save_refused;
+    }
     lean_save_ms_sum+=now_ms()-t;++lean_save_n;
     return slot->valid;
 }
@@ -764,48 +836,74 @@ int doa3_fight_lean_can_rollback(unsigned back)
 }
 /* Byte ranges whose current contents survive a restore (GPU-side state).
  * rollback.48: also the looping PCM buffers playing on the lockstep clock
- * (the ADX music stream). The heard cursor reads them live and runs ahead of
- * the lockstep one, so reverting the bytes decoded in the last frames played
- * stale music until the replay decoded them again: garbled music in the sync
- * test. The replay writes the same bytes (the stream reads depend only on
- * file and offset), so keeping them is exact. */
+ * (the ADX music stream). Interior full pages of ADX streams are skipped
+ * directly by xbox_ram_delta_restore_skip(); only head/tail partial-page
+ * slivers and the D3D device block are copied out/in here. */
 #define KEEP_STREAMS 8
 #define KEEP_STREAM_BYTES 0x100000u
 static uint32_t keep_stream_va[KEEP_STREAMS],keep_stream_bytes[KEEP_STREAMS];
 static int keep_streams;
-static void preserve(int save,unsigned char *keep)
+typedef struct {
+    struct { uint32_t va,bytes; } slivers[4+KEEP_STREAMS*2];
+    unsigned nslivers;
+    uint32_t skip_lo[KEEP_STREAMS],skip_hi[KEEP_STREAMS];
+    unsigned nskip;
+} PreservePlan;
+static void preserve_plan(PreservePlan *plan)
 {
-    struct { uint32_t va,bytes; } r[4+KEEP_STREAMS];unsigned n=0;
     uint32_t dev=lean_dev;
-    if(save){
-        keep_streams=ds_stream_ranges(keep_stream_va,keep_stream_bytes,KEEP_STREAMS,KEEP_STREAM_BYTES);
-        uint32_t mem=(uint32_t)xbox_GetMemorySize();
-        for(int i=0;i<keep_streams;++i)if(keep_stream_va[i]>=mem || keep_stream_bytes[i]>mem-keep_stream_va[i]){keep_streams=0;break;}
+    plan->nslivers=0;plan->nskip=0;
+    keep_streams=ds_stream_ranges(keep_stream_va,keep_stream_bytes,KEEP_STREAMS,KEEP_STREAM_BYTES);
+    uint32_t mem=(uint32_t)xbox_GetMemorySize();
+    for(int i=0;i<keep_streams;++i)if(keep_stream_va[i]>=mem || keep_stream_bytes[i]>mem-keep_stream_va[i]){keep_streams=0;break;}
+    for(int i=0;i<keep_streams;++i){
+        uint32_t va=keep_stream_va[i],end=va+keep_stream_bytes[i];
+        uint32_t pg_lo=(va+4095u)&~4095u,pg_hi=end&~4095u;
+        if(pg_lo<pg_hi){
+            plan->skip_lo[plan->nskip]=pg_lo;plan->skip_hi[plan->nskip]=pg_hi;++plan->nskip;
+            if(va<pg_lo){plan->slivers[plan->nslivers].va=va;plan->slivers[plan->nslivers].bytes=pg_lo-va;++plan->nslivers;}
+            if(pg_hi<end){plan->slivers[plan->nslivers].va=pg_hi;plan->slivers[plan->nslivers].bytes=end-pg_hi;++plan->nslivers;}
+        }else if(end>va){
+            plan->slivers[plan->nslivers].va=va;plan->slivers[plan->nslivers].bytes=end-va;++plan->nslivers;
+        }
     }
-    for(int i=0;i<keep_streams;++i){r[n].va=keep_stream_va[i];r[n].bytes=keep_stream_bytes[i];++n;}
-    /* after the streams: the ring-pointer entry is read from RAM, which on
-     * the restore side is already the restored image */
-    if(dev && dev<0x08000000u-0x2400u){r[n].va=dev;r[n].bytes=0x2400;++n;
-        uint32_t lo=MEM32(dev+0x24);if(lo>=0x1000u && lo<0x08000000u){r[n].va=lo-0x1000u;r[n].bytes=4;++n;}}
-    r[n].va=0x9B23A0u;r[n].bytes=4;++n;
+    if(dev && dev<0x08000000u-0x2400u){
+        plan->slivers[plan->nslivers].va=dev;plan->slivers[plan->nslivers].bytes=0x2400;++plan->nslivers;
+        uint32_t lo=MEM32(dev+0x24);
+        if(lo>=0x1000u && lo<0x08000000u){plan->slivers[plan->nslivers].va=lo-0x1000u;plan->slivers[plan->nslivers].bytes=4;++plan->nslivers;}
+    }
+    plan->slivers[plan->nslivers].va=0x9B23A0u;plan->slivers[plan->nslivers].bytes=4;++plan->nslivers;
+}
+static void preserve_apply(const PreservePlan *plan,int save,unsigned char *keep)
+{
     size_t at=0;
-    for(unsigned i=0;i<n;++i){
-        unsigned char *ram=(unsigned char *)xbox_GetMemoryBase()+r[i].va;
-        if(save)memcpy(keep+at,ram,r[i].bytes);
-        else{xbox_ram_delta_prepare_write(r[i].va,r[i].bytes);memcpy(ram,keep+at,r[i].bytes);}
-        at+=r[i].bytes;
+    for(unsigned i=0;i<plan->nslivers;++i){
+        uint32_t va=plan->slivers[i].va,bytes=plan->slivers[i].bytes;
+        unsigned char *ram=(unsigned char *)xbox_GetMemoryBase()+va;
+        if(save)memcpy(keep+at,ram,bytes);
+        else{xbox_ram_delta_prepare_write(va,bytes);memcpy(ram,keep+at,bytes);}
+        at+=bytes;
     }
 }
 extern const char *g_doa3_lean_refused;
-static int lean_restore(Doa3FightCheckpoint *s,const unsigned char *in,unsigned back)
+static int lean_restore(Doa3FightCheckpoint *s,const LeanSlot *slot,unsigned back)
 {
-    static unsigned char keep[0x2400+16+KEEP_STREAM_BYTES];
+    static unsigned char keep[0x2400+16+KEEP_STREAMS*8192u];
+    const unsigned char *in=slot->buf;
     /* rollback.115: every part is checked before anything is restored, so a
      * part that cannot go back (the heap no longer tracked, say) refuses the
      * rollback (-1, nothing changed) instead of aborting half restored */
     for(unsigned i=0;i<DOA3_CP_PARTS;++i){
         if(LEAN_SKIP(i) || i==DOA3_CP_RAM)continue;
-        if(validate(&s->bindings[i],in+lean_off[i],lean_size[i])<=0){
+        int valid=0;
+        if(i==DOA3_CP_HEAP){
+            valid=slot->heap_slot>=0 && xbox_heap_lean_validate(s->heap,heap_pool[slot->heap_slot].buf,lean_size[i]);
+        }else if(lean_use_file_pool && i==DOA3_CP_FILES){
+            valid=slot->file_slot>=0 && xbox_stream_file_full_validate(file_pool[slot->file_slot].buf,lean_size[i]);
+        }else{
+            valid=validate(&s->bindings[i],in+lean_off[i],lean_size[i])>0;
+        }
+        if(!valid){
             static char why[64];
             _snprintf(why,sizeof why-1,"the saved %s cannot be restored",part_names[i]);why[sizeof why-1]=0;
             g_doa3_lean_refused=why;
@@ -815,15 +913,26 @@ static int lean_restore(Doa3FightCheckpoint *s,const unsigned char *in,unsigned 
     for(unsigned i=0;i<DOA3_CP_PARTS;++i){
         if(LEAN_SKIP(i))continue;
         if(i==DOA3_CP_RAM){
-            preserve(1,keep);
-            if(!xbox_ram_delta_restore(back)){fprintf(stderr,"[ROLLBACK-SYNC] restore refused: RAM delta (%u back)\n",back);return 0;}
-            preserve(0,keep);
+            PreservePlan plan;
+            preserve_plan(&plan);
+            preserve_apply(&plan,1,keep);
+            if(!xbox_ram_delta_restore_skip(back,plan.skip_lo,plan.skip_hi,plan.nskip)){fprintf(stderr,"[ROLLBACK-SYNC] restore refused: RAM delta (%u back)\n",back);return 0;}
+            preserve_apply(&plan,0,keep);
             cpu_restore((const FightCpu *)(in+lean_off[i]),s->loop);
             continue;
         }
         int ok;
-        if(i==DOA3_CP_FIBERS && s->full){g_xbox_fiber_full_quiet=1;ok=restore(&s->bindings[i],in+lean_off[i],lean_size[i]);g_xbox_fiber_full_quiet=0;}
-        else ok=restore(&s->bindings[i],in+lean_off[i],lean_size[i]);
+        if(i==DOA3_CP_HEAP){
+            ok=xbox_heap_lean_restore(s->heap,heap_pool[slot->heap_slot].buf,lean_size[i],heap_pool[slot->heap_slot].gen);
+        }else if(lean_use_file_pool && i==DOA3_CP_FILES){
+            ok=xbox_stream_file_full_restore_validated(file_pool[slot->file_slot].buf,lean_size[i],file_pool[slot->file_slot].gen);
+        }else if(i==DOA3_CP_FIBERS && s->full){
+            g_xbox_fiber_full_quiet=1;
+            ok=xbox_fiber_full_restore_validated(in+lean_off[i],lean_size[i]);
+            g_xbox_fiber_full_quiet=0;
+        }else{
+            ok=restore(&s->bindings[i],in+lean_off[i],lean_size[i]);
+        }
         if(ok<=0){
             fprintf(stderr,"[ROLLBACK-SYNC] restore refused: %s\n",part_names[i]);return 0;
         }
@@ -836,13 +945,36 @@ static int lean_restore(Doa3FightCheckpoint *s,const unsigned char *in,unsigned 
  * diff map. Returns the number of unexplained differing bytes. */
 static unsigned lean_report_lines;
 void doa3_fight_lean_report_reset(void){lean_report_lines=0;}
-static size_t lean_compare(const unsigned char *now_parts,int report)
+static size_t lean_compare(const LeanSlot *now_slot,int report)
 {
 #define lines lean_report_lines
+    const unsigned char *now_parts=now_slot->buf;
     unsigned call_lines=0;   /* at most 24 RAM lines a rollback, 200 a fight */
     size_t odd=0;
     for(unsigned i=0;i<DOA3_CP_PARTS;++i){
         if(LEAN_SKIP(i) || i==DOA3_CP_RAM)continue;
+        if(i==DOA3_CP_HEAP){
+            if(cmp_heap_slot<0 || now_slot->heap_slot<0 || cmp_heap_slot==now_slot->heap_slot)continue;
+            const unsigned char *a=heap_pool[cmp_heap_slot].buf,*b=heap_pool[now_slot->heap_slot].buf;
+            if(memcmp(a,b,lean_size[i])){
+                size_t d=0,first=SIZE_MAX;
+                for(size_t k=0;k<lean_size[i];++k)if(a[k]!=b[k]){++d;if(first==SIZE_MAX)first=k;}
+                odd+=d;
+                if(report && lines<200){++lines;fprintf(stderr,"[ROLLBACK-SYNC]   part %s: %zu bytes differ (first +%zX)\n",part_names[i],d,first);}
+            }
+            continue;
+        }
+        if(lean_use_file_pool && i==DOA3_CP_FILES){
+            if(cmp_file_slot<0 || now_slot->file_slot<0 || cmp_file_slot==now_slot->file_slot)continue;
+            const unsigned char *a=file_pool[cmp_file_slot].buf,*b=file_pool[now_slot->file_slot].buf;
+            if(memcmp(a,b,lean_size[i])){
+                size_t d=0,first=SIZE_MAX;
+                for(size_t k=0;k<lean_size[i];++k)if(a[k]!=b[k]){++d;if(first==SIZE_MAX)first=k;}
+                odd+=d;
+                if(report && lines<200){++lines;fprintf(stderr,"[ROLLBACK-SYNC]   part %s: %zu bytes differ (first +%zX)\n",part_names[i],d,first);}
+            }
+            continue;
+        }
         if(i==DOA3_CP_FIBERS){
             for(size_t k=0;k<lean_size[i];++k)if(cmp_parts[lean_off[i]+k]!=now_parts[lean_off[i]+k]){
                 int fiber;const char *field=xbox_fiber_snapshot_field(k,&fiber);
@@ -930,24 +1062,31 @@ int doa3_fight_lean_rollback(Doa3FightCheckpoint *s,unsigned back,int (*advance)
     if(s->held || s->roundtrip_pinned){g_doa3_lean_refused="the checkpoint is in use";return 0;}
     const LeanSlot *target=&lean[(seq-back)%LEAN_RING];
     if(compare){
-        memcpy(cmp_parts,lean[seq%LEAN_RING].buf,lean_bytes);
+        const LeanSlot *cur=&lean[seq%LEAN_RING];
+        memcpy(cmp_parts,cur->buf,lean_bytes);
+        pool_release(heap_pool,&cmp_heap_slot);
+        pool_release(file_pool,&cmp_file_slot);
+        if(cur->heap_slot>=0){++heap_pool[cur->heap_slot].refs;cmp_heap_slot=cur->heap_slot;}
+        if(lean_use_file_pool && cur->file_slot>=0){++file_pool[cur->file_slot].refs;cmp_file_slot=cur->file_slot;}
         cmp_npages=xbox_ram_delta_hot_pages(cmp_page_list,CMP_MAX_PAGES);
         const unsigned char *ram=(const unsigned char *)xbox_GetMemoryBase();
         for(unsigned n=0;n<cmp_npages;++n)memcpy(cmp_pages+(size_t)n*4096u,ram+(size_t)cmp_page_list[n]*4096u,4096);
     }
-    if(!xbox_kernel_replay_begin()){g_doa3_lean_refused="the kernel replay guard";return 0;}
-    if(!acquire_before_rewind(s)){g_doa3_lean_refused="a worker was busy (pins)";return xbox_kernel_replay_end(1) ? 0:-1;}
+    if(!xbox_kernel_replay_begin()){g_doa3_lean_refused="the kernel replay guard";goto fail_cmp;}
+    if(!acquire_before_rewind(s)){g_doa3_lean_refused="a worker was busy (pins)";pool_release(heap_pool,&cmp_heap_slot);pool_release(file_pool,&cmp_file_slot);return xbox_kernel_replay_end(1) ? 0:-1;}
     s->roundtrip_pinned=1;release(s);
     int gated=0,result=0;const char *stage="pin";
     if(!acquire_patient(s))goto fatal;
     stage="audio gate";gated=ds_replay_begin();release(s);
     if(!gated){s->roundtrip_pinned=0;ds_rollback_release();xbox_det_checkpoint_release();
+        pool_release(heap_pool,&cmp_heap_slot);pool_release(file_pool,&cmp_file_slot);
         g_doa3_lean_refused="the audio gate";
         return xbox_kernel_replay_end(1) ? 0:-1;}
     double t0=now_ms();
     stage="acquire for restore";
     if(!acquire_patient(s))goto fatal;
-    int restored=lean_restore(s,target->buf,back);release(s);
+    xbox_ram_delta_dirty_clear();
+    int restored=lean_restore(s,target,back);release(s);
     stage="restore";
     if(restored<0){
         /* rollback.115: refused before anything changed: close the gate on
@@ -956,6 +1095,7 @@ int doa3_fight_lean_rollback(Doa3FightCheckpoint *s,unsigned back,int (*advance)
         if(!acquire_patient(s))goto fatal;
         {int ended=ds_replay_end(1);release(s);if(!ended)goto fatal;}
         s->roundtrip_pinned=0;ds_rollback_release();xbox_det_checkpoint_release();
+        pool_release(heap_pool,&cmp_heap_slot);pool_release(file_pool,&cmp_file_slot);
         return xbox_kernel_replay_end(1) ? 0:-1;
     }
     if(!restored)goto fatal;   /* partially restored: no safe way back */
@@ -967,9 +1107,11 @@ int doa3_fight_lean_rollback(Doa3FightCheckpoint *s,unsigned back,int (*advance)
     if(!acquire_patient(s))goto fatal;
     s->roundtrip_pinned=1;release(s);
     if(result && compare){
-        size_t odd=lean_compare(lean[xbox_ram_delta_seq()%LEAN_RING].buf,1);
+        size_t odd=lean_compare(&lean[xbox_ram_delta_seq()%LEAN_RING],1);
         if(unexplained)*unexplained=odd;
     }
+    pool_release(heap_pool,&cmp_heap_slot);
+    pool_release(file_pool,&cmp_file_slot);
     stage="acquire for audio end";
     if(!acquire_patient(s))goto fatal;
     stage="audio end";
@@ -986,13 +1128,17 @@ int doa3_fight_lean_rollback(Doa3FightCheckpoint *s,unsigned back,int (*advance)
     if(ms_replay)*ms_replay=t2-t1;
     if(!result){fprintf(stderr,"[ROLLBACK-SYNC] FATAL: resimulation did not complete after the state was restored\n");fflush(stderr);abort();}
     return 1;
+fail_cmp:
+    pool_release(heap_pool,&cmp_heap_slot);
+    pool_release(file_pool,&cmp_file_slot);
+    return 0;
 fatal:
     fprintf(stderr,"[ROLLBACK-SYNC] FATAL: rollback transaction failed at %s (gate %d, resimulation %s); state uncertain\n",stage,gated,result ? "completed":"not completed");fflush(stderr);
     abort();
 }
 void doa3_fight_lean_stats(double *save_ms,unsigned *saves,unsigned *refused)
 {
-    if(lean_save_n){
+    if(lean_save_n && lean_part_timing){
         fprintf(stderr,"[ROLLBACK-SYNC]   save cost per boundary, ms: RAM delta %.3f",lean_delta_ms/lean_save_n);
         for(unsigned i=0;i<DOA3_CP_PARTS;++i)if(!LEAN_SKIP(i) && i!=DOA3_CP_RAM)fprintf(stderr,", %s %.3f",part_names[i],lean_part_ms[i]/lean_save_n);
         fprintf(stderr,"\n");
@@ -1004,5 +1150,12 @@ void doa3_fight_lean_stats(double *save_ms,unsigned *saves,unsigned *refused)
 void doa3_fight_lean_end(void)
 {
     xbox_ram_delta_end();
-    for(unsigned i=0;i<LEAN_RING;++i)lean[i].valid=0;
+    for(unsigned i=0;i<LEAN_RING;++i){
+        lean[i].valid=0;
+        pool_release(heap_pool,&lean[i].heap_slot);
+        pool_release(file_pool,&lean[i].file_slot);
+    }
+    pool_release(heap_pool,&cmp_heap_slot);
+    pool_release(file_pool,&cmp_file_slot);
+    heap_last=file_last=-1;
 }

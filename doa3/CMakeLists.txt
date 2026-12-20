@@ -40,10 +40,18 @@ if(DOA3_LTCG)
 endif()
 
 # Common definitions
-add_compile_definitions(
-    WIN32_LEAN_AND_MEAN
-    NOMINMAX
-)
+if(WIN32)
+    add_compile_definitions(
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+    )
+else()
+    # Match MSVC's /fp:precise + _set_FMA3_enable(0): never fuse multiply-add on Linux
+    add_compile_options(-ffp-contract=off)
+    # Portable ELF lookup: bundled libdxvk_*.so / libvkd3d*.so sit beside the binary
+    set(CMAKE_BUILD_RPATH "$ORIGIN:$ORIGIN/lib")
+    set(CMAKE_INSTALL_RPATH "$ORIGIN:$ORIGIN/lib")
+endif()
 
 # rollback.220: the online lobby's default address ("host:port"), from the
 # environment at configure time (a GitHub Actions secret or variable), so it
@@ -56,27 +64,34 @@ endif()
 # Version-specific XBE layout (xbe_layout.h), generated next to the recompiled
 # code by `py -3 -m tools.xbe_layout --header src/game/recomp/gen/xbe_layout.h`.
 include_directories(${CMAKE_SOURCE_DIR}/src/game/recomp/gen)
+include_directories(${CMAKE_SOURCE_DIR}/src)
 
-# ── OpenAL Soft (LGPL-2.1): the game's sound, linked static into DOA3.exe ──
+# ── OpenAL Soft (LGPL-2.1): the game's sound, linked static into DOA3 ──
 # Only the library: no utilities, examples, install rules or legacy EAX.
-# Backends limited to Windows' own (WASAPI, then DirectSound / WinMM) so a
-# JACK or PortAudio install on the build machine cannot change the build.
 set(LIBTYPE STATIC)
 foreach(option ALSOFT_UTILS ALSOFT_EXAMPLES ALSOFT_TESTS ALSOFT_INSTALL
         ALSOFT_INSTALL_CONFIG ALSOFT_INSTALL_HRTF_DATA ALSOFT_INSTALL_AMBDEC_PRESETS
         ALSOFT_INSTALL_EXAMPLES ALSOFT_INSTALL_UTILS ALSOFT_UPDATE_BUILD_VERSION
-        ALSOFT_EAX ALSOFT_BACKEND_PIPEWIRE ALSOFT_BACKEND_PULSEAUDIO
-        ALSOFT_BACKEND_JACK ALSOFT_BACKEND_PORTAUDIO ALSOFT_BACKEND_SDL2
-        ALSOFT_BACKEND_SDL3 ALSOFT_BACKEND_WAVE
-        # rollback.46: no C++20 modules. With the Visual Studio generator,
-        # MSBuild's module scan wrote an unreadable dependency file for
-        # device.cpp ("There are multiple root elements", MSB8074) and every
-        # effect failed with "could not find module 'alc.context'" (C2230).
-        # Without modules OpenAL Soft includes the same code as headers.
+        ALSOFT_EAX ALSOFT_BACKEND_JACK ALSOFT_BACKEND_PORTAUDIO
+        ALSOFT_BACKEND_SDL2 ALSOFT_BACKEND_SDL3 ALSOFT_BACKEND_WAVE
         ALSOFT_ENABLE_MODULES)
     set(${option} OFF)
 endforeach()
+if(WIN32)
+    # Backends limited to Windows' own (WASAPI, then DirectSound / WinMM) so a
+    # JACK or PortAudio install on the build machine cannot change the build.
+    set(ALSOFT_BACKEND_PIPEWIRE OFF)
+    set(ALSOFT_BACKEND_PULSEAUDIO OFF)
+else()
+    # Linux / Steam Deck: PulseAudio (PipeWire exposes pipewire-pulse too) + ALSA fallback.
+    set(ALSOFT_BACKEND_PULSEAUDIO ON)
+    set(ALSOFT_BACKEND_ALSA ON)
+    set(ALSOFT_BACKEND_PIPEWIRE OFF)
+endif()
 add_subdirectory(third_party/openal-soft EXCLUDE_FROM_ALL)
+
+# ── Platform layer (deterministic math + Linux Win32/DXVK/SDL3 shims) ──
+add_subdirectory(src/platform)
 
 # ── Compatibility layers (static libraries) — mirrors burnout3 ──
 add_subdirectory(src/kernel)   # Xbox kernel imports -> Win32, memory layout, dispatch

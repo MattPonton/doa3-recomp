@@ -32,16 +32,63 @@ static int g_reflection_scale = 1;
 static int valid_reflection_scale(int s) { return s == 2 || s == 4 || s == 8 ? s : 1; }
 int video_get_reflection_scale(void) { return g_reflection_scale; }
 void video_set_reflection_scale(int scale) { g_reflection_scale = valid_reflection_scale(scale); }
+static volatile int g_overscan = 0;   /* 2.1.0.67: half-percent steps, 0..10 */
+static int valid_overscan(int p) { return p < 0 ? 0 : p > VIDEO_OVERSCAN_MAX ? VIDEO_OVERSCAN_MAX : p; }
+int video_get_overscan(void) { return g_overscan; }
+void video_set_overscan(int half_percent) { g_overscan = valid_overscan(half_percent); }
+/* INI "Overscan" is in percent: "3" or "2.5". Builds before 2.1.0.67 read
+ * whole percent and stop at the '.', so "2.5" reads there as 2%. */
+static int parse_overscan(const char *v)
+{
+    int whole = 0, neg = 0;
+    while (*v == ' ') ++v;
+    if (*v == '-') { neg = 1; ++v; }
+    while (*v >= '0' && *v <= '9') { if (whole < 1000) whole = whole * 10 + (*v - '0'); ++v; }
+    int steps = whole * 2;
+    if (*v == '.' && v[1] >= '5' && v[1] <= '9') ++steps;
+    return neg ? 0 : steps;
+}
 
 static int valid_aspect(int aspect)
 {
     return aspect >= 0 && aspect < VIDEO_ASPECT_COUNT ? aspect : VIDEO_ASPECT_16_9;
 }
 
+int video_is_ultrawide(void)
+{
+    return g_aspect == VIDEO_ASPECT_21_9 || g_aspect == VIDEO_ASPECT_32_9;
+}
+
+/* Display order in the Aspect ratio menu: 16:10 sits after 16:9 and before
+ * 21:9, while keeping existing AspectRatio=0..4 values in doa3_settings.ini
+ * backward-compatible for 21:9 and 32:9 users. */
+static const int k_aspect_menu_order[VIDEO_ASPECT_COUNT] = {
+    VIDEO_ASPECT_4_3_FULL,
+    VIDEO_ASPECT_4_3_ANAMORPHIC,
+    VIDEO_ASPECT_16_9,
+    VIDEO_ASPECT_16_10,
+    VIDEO_ASPECT_21_9,
+    VIDEO_ASPECT_32_9,
+};
+
+int video_aspect_from_menu_index(int idx)
+{
+    if (idx < 0 || idx >= VIDEO_ASPECT_COUNT) return VIDEO_ASPECT_16_9;
+    return k_aspect_menu_order[idx];
+}
+
+int video_aspect_to_menu_index(int aspect)
+{
+    int a = valid_aspect(aspect);
+    for (int i = 0; i < VIDEO_ASPECT_COUNT; ++i)
+        if (k_aspect_menu_order[i] == a) return i;
+    return 2; /* 16:9 */
+}
+
 const char *video_aspect_name(int aspect)
 {
     static const char *names[] = {
-        "4:3 (Full Screen)", "4:3 (Anamorphic)", "16:9", "21:9", "32:9"
+        "4:3 (Full Screen)", "4:3 (Anamorphic)", "16:9", "21:9", "32:9", "16:10"
     };
     return names[valid_aspect(aspect)];
 }
@@ -50,6 +97,7 @@ float video_display_aspect(int aspect)
 {
     switch (valid_aspect(aspect)) {
     case VIDEO_ASPECT_4_3_FULL: case VIDEO_ASPECT_4_3_ANAMORPHIC: return 4.0f / 3.0f;
+    case VIDEO_ASPECT_16_10: return 16.0f / 10.0f;
     case VIDEO_ASPECT_21_9: return 21.0f / 9.0f;
     case VIDEO_ASPECT_32_9: return 32.0f / 9.0f;
     default: return 16.0f / 9.0f;
@@ -60,6 +108,7 @@ float video_projection_ratio(int aspect)
 {
     switch (valid_aspect(aspect)) {
     case VIDEO_ASPECT_4_3_FULL: return 3.0f / 4.0f;
+    case VIDEO_ASPECT_16_10: return 10.0f / 16.0f;
     case VIDEO_ASPECT_21_9: return 9.0f / 21.0f;
     case VIDEO_ASPECT_32_9: return 9.0f / 32.0f;
     default: return 9.0f / 16.0f;
@@ -85,24 +134,53 @@ const char *doa3_settings_ini_path(void)
     return path;
 }
 
+static int video_default_aspect(void)
+{
+#ifndef _WIN32
+    /* Detect Steam Deck (Gaming Mode env var, or DMI product name Jupiter/Galileo
+     * which works in both Gaming Mode and Desktop Mode) and default to 16:10. */
+    const char *sd = getenv("SteamDeck");
+    if (sd && sd[0] && strcmp(sd, "0") != 0) return VIDEO_ASPECT_16_10;
+    {
+        FILE *f = fopen("/sys/devices/virtual/dmi/id/product_name", "r");
+        if (f) {
+            char buf[64] = { 0 };
+            if (fgets(buf, sizeof(buf), f)) {
+                if (strstr(buf, "Jupiter") || strstr(buf, "Galileo")) {
+                    fclose(f);
+                    return VIDEO_ASPECT_16_10;
+                }
+            }
+            fclose(f);
+        }
+    }
+#endif
+    return VIDEO_ASPECT_16_9;
+}
+
 int video_settings_load(void)
 {
     const char *p = doa3_settings_ini_path();
     int wm = (int)GetPrivateProfileIntA("Video", "WindowMode", VIDEO_BORDERLESS, p);
     int legacy = (int)GetPrivateProfileIntA("Video", "Widescreen", 1, p);
     int ar = (int)GetPrivateProfileIntA("Video", "AspectRatio",
-        legacy == 0 ? VIDEO_ASPECT_4_3_ANAMORPHIC : VIDEO_ASPECT_16_9, p);
+        legacy == 0 ? VIDEO_ASPECT_4_3_ANAMORPHIC : video_default_aspect(), p);
     int sc = (int)GetPrivateProfileIntA("Video", "InternalResolution", 3, p);
     g_window_mode = (wm == VIDEO_WINDOWED) ? VIDEO_WINDOWED : VIDEO_BORDERLESS;
-    {   /* rollback.199: DOA3_ASPECT=0..4 for a test run (replays at several
+    {   /* rollback.199: DOA3_ASPECT=0..5 for a test run (replays at several
          * aspect ratios from a batch file); not saved unless changed in the menu */
         const char *e = getenv("DOA3_ASPECT");
-        if (e && e[0] >= '0' && e[0] <= '4' && !e[1]) ar = e[0] - '0';
+        if (e && e[0] >= '0' && e[0] < '0' + VIDEO_ASPECT_COUNT && !e[1]) ar = e[0] - '0';
     }
     g_aspect      = valid_aspect(ar);
     g_scale       = (sc >= 1 && sc <= 5) ? sc : 3;   /* rollback.198: 5x */
     g_movie_full_range = GetPrivateProfileIntA("Video", "MovieColors", 0, p) == 1;
     g_reflection_scale = valid_reflection_scale((int)GetPrivateProfileIntA("Video", "ReflectionResolution", 1, p));
+    {
+        char ov[16];
+        GetPrivateProfileStringA("Video", "Overscan", "0", ov, sizeof(ov), p);
+        g_overscan = valid_overscan(parse_overscan(ov));
+    }
     g_monitor = (int)GetPrivateProfileIntA("Video", "Monitor", 0, p);   /* rollback.369 */
     if (g_monitor < 0 || g_monitor > 64) g_monitor = 0;
     return GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES;
@@ -111,15 +189,17 @@ int video_settings_load(void)
 int video_settings_save(void)
 {
     const char *p = doa3_settings_ini_path();
-    char aspect[16], mon[16];
+    char aspect[16], mon[16], ov[16];
     _snprintf_s(aspect, sizeof(aspect), _TRUNCATE, "%d", g_aspect);
     _snprintf_s(mon, sizeof(mon), _TRUNCATE, "%d", g_monitor);
+    _snprintf_s(ov, sizeof(ov), _TRUNCATE, (g_overscan & 1) ? "%d.5" : "%d", g_overscan / 2);
     /* WindowMode: 0 = windowed, 1 = borderless fullscreen.
      * AspectRatio: Full 4:3, Anamorphic 4:3, 16:9, 21:9, 32:9 (0..4).
      * Keep Widescreen for older builds: 0 = either 4:3 mode, 1 = wider.
      * InternalResolution: 1 = 480 lines, 2 = 960, 3 = 1440, 4 = 1920, 5 = 2400.
      * MovieColors: 0 = Limited (video levels), 1 = Full.
      * ReflectionResolution: 1, 2, 4 or 8 times the Xbox's reflection size.
+     * Overscan: presentation zoom in percent, 0 (Off) to 5 in 0.5 steps.
      * Monitor: 0 = the screen the window is on, N = Windows' display N. */
     return WritePrivateProfileStringA("Video", "WindowMode",
                                       g_window_mode ? "1" : "0", p) &&
@@ -132,6 +212,7 @@ int video_settings_save(void)
            WritePrivateProfileStringA("Video", "ReflectionResolution",
                                       g_reflection_scale == 8 ? "8" : g_reflection_scale == 4 ? "4" :
                                       g_reflection_scale == 2 ? "2" : "1", p) &&
+           WritePrivateProfileStringA("Video", "Overscan", ov, p) &&
            WritePrivateProfileStringA("Video", "Monitor", mon, p);
 }
 
@@ -143,6 +224,7 @@ static void video_base_size(int aspect, unsigned *w, unsigned *h)
     *h = 480;
     switch (valid_aspect(aspect)) {
     case VIDEO_ASPECT_4_3_FULL: case VIDEO_ASPECT_4_3_ANAMORPHIC: *w = 640; break;
+    case VIDEO_ASPECT_16_10: *w = 768; break;
     case VIDEO_ASPECT_21_9: *w = 1120; break;
     case VIDEO_ASPECT_32_9: *w = 1707; break;
     default: *w = 854; break;
@@ -220,6 +302,7 @@ void video_sync_guest_widescreen(void)
 #endif
 }
 
+#ifdef _WIN32
 /* rollback.369: the displays, by Windows' number (\\.\DISPLAYn) */
 typedef struct { int want, n; HMONITOR found; int nums[16]; char labels[16][64]; } MonEnum;
 static int display_number(const char *dev)
@@ -262,6 +345,26 @@ int video_list_monitors(int *nums, char (*labels)[64], int max)
     for (i = 0; i < e.n && i < max; i++) { nums[i] = e.nums[i]; memcpy(labels[i], e.labels[i], 64); }
     return i < max ? i : max;
 }
+#else
+#include <SDL3/SDL.h>
+int video_list_monitors(int *nums, char (*labels)[64], int max)
+{
+    int count = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    if (!ids) return 0;
+    int n = 0;
+    for (int i = 0; i < count && n < max; ++i) {
+        SDL_Rect b;
+        memset(&b, 0, sizeof(b));
+        SDL_GetDisplayBounds(ids[i], &b);
+        nums[n] = i + 1;
+        snprintf(labels[n], 64, "Display %d: %d x %d%s", i + 1, b.w, b.h, i == 0 ? ", main" : "");
+        n++;
+    }
+    SDL_free(ids);
+    return n;
+}
+#endif
 int video_get_monitor(void) { return g_monitor; }
 void video_set_monitor(int n)
 {
@@ -271,6 +374,7 @@ void video_set_monitor(int n)
 
 void video_apply_window_mode(HWND hwnd, int mode)
 {
+#ifdef _WIN32
     MONITORINFO mi;
     HMONITOR mon;
     if (!hwnd) return;
@@ -312,6 +416,31 @@ void video_apply_window_mode(HWND hwnd, int mode)
                      r.right - r.left, r.bottom - r.top,
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
+#else
+    SDL_Window *w = (SDL_Window *)hwnd;
+    if (!w) return;
+    if (mode == VIDEO_BORDERLESS) {
+        if (g_monitor > 0) {
+            int count = 0;
+            SDL_DisplayID *ids = SDL_GetDisplays(&count);
+            if (ids && g_monitor <= count) {
+                SDL_Rect b;
+                if (SDL_GetDisplayBounds(ids[g_monitor - 1], &b)) {
+                    SDL_SetWindowFullscreen(w, false);
+                    SDL_SetWindowPosition(w, b.x, b.y);
+                }
+            }
+            if (ids) SDL_free(ids);
+        }
+        SDL_SetWindowFullscreen(w, true);
+    } else {
+        unsigned cw, ch;
+        video_base_size(g_aspect, &cw, &ch);
+        SDL_SetWindowFullscreen(w, false);
+        SDL_SetWindowSize(w, (int)cw, (int)ch);
+        SDL_SetWindowPosition(w, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    }
+#endif
 }
 
 /* rollback.449: the window host applies a game's mode to its window */

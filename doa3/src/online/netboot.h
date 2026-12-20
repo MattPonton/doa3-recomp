@@ -91,6 +91,7 @@ int  netboot_local_port(void);                                  /* rollback.251:
 int  netboot_ports(void);                                       /* rollback.251: 2 or 4 */
 void netboot_restart_as(int version);                           /* rollback.441: offline, as DOA3_VERSION_* */
 void netboot_set_session_version(int version);                  /* rollback.445: restarts for the joined / watched room; -1 off */
+int  netboot_session_version(void);                              /* 2.0.1.30: the room's version (DOA3_VERSION_*): that one, else the running one */
 const char *netboot_player_name(int k);                         /* rollback.427: by guest port, "" if none */
 unsigned netboot_port_mask(void);                               /* rollback.251 */
 uint32_t netboot_player_key(void);           /* this install's ([Online] PlayerKey) */
@@ -101,6 +102,7 @@ void netboot_set_spectate_code(const char *code);   /* offline host: its code, b
 const char *netboot_spectate_code(void);   /* the host's game in netplay: that code, or "" */
 int  netboot_spectators(void);              /* watching now */
 int  netboot_is_spectator(void);
+int  netboot_is_replay_viewer(void);   /* 2.0.1.43: watching a saved replay (offline: new room notices too) */
 int  netboot_spectate(const char *code);    /* restarts as a spectator; 0 if the code is not one */
 int  netboot_fast_forward(void);            /* a spectator catching up: frames unpaced */
 /* rollback.330: the viewer (a spectator or a saved replay): pause, fast
@@ -144,6 +146,12 @@ unsigned netboot_cur_frame(void);
 long long netboot_pace_extra(long long period);   /* rollback.114: the side ahead runs slower */
 void     netboot_replay_begin(uint32_t poll, unsigned cur_frame);
 uint32_t netboot_replay_end(void);
+void     netboot_replay_cancel(void);       /* 2.0.1.9: a rollback begun with netboot_replay_begin was refused */
+/* 2.0.1.9: the high byte of guest port `port`'s pad buttons (no Xbox pad
+ * sets it; CO-OP Tag Sparring's shared Stagger Escape rides there, see
+ * training_dummy.c) as the game's last read had it, a resimulation's
+ * included. The game itself never sees the byte. */
+int      netboot_pad_aux(int port);
 /* rollback.232: the fight check, after each fight-window frame (native or
  * resimulated) with the polls that frame has used */
 void netboot_fight_hash(uint32_t polls);

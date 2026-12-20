@@ -3,8 +3,8 @@
 // turns this into rsrc_windows_amd64.syso, which go build links in.
 
 1 VERSIONINFO
-FILEVERSION 3,2,1,0
-PRODUCTVERSION 3,2,1,0
+FILEVERSION 3,5,0,0
+PRODUCTVERSION 3,5,0,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -14,11 +14,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "DOA3 recomp"
       VALUE "FileDescription", "DOA3 recomp online server (lobby and spectator relay)"
-      VALUE "FileVersion", "3.2.1"
+      VALUE "FileVersion", "3.5.0"
       VALUE "InternalName", "doa3_server"
       VALUE "OriginalFilename", "doa3_server.exe"
       VALUE "ProductName", "DOA3 recomp online server"
-      VALUE "ProductVersion", "3.2.1 (protocol 3, server 4)"
+      VALUE "ProductVersion", "3.5.0 (protocol 3, server 6)"
     END
   END
   BLOCK "VarFileInfo"
