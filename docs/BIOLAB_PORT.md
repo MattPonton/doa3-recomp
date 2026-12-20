@@ -246,7 +246,12 @@ Biolab is in none of: `IsStageFallOverWallAllowed` 0x101B80,
 `CheckSecondaryFallOverStage` 0x101C00, `FUN_00101C70` (3, 0xD, 0x30, 0x31; 0x13 in
 SubStageID 1). There are no fall edges, no damage floors and no stage transitions.
 
-**The danger zone: electrified pillars and wall panels (DOA2U wall type 0x14).** DOA2U
+**The danger zone: electrified pillars and wall panels (DOA2U wall type 0x14).**
+(2026-12-20: corrected. DOA2U's StartWallSplatReactions 0x107550 gives state 4 the
+danger damage, 0xDF38C8 from 0x6A8020, on every stage that keeps it without a fall.
+The full walls are now DOA3's 0xC, which does the same: STAGE_IMPORT_GUIDE 27.2. The
+shock takes state 4 itself, a slam where DOA2U keeps it (`d2s_slam_wall_kept2u`), and a
+plain splat near a 0x14 wall for the low cut pieces.) The old note said DOA2U
 has no extra damage of its own here: the shock is the arcs, the SE and the flash, on top
 of an ordinary splat. A hit into a 0x14 wall gives WallSplatState 4, which Biolab keeps.
 A slam near one keeps GroundSlamType 2. Either one flags the fighter for the pillar or

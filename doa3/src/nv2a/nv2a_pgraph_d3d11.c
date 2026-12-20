@@ -1891,6 +1891,19 @@ static void nv_build_array_vertex(uint32_t index, OutputVertex *v,
              * the fixed-function path's output; normalise it the same way. */
             v->z   = (g_pg.vp_scale[2] != 0.0f) ? out[NV2A_VP_OUT_POS][2] / g_pg.vp_scale[2] : out[NV2A_VP_OUT_POS][2];
             v->rhw = out[NV2A_VP_OUT_POS][3];
+            /* Marker 0xAF: DOA2U's floor program (0x7AF4E0, lifted) writes
+             * x, y, z divided but o[0].w = w itself, not 1/w: its epilogue
+             * (rcc + mad with c[-38] / c[-37], instructions 11 and 13) is an
+             * older XDK's and leaves o[0].w alone; instruction 12 clamps
+             * T0's q at 0 (probed 2026-12-10: o[0].w equals q, the view
+             * depth, at every vertex). Taken as rhw, the near-plane clipper rebuilt clip
+             * space with W = 1/w and broke the triangles that reach the
+             * camera (the user's "warps when close to a vertex"), and any
+             * perspective-correct interpolation came out inverted. */
+            if (g_pg.pos_w_clip) {
+                float w = out[NV2A_VP_OUT_POS][3];
+                v->rhw = (w > 1e-20f || w < -1e-20f) ? 1.0f / w : (w < 0.0f ? -1e20f : 1e20f);
+            }
             v->color = nv_pack_color(out[NV2A_VP_OUT_D0]);
             v->u = out[NV2A_VP_OUT_T0][0];
             v->v = out[NV2A_VP_OUT_T0][1];
@@ -1905,10 +1918,26 @@ static void nv_build_array_vertex(uint32_t index, OutputVertex *v,
              * onto the floor this way (o[T0] = projected position, q = w);
              * taking s and t raw stretched the reflection into a shifted
              * second picture. Plain textures carry q = 1 and are unchanged.
-             * The divide is per vertex: the floors are finely tessellated. */
-            if ((g_pg.shader_prog & 0x1Fu) == 1u || g_pg.t0_screen) {
+             * The divide is per vertex: the floors are finely tessellated.
+             * Marker 0xAF (stage 0 alone, T1 unused) keeps s, t undivided and
+             * carries q in v1 to the near-plane clipper, which interpolates
+             * it as it does s and t; the array draw divides after the clip
+             * ("marker 0xAF: T0 divided after the clip"). Divided here, a vertex near or behind
+             * the camera (q -> 0 or < 0) gave s/q huge or flipped, and the
+             * clipper's new vertices took their texcoords from it: the
+             * reflection warped where the camera came close to the floor. */
+            /* q rides in T1 unless stage 1 is in use (the shimmer items'
+             * mask on oT1: then q = w, divided by SV_Position.w; t0_proj 2) */
+            /* 2026-12-20: with the mask on T1, s and t stay undivided too:
+             * the combiners divide them by SV_Position.w per pixel. Divided
+             * here as well, the Aquarium's dome sampled the frame at about
+             * uv / w, a copy magnified w times from the top-left corner
+             * (the user's "glass shimmer completely incorrect"). */
+            if (g_pg.t0_screen && !g_pg.tex[1].enabled) v->v1 = out[NV2A_VP_OUT_T0][3];
+            else if (g_pg.t0_screen) { /* t0_proj 2 */ }
+            else if ((g_pg.shader_prog & 0x1Fu) == 1u) {
                 float q = out[NV2A_VP_OUT_T0][3];
-                
+
                 if (q == q && (q > 1e-6f || q < -1e-6f) && q != 1.0f) { v->u /= q; v->v /= q; }
             }
             return;
@@ -4452,9 +4481,21 @@ static void submit_array_draw(void)
         if (cn < 3) { g_doa3_drop[1]++; g_pg.idx_count = 0; return; }
         out = cl; out_n = cn; prim = D3DPT_TRIANGLELIST; prim_count = cn / 3;
     }
-    if (g_pg.t0_screen && !is_points) {   /* marker 0xAF: screen-linear T0 */
+    /* Marker 0xAF: with the guest's combiners (always, for the floor) stage
+     * 0 divides (s, t) by q per pixel (NV2ACombinerState.t0_proj) and the
+     * true rhw keeps s, t, q perspective-correct: projective texturing as
+     * the NV2A does it. Dividing per vertex instead and drawing screen-
+     * linear (rhw 1) is exact only for points on the mirror plane; the
+     * floor's pieces sit off it, and large triangles near the camera warped
+     * (2026-12-10). Without the combiners, that per-vertex fallback. */
+    if (g_pg.t0_screen && (is_points || !program_combiners)) {
         uint32_t k;
-        for (k = 0; k < out_n; k++) out[k].rhw = 1.0f;
+        for (k = 0; k < out_n; k++) {
+            float q = g_pg.tex[1].enabled ? (out[k].rhw != 0.0f ? 1.0f / out[k].rhw : 1.0f) : out[k].v1;
+            if (q == q && (q > 1e-6f || q < -1e-6f) && q != 1.0f) { out[k].u /= q; out[k].v /= q; }
+            if (!g_pg.tex[1].enabled) out[k].v1 = 0.0f;
+            if (!is_points) out[k].rhw = 1.0f;
+        }
     }
 
     {   DWORD prev_vs = 0;
@@ -4466,6 +4507,10 @@ static void submit_array_draw(void)
             nv_build_combiner_state(&cs);
             mask = cs.tex_mode[1] != NV2A_TEXMODE_NONE ? nv_stage_texture(dev, 1) : NULL;
             if (!mask) cs.tex_mode[1] = NV2A_TEXMODE_NONE;
+            if (g_pg.t0_screen) {
+                if (!g_pg.tex[1].enabled) { cs.t0_proj = 1; cs.tex_mode[1] = NV2A_TEXMODE_NONE; mask = NULL; }   /* T1 carries q */
+                else cs.t0_proj = 2;   /* T1 the mask's uv; q = w (the shimmer projects through the frame's camera) */
+            }
             dev->lpVtbl->SetTexture(dev, 1, (IDirect3DBaseTexture8 *)mask);
             nv_apply_tex_address(dev, 1);
             d3d8_combiners_set_direct(&cs);
@@ -6062,7 +6107,7 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
             }
             case 0xADu: pgraph_d3d11_set_inline_hint((param >> 8) & 0xFFFFu, param & 0xFFu); return 1;
             case 0xAAu: g_pg.tfactor_hi = param & 0xFF; return 1;
-            case 0xAFu: g_pg.t0_screen = (int)(param & 1u); return 1;   /* see nv2a_pgraph_state.h */
+            case 0xAFu: g_pg.t0_screen = (int)(param & 1u); g_pg.pos_w_clip = (param & 3u) != 0; return 1;   /* see nv2a_pgraph_state.h */
             /* DOA2U's stage glow, which the Yozakura port asks for once the
              * scene is down (yozakura.c): its bright-pass threshold and
              * TFACTOR, 8 bits each as on the NV2A. A hidden replay frame

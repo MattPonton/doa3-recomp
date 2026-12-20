@@ -635,22 +635,14 @@ static void bolts_draw(void)
 static void sky_flash(void)
 {
     const float *cv = (const float *)xb(X_FLASH_CURVE, 40);
-    float k = 1.0f, d[3], l, c = d2s_u2f(MEM32(A_COS_HALF_FOV)), s;
+    float k = 1.0f;
     int j;
     if (!cv || !(s_flash_t2 > 0x1E)) return;
     if (s_flash_t2 > 0x50) { j = 0x5A - s_flash_t; if (j < 0) j = 0; if (j > 9) j = 9; k = cv[j]; }
     if (k == 0.0f || s_flash_k == 0x1E) return;
-    for (j = 0; j < 3; j++) d[j] = d2s_target[j] - d2s_eye[j];
-    l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    if (l <= 0.0f) return;
-    s = c > 0.0f && c < 1.0f ? sqrtf(1.0f - c * c) : 0.38f;
+    /* 2026-12-12: sized from DOA3's view / projection, not DOA2U's 4:3 75 x 55 */
+    if (!d2s_screen_quad(d2s_obj_at(OBJ_FLASH))) return;
     d2s_set_blend(0x302, 1);
-    d2s_w = d2s_world;
-    d2s_w_translate(d2s_eye[0], d2s_eye[1], d2s_eye[2]);
-    d2s_w_translate(d[0] / l * 0.301f, d[1] / l * 0.301f, d[2] / l * 0.301f);
-    d2s_w_rot_y(d2s_yaw); d2s_w_rot_x((uint32_t)-(int32_t)d2s_pitch);
-    d2s_w_scale3(s, s, 1.0f);
-    d2s_w_scale3(75.0f, 55.0f, 1.0f);
     faded(OBJ_FLASH, (float)(s_flash_t2 - 0x1E) / (float)(s_flash_k - 0x1E) * k);
     d2s_set_blend(0x302, 0x303);
     at_stage();
@@ -1690,7 +1682,12 @@ static void winter_table(uint32_t va, int n, int tab)
             d2s_set_blend(0x302, 0x303);
             a = fade(fi);
             winter_zbias(1);
-            if (1.0f <= a) opaque(obj);
+            /* DrawObjectEx(obj, 0x700, 1.0): routing row 7 (0x7B0288 + 7 *
+             * 0x20) draws every material there and then, so the whole
+             * object takes the bias. opaque() (0x17D900) queued the
+             * alpha-word 1-3 materials to the flush, drawn at ZBias 0:
+             * the z-fighting (2026-12-12) */
+            if (1.0f <= a) d2s_draw_now(obj, 1.0f);
             winter_zbias(0);   /* DOA2U puts back its cached value; DOA3's stages run at 0 */
             break;
         default: d2s_set_blend(0x302, 0x303); opaque(obj); break;

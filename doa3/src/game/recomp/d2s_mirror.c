@@ -233,12 +233,36 @@ uint32_t d2s_vsh_create_t1(uint32_t decl_va, uint32_t decl_size, uint32_t prog_v
  * the scene writes the target's alpha; polygon offset fill on, scale 1,
  * bias 0); D2S_MIRROR_WATER: the river's (colour mask RGB after the clear:
  * the alpha stays the clear's). */
+/* DOA3's queue state around a mirror pass (2026-12-10). The pass draws
+ * scenery through DOA3's queues: DrawStageObject 0x17DD20 puts alpha word 2
+ * in the frame's transparent queue 0xAD38FC under a header at 0xAD38F8.
+ * Run after the frame's flush that cost nothing; run from extra effect 0
+ * (DOA3's hook 0xC58A88, before the flush walks its sorted list) those
+ * parts would be drawn again in the frame's view. So the frame's state is
+ * kept and put back at the end: what the pass queued there is dropped, as
+ * before, and the serial 0xAD38F0 moves on so the next object starts a
+ * state entry of its own. */
+static uint32_t s_q_saved[3];
+static int s_q_held;
+static void queues_hold(void)
+{
+    s_q_saved[0] = MEM32(0xAD38FCu); s_q_saved[1] = MEM32(0xAD38F8u); s_q_saved[2] = MEM32(0xB58A84u);
+    s_q_held = 1;
+}
+static void queues_back(void)
+{
+    if (!s_q_held) return;
+    s_q_held = 0;
+    MEM32(0xAD38FCu) = s_q_saved[0]; MEM32(0xAD38F8u) = s_q_saved[1]; MEM32(0xB58A84u) = s_q_saved[2];
+    MEM32(0xAD38F0u) += 1;
+}
 void d2s_mirror_begin(D2SMirror *m, float y, uint32_t clear, int kind)
 {
     const float *v = (const float *)XBOX_PTR(A_VIEW);
     float t[16];
     int k;
     if (!mirror_bind(m)) return;
+    queues_hold();
     m->y = y;
     memcpy(m->saved_view, v, 64);
     memcpy(m->saved_lights, (const void *)XBOX_PTR(A_LIGHT_DESCS), sizeof m->saved_lights);
@@ -280,11 +304,21 @@ void d2s_mirror_begin(D2SMirror *m, float y, uint32_t clear, int kind)
 
 /* DOA2U's 0x5B9C0(0 / 1, 0x900) under the fighters' lights: DOA3 draws both
  * through a render list of the caller's (0x181400, 0x4AD60, 0x180B80), as
- * its water pass does; 0x49BA0 applies the fighters' lights itself. */
+ * its water pass does; 0x49BA0 applies the fighters' lights itself.
+ * 0x181400 keeps the frame's queue (0xAD38FC -> 0xAD38F4, 0xAD38F8 ->
+ * 0xA497A4, put back below) and points the transparent queue at 0xB58A88,
+ * which is also the start of the frame's stage list (0x180490: 0xC58A90 =
+ * 0xB58A88). From extra effect 0, before the flush walks the stage list,
+ * that overwrote the list and hung its walk (Koku An, 2026-12-10). So the
+ * pass's transparent commands go to a buffer of ours. */
+#define MIRROR_TQ_SIZE 0x40000u
 void d2s_mirror_fighters(D2SMirror *m, uint32_t list)
 {
+    static uint32_t s_tq;
     if (!m->on || !list) return;
+    if (!s_tq && !(s_tq = xbox_HeapAllocHigh(MIRROR_TQ_SIZE, 16))) return;
     edx = list; PUSH32(esp, 0); sub_00181400();
+    MEM32(0xAD38FCu) = s_tq;
     eax = 1;    PUSH32(esp, 0); sub_0004AD60();
     eax = list; PUSH32(esp, 0); sub_00180B80();
     MEM32(0xAD38FCu) = MEM32(0xAD38F4u);
@@ -296,6 +330,7 @@ void d2s_mirror_fighters(D2SMirror *m, uint32_t list)
 void d2s_mirror_end(D2SMirror *m)
 {
     uint32_t i;
+    queues_back();
     if (!m->hdr || !m->bound) return;
     if (MEM32(m->g + G_RT) || MEM32(m->g + G_DS)) {
         PUSH32(esp, MEM32(m->g + G_DS)); PUSH32(esp, MEM32(m->g + G_RT));
@@ -380,14 +415,32 @@ void d2s_mirror_object(uint32_t obj, const D2SMat *world)
      * 0x18; the Aquarium's dome 0x89). Binding stream 0 regardless drew a
      * colour-stream object from no vertex buffer at all. */
     uint32_t stride = d2s_obj_stride(obj), at = stride == 0x18u ? obj + 0x30u : obj + 0x10u;
+    uint32_t dev, cur, fvf;
     if (!stride) return;
+    /* 2026-12-20: under a fixed-function shader (an FVF, bit 0 clear) the
+     * FVF follows the stream, as DOA2U's DrawStageObjects_ / DrawObjectEx
+     * do (0x287090: SetVertexShader from 0x7B01B8 by the stream, unless
+     * flag 0x800000, the beams' program): 0x112 (xyz, normal, uv; 0x20) for
+     * stream 0, 0x142 (xyz, diffuse, uv; 0x18) for the colour stream. Drawn under the caller's
+     * 0x112, a colour-stream object took its uv from the colour and the next
+     * vertex and had no vertex alpha: Ray House's floor pools (object 3,
+     * texture x diffuse alpha) tiled their laser patterns over every wall
+     * and floor at full strength; its glare cone 0x22 too. A vertex program
+     * (bit 0 set) keeps its own declaration. DOA3's current shader is the
+     * device's +0x384 (SetVertexShader 0x1E0310, device at 0x1EDE80). */
+    dev = MEM32(0x1EDE80u);
+    cur = dev ? MEM32(dev + 0x384u) : 0u;
+    fvf = stride == 0x18u ? 0x142u : 0x112u;
+    if (!cur || (cur & 1u) || cur == fvf) fvf = 0;
     d2s_w = *world;
     d2s_w_apply();
+    if (fvf) { PUSH32(esp, fvf); PUSH32(esp, 0); sub_001E0310(); }        /* SetVertexShader(the stream's FVF) */
     PUSH32(esp, stride); PUSH32(esp, MEM32(at + 4u)); PUSH32(esp, 0);
     PUSH32(esp, 0); sub_001DFF50();                                         /* SetStreamSource(0, vb, stride) */
     PUSH32(esp, 0); PUSH32(esp, MEM32(at + 0xCu));
     PUSH32(esp, 0); sub_001DD880();                                         /* SetIndices(ib, 0) */
     PUSH32(esp, obj); PUSH32(esp, 0); sub_0017F0C0();
+    if (fvf) { PUSH32(esp, cur); PUSH32(esp, 0); sub_001E0310(); }        /* the caller's back */
 }
 
 /* 0x27A760, ApplyStageMirrorDrawStates(alpha): the floor shader (c0-c3
@@ -397,10 +450,10 @@ void d2s_mirror_object(uint32_t obj, const D2SMat *world)
  * alpha, a black material, the target on stage 0 clamped (border 0):
  * colour the target's, alpha its alpha * TFACTOR; stages 1-3 off; fog,
  * lighting and specular off; colour mask all, no z writes, cull none,
- * blend SRCALPHA / INVSRCALPHA (ADD), linear filtering. The host is told
- * T0 is screen-linear (marker 0xAF, nv2a_pgraph_state.h): for points on
- * the mirror plane the mirrored camera's projection is the screen's
- * upside down, so T0 / q is affine in the screen (and exact at the plane). */
+ * blend SRCALPHA / INVSRCALPHA (ADD), linear filtering. Marker 0xAF tells
+ * the host (nv2a_pgraph_d3d11.c) this is DOA2U's floor program: its o[0].w
+ * is w, not 1/w (an older XDK epilogue), and stage 0 is 2D-projective,
+ * (s, t) / q divided per pixel with q in T1 (2026-12-10). */
 void d2s_mirror_floor_begin(const D2SMirror *m, uint32_t vsh, const D2SMat *world, float alpha)
 {
     static const float bias[16] = { 0.5f, 0, 0, 0, 0, -0.5f, 0, 0, 0, 0, 16777215.0f, 0, 0.5f, 0.5f, 0, 1 };
@@ -533,7 +586,9 @@ void d2s_mirror_water(const D2SMirror *m, uint32_t vsh, uint32_t obj, const D2SM
     MEM32(TSS(0, TSS_AKILL)) = 0; MEM32(TSS(1, TSS_AKILL)) = 0;
     rs(0x40368, 0x1EB08Cu, 0);
     PUSH32(esp, 0x48FFFFFFu); PUSH32(esp, 0); sub_001DE240();
+    d2s_set_rs(0x40100, 0xAF000002u);   /* the program's o[0].w is w (instruction 23; nv2a_pgraph_state.h) */
     d2s_mirror_object(obj, world);
+    d2s_set_rs(0x40100, 0xAF000000u);
     MEM32(RS_FOG) = 1; MEM32(A_DIRTY) |= 0x3200u;
     restore_states();
 }

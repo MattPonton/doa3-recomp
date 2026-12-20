@@ -117,6 +117,10 @@ void d2s_fx_set_texture(uint32_t obj, uint32_t mask, uint32_t tex);
 /* FUN_00286590(obj, mask, v): those stages' texture coordinate source
  * (the record's byte +0xF, DOA2U's table 0x7B018C; 4 leaves it). */
 void d2s_fx_set_texcoord(uint32_t obj, uint32_t mask, uint8_t v);
+/* FUN_00286540(obj, mask, type): those stages' texture type (the record's
+ * word 2). DOA3's 0x17E410 knows 0-11; d2s_tex_type_2u (d2s.h) gives the
+ * rest DOA2U's ops on an imported stage. */
+void d2s_fx_set_tex_type(uint32_t obj, uint32_t mask, uint32_t type);
 /* FUN_00286380 / FUN_002863B0 (obj, DOA2U stream k): its vertex count and
  * vertex buffer header (*vb), or its index count and index buffer (*ib). */
 uint32_t d2s_fx_stream_vb(uint32_t obj, unsigned k, uint32_t *vb);

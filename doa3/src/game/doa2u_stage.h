@@ -28,6 +28,15 @@
 #define DOA2U_HDD_NAME   "datahdd.afs"
 #define DOA2U_HDD_SIZE   267153408u
 #define DOA2U_HDD_FNV    0x4952FA68B3A0FB91ull
+/* 2026-12-20: DOA2U's music and voices (DOA2\\bgm.afs, DOA2\\voice.afs on its
+ * disc), for the stages whose DOA2U code plays its own (recomp/d2s_audio.c:
+ * Ray House's remixes and announcer). Optional: without them DOA3's play. */
+#define DOA2U_BGM_NAME   "bgm.afs"
+#define DOA2U_BGM_SIZE   335177728u
+#define DOA2U_BGM_FNV    0xDEDC66941BA97A4Cull
+#define DOA2U_VOICE_NAME "voice.afs"
+#define DOA2U_VOICE_SIZE 21843968u
+#define DOA2U_VOICE_FNV  0x72AB9E517BCA6E47ull
 
 /* The stages, by index. */
 #define D2S_YOZAKURA     0
@@ -107,6 +116,8 @@ int doa2u_stage_area_section(int s, int area);
 int doa2u_stage_imported(void);
 /* datahdd.afs alone. */
 int doa2u_stage_archive_imported(void);
+/* 2026-12-20: bgm.afs and voice.afs (DOA2U's music and voices), both. */
+int doa2u_audio_imported(void);
 /* Deletes HDD\D_2U\datahdd.afs and DOA2.xbe (a file already gone counts). */
 int doa2u_stage_remove(char *err, size_t errlen);
 /* Finds every stage's entries in datahdd.afs and installs the memory-file
@@ -156,6 +167,18 @@ int doa2u_stage_floor_type(int s, int area, float x, float z);
  * was converted. *dist (may be NULL) gets the distance. For DOA2U's rules on
  * wall types DOA3 has no counterpart of (0x14, 0x1F, 0x20...). */
 int doa2u_stage_wall_type2u(int s, int area, float x, float z, float max_d, float *dist);
+/* DOA2U's own nearest-wall rule for a fighter (QueryNearestWall 0x145750,
+ * query type 3, as IsNearestWallFallOver 0x105030 uses it): the type of the
+ * nearest wall over 0xE that is not 0xFE, at any distance; -1 none. */
+int doa2u_stage_wall_nearest2u(int s, int area, float x, float z);
+/* DOA2U's danger-wall group FUN_00101B10 (STAGE_ID, SubStageID): 2, 9, 0xD,
+ * 0x14, 0x18, 0x1F, 0x21, 0x25, 0x29, 0x2A, 0x31, 0x33, 0x38; 5 in
+ * SubStageID 1. There 0x107B60 keeps WallSplatState 4 (a triggered splat on
+ * a fall-over wall) and GroundSlamType 2 near one; 0x107550 gives state 4
+ * the splat plus the danger damage (0x6A8020). */
+int doa2u_danger_group(unsigned doa2u_id, int sub);
+/* DOA2U's fall-over wall types (IsFallOverWallType 0x102480): 0x14, 0x15, 0x26 */
+int doa2u_fallover_wall(int type);
 /* Replays DOA2.xbe's code at [va, va+len) (stores of constants, as the ground
  * setup functions and static initialisers do: MOVSS [m],xmm / MOV [m],imm32 /
  * MOV [m],EAX / XORPS / MOV r,imm32 / MOVSS xmm,[m]), calling store(va, value)

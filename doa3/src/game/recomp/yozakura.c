@@ -21,6 +21,7 @@
 #include "../doa2u_stage.h"
 #include "../doa2u_xbe.h"
 #include "d2s.h"
+#include "d2s_fx.h"
 #include "yozakura.h"
 
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
@@ -159,6 +160,32 @@ static float s_river;               /* FLOAT_00E347CC: the river's blend */
 static int s_river_on;              /* DAT_00E34788 */
 static int s_first;                 /* the first frame on the stage: fades jump */
 
+/* The render flags DOA2U sets at load and Init (SetXPRObjectRenderFlags,
+ * d2s_fx_render_flags), all (1, 0): depth writes off, blended. Yozakura_
+ * LoadSlot (0x1E5440) 0x6D, the petals on the ground; Yozakura_
+ * InitFadePropObjects (0x1E43B0) the cherry trees' canopies, 0x74EE78 {7,
+ * 8, 9, 0xA} and 0xB, 0xE, 0xF, 0x10. Until 2026-12-20 none was set: the
+ * canopies' layers wrote depth and cut each other, as Koku An's window
+ * shafts did. The same Init gives 0x74EE78's four, 0xB, 0xE and 0xF texture
+ * type 16 on stage 1 (FUN_00286540(obj, 2, 0x10)): BLENDTEXTUREALPHAPM, the
+ * second blossom layer (premultiplied, DXT4) laid over the first as it is.
+ * Without it (until 2026-12-20) stage 1 kept type 4, BLENDTEXTUREALPHA,
+ * which multiplied that layer by its alpha again: the blossoms came out
+ * grey, see-through and too dim for the glow, where DOA2U's are pink-white
+ * and the lit side blooms. */
+static void render_flags_init(void)
+{
+    static const uint8_t k_obj[] = { 0x6D, 0x0B, 0x0E, 0x0F, 0x10 };
+    const uint32_t *t = (const uint32_t *)doa2u_xbe_at(0x74EE78u, 16u);
+    unsigned i;
+    for (i = 0; i < sizeof k_obj; i++) d2s_fx_render_flags(d2s_obj_at(k_obj[i]), 1, 0);
+    if (t) for (i = 0; i < 4; i++) if (t[i] < 0x280u) {
+        d2s_fx_render_flags(d2s_obj_at(t[i]), 1, 0);
+        d2s_fx_set_tex_type(d2s_obj_at(t[i]), 2, 0x10);
+    }
+    for (i = 1; i < 4; i++) d2s_fx_set_tex_type(d2s_obj_at(k_obj[i]), 2, 0x10);   /* 0xB, 0xE, 0xF */
+}
+
 static void state_reset(void)
 {
     int i;
@@ -185,17 +212,17 @@ static void update_groups(void)
 {
     float step = s_first ? 1.0f : 0.02f, ez = d2s_eye[2];
     int i;
-    s_river_on = ez < -8.0f ? 2 : 0;
-    /* the river (0xE347CC) shows while the eye is on its side (0xE34788) and
-     * its sphere (X_RIVER_SPHERE, stage space) is in view or the camera
-     * looks down (pitch 0x301..0x4000) */
-    {
-        float c[3];
-        int on;
-        d2s_to_world(&s_stage, k_river_sphere, c);
-        on = s_river_on && (d2s_sphere_visible(c, k_river_sphere[3]) || (d2s_pitch > 0x300u && d2s_pitch <= 0x4000u));
-        s_river = approach(s_river, on, 0.05f);
-    }
+    /* DOA2U shows the river (0xE347CC) only while the eye is on its side
+     * (0xE34788: eye z < -8) and its sphere (X_RIVER_SPHERE, stage space) is
+     * in view or the camera looks down (pitch 0x301..0x4000), fading over 20
+     * frames; otherwise the still 0xA9 stands in. The user's choice
+     * (2026-12-12): the river always renders (0xA8, its reflection, its
+     * surface 0xAA, the floating petals and the ripples). Restore
+     * ez < -8.0f ? 2 : 0 and approach(s_river, on, 0.05f) with
+     * on = s_river_on && (d2s_sphere_visible(...) || pitch) for DOA2U's rule. */
+    (void)approach;
+    s_river_on = 2;
+    s_river = 1.0f;
     if (!(cutscene_phase() & 1)) {
         for (i = 0; i < 7; i++) { s_group_on[i] = 1; s_group[i] = 1.0f; }
         return;
@@ -340,6 +367,17 @@ static void draw_fade_props_lit(void)
     int i, k;
     memcpy(saved, (const void *)XBOX_PTR(A_LIGHT_DESCS), sizeof saved);
     d2s_set_blend(0x302, 0x303);
+    if (d2s_test()) {   /* testing: the lit fade props' alphas when they change */
+        static float s_last[4] = { -1.0f, -1.0f, -1.0f, -1.0f };
+        float a[4];
+        for (i = 0; i < 4; i++) a[i] = s_group[4 + i] * s_prop_alpha[i];
+        if (memcmp(a, s_last, sizeof a)) {
+            memcpy(s_last, a, sizeof a);
+            fprintf(stderr, "[YOZAKURA] lit fade props: alpha %.2f %.2f %.2f %.2f (eye %.1f %.1f %.1f)\n",
+                    a[0], a[1], a[2], a[3], d2s_eye[0], d2s_eye[1], d2s_eye[2]);
+            fflush(stderr);
+        }
+    }
     for (i = 0; i < 4; i++) {
         float a = s_group[4 + i] * s_prop_alpha[i];
         apply_lights(k_yoz_prop_lights[i]);
@@ -1157,7 +1195,7 @@ static void draw_ground(void)
 /* DOA3_YOZTEST_CAM="ex,ey,ez,tx,ty,tz" (testing, with DOA3_YOZAKURA_STORY):
  * the frame's view replaced by a LookAt from the eye to the target (world
  * space), e.g. down at the river, which the fight's camera seldom shows. */
-static void test_camera(void)
+void yoz_test_camera(void)   /* Koku An's draw calls it too */
 {
     static int s_on = -1;
     static float e[3], t[3];
@@ -1221,9 +1259,9 @@ void yoz_draw(int live)
     static uint32_t s_last_xpr;
     if (!xpr) return;
     if (d2s_take_load(D2S_YOZAKURA)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
-    if (xpr != s_last_xpr) { s_last_xpr = xpr; state_reset(); petals_reset(); bones_reset(); gpetals_clear(); s_bl_state = -1; s_sim.dat = 0; d2s_take_fight_start(D2S_YOZAKURA); }
+    if (xpr != s_last_xpr) { s_last_xpr = xpr; render_flags_init(); state_reset(); petals_reset(); bones_reset(); gpetals_clear(); s_bl_state = -1; s_sim.dat = 0; d2s_take_fight_start(D2S_YOZAKURA); }
     else if (d2s_take_fight_start(D2S_YOZAKURA)) { state_reset(); petals_reset(); bones_reset(); gpetals_clear(); s_bl_state = -1; }   /* rollback.491: a fight on the reel's / last fight's copy: DOA2U's state of a load */
-    test_camera();
+    yoz_test_camera();
     d2s_camera_update();
     d2s_push_matrix();
     d2s_m_copy_from_guest(&d2s_world, A_WORLD_MATRIX);

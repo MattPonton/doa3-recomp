@@ -24,10 +24,10 @@
  *                 {.., fade, fade, mask} (0x1C): one object at each;
  *   fades         0x74F068, 39 of {occluder, alpha, minimum alpha, clear,
  *                 area, transition mask}: an alpha a frame (0x1EAD20).
- * DrawObjectEx(obj, 0x400, a) is DOA3's faded draw into the frame's last
- * list (d2s_draw_alpha); DrawOpaqueObject, DrawObjectEx(.., 0x700, 1),
- * DrawObjectIfVisible and 0x288C00(.., 0x702) its stage draw
- * (d2s_draw_opaque): 0x700 draws all of the object's materials at once,
+ * DrawObjectEx(obj, 0x400, a) and DrawObjectIfVisible (0x287B20: every
+ * material to list 4, at any alpha) are DOA3's faded draw into the frame's
+ * last list (d2s_draw_alpha); DrawOpaqueObject, DrawObjectEx(.., 0x700, 1)
+ * and 0x288C00(.., 0x702) its stage draw (d2s_draw_opaque): 0x700 draws all of the object's materials at once,
  * where DOA3's stage draw defers its alpha materials. */
 #define RECOMP_GENERATED_CODE
 #include "recomp_types.h"
@@ -314,7 +314,15 @@ static void update_fades(int cut, int live)
 }
 
 /* ── the scenery, as UpdateAndDraw calls it ──────────────────────────── */
-/* 0x1E7850: the walkway's lattice (0x700) and its glow, added (0x1F6) */
+/* 0x1E7850: the walkway's lattice (0x700) and its glow, added (0x1F6:
+ * five flat quads on the walkway floor, the window light's pools). It is
+ * DrawOpaqueObject of an alpha-word-1 material (CullType 0: depth writes
+ * on), which DOA2U queues to list 1 with the call's blend; DOA3's 0x17D900
+ * queues it to the stage list 0xC58A90, the same point of the flush. The
+ * core's rule for added glows ahead of the fighters' blended parts (d2s.c
+ * added_before_hair) turns its depth writes off. The shafts of light
+ * under the windows are draw_1e8ad0's. */
+#define NK_LATTICE_GLOW 0x1F6u
 static void draw_1e7850(void)
 {
     const int16_t *e = xs(0x74F2D8u, 17);
@@ -322,7 +330,7 @@ static void draw_1e7850(void)
     at_stage();
     if (e) for (i = 0; i < 17; i++) put_m((uint16_t)e[i], 1.0f);
     d2s_set_blend(0x302, 1);
-    put_m(0x1F6, 1.0f);
+    put_m(NK_LATTICE_GLOW, 1.0f);
     d2s_set_blend(0x302, 0x303);
 }
 /* 0x1E7900 */
@@ -392,8 +400,23 @@ static void draw_1e8730(void)
 static void draw_1e8900(void) { at_stage(); ids_f(0x74FE30u, 14, 1); ids_ff(0x74FE68u, 18, 1); }
 static void draw_1e8c60(void) { at_stage(); ids(0x74FF5Cu, 23, 1); }
 static void draw_1e8b70(void) { at_stage(); ids_f(0x74FF30u, 3, 0); ids_ff(0x74FF3Cu, 3, 0); }
-/* 0x1E8AD0: the walkway's lattice screens */
-static void draw_1e8ad0(void) { at_stage(); ids_f(0x74FEF0u, 16, 0); }
+/* 0x1E8AD0 (DrawKokuAnWindowLightShafts): the light shafts under the
+ * walkway's barred windows, 0x74FEF0 {object, fade}: four sheets a window
+ * (0xD9-0xE0 fade 14, 0xCD-0xD4 fade 16), a box from the window down
+ * into the walkway, blended SRCALPHA / INVSRCALPHA. DOA2U draws them with
+ * DrawObjectIfVisible (0x287B20) at 1 and DrawObjectEx 0x400 faded: both
+ * queue every material to list 4, drawn after the fighters' sorted list.
+ * DOA3's list 4 is the last list (d2s_draw_alpha, 0x17DD20). Until
+ * 2026-12-20 put() sent them at 1 through the stage draw (0x17D900),
+ * ahead of the fighters: only a sliver of each shaft showed (the user:
+ * "bald / wrong alpha"). */
+static void draw_1e8ad0(void)
+{
+    const int16_t *e = xs(0x74FEF0u, 16u * 2u);
+    int i;
+    at_stage();
+    if (e) for (i = 0; i < 16; i++, e += 2) d2s_draw_alpha((uint16_t)e[0], fade(e[1]));
+}
 /* 0x1E8CB0: the breakable panels, whole (their pieces once broken: not
  * ported yet). On the walkway each its type's object (0x1AD-0x1B0), in
  * the courtyard 0x1B0. */
@@ -536,8 +559,9 @@ static int in_cyl(const Cyl *c, const float *p)
     float dx = p[0] - c->x, dz = p[2] - c->z;
     return p[1] > c->y0 && p[1] < c->y1 && sqrtf(dx * dx + dz * dz) < c->r;
 }
-/* ProcessCylinderOccluderFades (0x14B690) on the lanterns' */
-static void cyl_fades(void)
+/* ProcessCylinderOccluderFades (0x14B690(cylinders, n, 0)): the lanterns'
+ * and the snowman's */
+static void cyl_fades(Cyl *cyl, int n)
 {
     float vp[16], ivp[16], src[3][3], bone[2][3], rate = s_cut ? 1.0f : 0.1f;
     int shown[2], i, j, k, s, f;
@@ -551,8 +575,8 @@ static void cyl_fades(void)
     if (inv4(vp, ivp)) { unproject(ivp, -1.25f, -1.25f, src[1]); unproject(ivp, 1.25f, 1.25f, src[2]); }
     else { memcpy(src[1], d2s_eye, 12); memcpy(src[2], d2s_eye, 12); }
     for (f = 0; f < 2; f++) { shown[f] = d2s_fighter_shown(f); if (shown[f]) d2s_bone_pos(f, 0, bone[f]); }
-    for (i = 0; i < 4; i++) {
-        Cyl *c = &s_cyl[i];
+    for (i = 0; i < n; i++) {
+        Cyl *c = &cyl[i];
         int hid = 0;
         for (s = 0; s < 3 && !hid; s++) {
             const float *p = src[s];
@@ -592,7 +616,7 @@ static void draw_1ea3a0(void)
     float lo = s_area == 1 ? 0.2f : 0.0f;
     int i;
     if (!e) return;
-    cyl_fades();
+    cyl_fades(s_cyl, 4);
     for (i = 0; i < 4; i++, e += 0x14) {
         float p[3], a = s_cyl[i].a; uint32_t ry;
         memcpy(p, e, 12); memcpy(&ry, e + 0x10, 4);
@@ -747,6 +771,14 @@ static void breath_draw(void)
  * cylinders' alpha, 0.6 toward the eye, and outside the courtyard 8 more
  * at 1, 0.3 toward it. The toward-the-eye vector is the world eye less the
  * stage-space place (DOA2U's, kept). */
+/* 2026-12-10: drawn from extra effect 3 (nk_fx3, DrawKokuAnParticles
+ * 0x1EE7B0: the snow, these, the spray), as DOA2U: DrawObjectEx flags
+ * 0x700 there and then (row 7 of 0x7B0288; d2s_draw_now, DOA3's 0x17DF00)
+ * for the halos and a full glow, 0x400 (list 4) for a faded glow: drawn
+ * there and then too, as DOA3's hook functions draw (d2s.c s_xfx_cur). Before, put() sent alpha 1 through the
+ * stage's draw, ahead of the fighters' blended hair (the user: "characters
+ * turn bald"), and from the last list, before the snow, the halos' quads
+ * hid the flakes behind them. */
 static void halo(const float *p, float k, float a)
 {
     float v[3] = { d2s_eye[0] - p[0], d2s_eye[1] - p[1], d2s_eye[2] - p[2] };
@@ -754,7 +786,7 @@ static void halo(const float *p, float k, float a)
     at_stage(); d2s_w_translate(p[0], p[1], p[2]);
     if (l > 1e-6f) d2s_w_translate(v[0] * k / l, v[1] * k / l, v[2] * k / l);
     d2s_w_rot_y(d2s_yaw);
-    put(0x94, a);
+    d2s_draw_now(0x94, a);   /* DrawObjectEx 0x94, 0x700 */
 }
 static void draw_lantern_glows(void)
 {
@@ -764,7 +796,7 @@ static void draw_lantern_glows(void)
         float p[3]; int16_t f0, f1;
         memcpy(p, g + i * 0x14, 12); memcpy(&f0, g + i * 0x14 + 0x10, 2); memcpy(&f1, g + i * 0x14 + 0x12, 2);
         at_stage(); d2s_w_translate(p[0], p[1], p[2]); d2s_w_rot_y(d2s_yaw);
-        put(0x93, fade2(f0, f1));
+        d2s_draw_now(0x93, fade2(f0, f1));   /* DOA2U 0x400 when faded (list 4), 0x700 at 1; in a DOA3 hook, there and then */
     }
     if (h) for (i = 0; i < 4; i++) { float p[3]; memcpy(p, h + i * 0x14, 12); halo(p, 0.6f, s_cyl[i].a); }
     if (w && s_state != 2) for (i = 0; i < 8; i++) { float p[3]; memcpy(p, w + i * 0x14, 12); halo(p, 0.3f, 1.0f); }
@@ -871,10 +903,14 @@ static void draw_1ec170(void)
  * lies until the next reset (a stopped piece's life no longer counts down).
  * A chunk landing turns into a puff (0x1EF5D0 -> 0x1EF4A0 at 0.65); a puff
  * grows by 1.05 a frame and fades by 0.97 (0x1EDF80), facing the camera.
- * Whole, DOA2U fades it by the camera (ProcessCylinderOccluderFades
- * 0x14B690 on 0xE37DAC), but its cylinder's top is copied from z (-10.5,
- * the static initialiser at 0x343510) so the fade never starts: drawn
- * opaque, as here. Init (0x1EFA50) mends it; here every reset. */
+ * Whole, DOA2U fades it and its top pieces (59-65) by the camera:
+ * DrawKokuAnProp runs ProcessCylinderOccluderFades (0x14B690) on its
+ * cylinder 0xE37DAC (the static initialiser 0x343510: the place 0x752614,
+ * y 0 to 1.5, radius 0.5), never under 0.2 (0x3C2C14), and draws them
+ * opaque at 1, else DrawObjectEx 0x400 at the alpha. Reset sets the alpha
+ * to 1 (0x14A9C0). Until 2026-12-20 this read the cylinder's top as z
+ * (a misread decompile) and drew the snowman opaque: it never faded. Init
+ * (0x1EFA50) mends it; here every reset. */
 #define N_PIECES  66
 #define N_BITS    50
 #define X_PROP_COLL 0x750E48u   /* props {x, y, z, 0, radius x, height, radius z}, 0x1C each */
@@ -889,6 +925,7 @@ typedef struct {
     int life, shown, moving, cb;
 } Piece;
 static Piece s_pc[N_PIECES], s_bit[N_BITS];
+static Cyl s_prop_cyl;          /* 0xE37DAC */
 static float s_prop[4];         /* 0x752614 */
 static int s_broken;            /* g_dwKokuAnPropBroken 0xE374C0 */
 static int s_hit = 2;           /* 0xE37D04 byte 0: the fighter that hit it; >= 2 none */
@@ -910,6 +947,9 @@ static void prop_reset(void)
     memset(s_bit, 0, sizeof s_bit);
     if (!base || !pc || !ob || !bo) return;
     memcpy(s_prop, base, sizeof s_prop);
+    memset(&s_prop_cyl, 0, sizeof s_prop_cyl);   /* 0x343510, then 0x14A9C0: alpha 1 */
+    s_prop_cyl.x = s_prop[0]; s_prop_cyl.y0 = s_prop[1]; s_prop_cyl.z = s_prop[2];
+    s_prop_cyl.y1 = 1.5f; s_prop_cyl.r = 0.5f; s_prop_cyl.a = 1.0f;
     for (i = 0; i < N_PIECES; i++) {
         Piece *q = &s_pc[i];
         float o[3];
@@ -1085,9 +1125,21 @@ static void draw_prop(void)
     if (s_state != 2) lights(4);
     d2s_set_blend(0x302, 0x303);
     if (!s_broken) {
+        float a;
+        cyl_fades(&s_prop_cyl, 1);
+        if (s_prop_cyl.a < 0.2f) s_prop_cyl.a = 0.2f;
+        a = s_prop_cyl.a;
+        if (d2s_test()) {   /* testing: the snowman's fade, on a change */
+            static float s_last = -1.0f;
+            if (a != s_last && (a == 1.0f || a == 0.2f || s_last == 1.0f)) {
+                fprintf(stderr, TAG " snowman fade %.2f (eye %.1f %.1f %.1f)\n", a, d2s_eye[0], d2s_eye[1], d2s_eye[2]);
+                fflush(stderr);
+            }
+            s_last = a;
+        }
         at_stage();
-        put(0x8E, 1.0f);   /* translated by 0x752614 - 0x751DA0: 0 */
-        for (i = 59; i < N_PIECES; i++) { at_piece(&s_pc[i]); put(s_pc[i].obj, 1.0f); }
+        put(0x8E, a);   /* translated by 0x752614 - 0x751DA0: 0 */
+        for (i = 59; i < N_PIECES; i++) { at_piece(&s_pc[i]); put(s_pc[i].obj, a); }
     } else {
         for (i = 0; i < N_PIECES; i++) if (s_pc[i].shown) { at_piece(&s_pc[i]); put(s_pc[i].obj, 1.0f); }
         for (i = 0; i < N_BITS; i++) {
@@ -1971,14 +2023,22 @@ static void floor_reflect(void)
 
 /* DrawKokuAnParticles (0x1EE7B0, extra effect 3): the falling snow,... */
 static int s_late_live;
-void nk_late(void)
+/* extra effect 0 (DrawKokuAnUpperReflection 0x1EF6D0): DOA3's hook 0xC58A88 */
+static void nk_fx0(void)
 {
     if (!s_ready) return;
-    if (s_state != 2) floor_reflect();   /* extra effect 0 (0x1EF6D0) */
+    if (s_state != 2) floor_reflect();
+}
+/* extra effect 3 (DrawKokuAnParticles 0x1EE7B0): DOA3's hook 0xAD8A70 */
+static void nk_fx3(void)
+{
+    if (!s_ready) return;
     if (s_late_live) snow_frame();   /* 0x1ED780, not while StageAnimFrozen */
     s_late_live = 0;
     snow_draw();
-    spray_draw();   /* 0x2718E0, in DrawKokuAnParticles */
+    draw_lantern_glows();   /* 0x1ED970 */
+    spray_draw();           /* 0x2718E0 */
+    breath_draw();          /* StageParticles_Draw 0x1A7E40 */
 }
 
 /* Init (0x1EFA50), what is ported of it */
@@ -2604,12 +2664,20 @@ int nk_fall_reactions(void)
  * (10004: P1 guards with Free, so the CPU throws), and this repeats every 150 frames until a fall.
  * DOA3_NK_IDLE=1 makes P2 human (Player.IsHuman) with nobody on pad 2: it stands still
  * starts. Each frame is logged and
- * screenshots are taken, and the game exits. */
+ * screenshots are taken, and the game exits. DOA3_NK_HIT_Z=z (testing the
+ * snowman, 2026-12-20) runs it in the courtyard instead: the victim at
+ * (DOA3_NK_HIT_X, z), the other fighter 1.0 further +z (the snowman stands
+ * at -4.8, -10.5, radius 0.5: z -9.6 puts the victim's back to it); the
+ * prop bytes (0x9B2458 prop index, 0x9B25BC, 0x9B2568) are logged too;
+ * DOA3_NK_REPAIR=1 there rebuilds the snowman 90 frames after each break
+ * (each logged as `break:`) and runs 9000 frames; DOA3_NK_HIT_D is the
+ * other fighter's z offset (default 1.0; -1.0 puts the thrower's back to the
+ * snowman, for throws that land behind the thrower, +0x14 0x8000). */
 void d3d8_screenshot_request(void);
 static void fall_probe(void)
 {
-    static int s_at = -1, s_v, s_t = -1;
-    static float s_x;
+    static int s_at = -1, s_v, s_t = -1, s_yard, s_repair, s_mend = -1;
+    static float s_x, s_z = -1.95f, s_d = 1.0f;
     static unsigned s_live, s_pad;
     int f;
     if (s_at < 0) {
@@ -2618,10 +2686,13 @@ static void fall_probe(void)
         v = getenv("DOA3_NK_HIT_X"); s_x = v && *v ? (float)atof(v) : -4.92f;
         v = getenv("DOA3_NK_HIT_V"); s_v = v && *v ? atoi(v) & 1 : 0;
         v = getenv("DOA3_NK_PAD"); s_pad = v && *v ? (unsigned)strtoul(v, NULL, 16) : 0;
+        v = getenv("DOA3_NK_HIT_Z"); if (v && *v) { s_z = (float)atof(v); s_yard = 1; }
+        v = getenv("DOA3_NK_REPAIR"); s_repair = v && *v == '1';
+        v = getenv("DOA3_NK_HIT_D"); if (v && *v) s_d = (float)atof(v);
     }
     if (s_at <= 0) return;
     if (s_t < 0) {
-        if (s_area != 0 || ++s_live < (unsigned)s_at) return;
+        if (s_area != s_yard || ++s_live < (unsigned)s_at) return;
         s_t = 0;
         /* DOA3's wall query 0xDD4F0 (as CheckThrownTowardWall 0xA9BD0 calls it) from the
          * victim's spot in four directions */
@@ -2630,29 +2701,44 @@ static void fall_probe(void)
             uint32_t k, s0 = esp, buf = (esp - 0x100u) & ~0xFu, in = buf, out = buf + 0x40u;
             for (k = 0; k < 4; k++) {
                 MEMF(in) = 1.5f; MEM32(in + 4) = 0x1555u; MEM32(in + 8) = 0x1555u;
-                MEMF(in + 0xC) = s_x; MEMF(in + 0x10) = -1.95f; MEM32(in + 0x14) = dirs[k]; MEM32(in + 0x18) = 2;
+                MEMF(in + 0xC) = s_x; MEMF(in + 0x10) = s_z; MEM32(in + 0x14) = dirs[k]; MEM32(in + 0x18) = 2;
                 MEM32(out) = 0; MEM32(out + 4) = 0; MEM32(out + 8) = 0;
                 esp = buf - 0x10u;
                 PUSH32(esp, in + 0xC); PUSH32(esp, in); PUSH32(esp, out);
                 PUSH32(esp, 0); sub_000DD4F0();
                 esp = s0;
-                fprintf(stderr, TAG " wall query from %.2f -1.95 toward %04X: type %u, dist %.3f angle %04X, %08X\n",
-                        s_x, dirs[k], eax, MEMF(out), MEM32(out + 4) & 0xFFFFu, MEM32(out + 8));
+                fprintf(stderr, TAG " wall query from %.2f %.2f toward %04X: type %u, dist %.3f angle %04X, %08X\n",
+                        s_x, s_z, dirs[k], eax, MEMF(out), MEM32(out + 4) & 0xFFFFu, MEM32(out + 8));
             }
         }
     }
+    /* DOA3_NK_REPAIR=1 (the courtyard): a break is logged with both fighters'
+     * state, move and wall bytes, and the snowman is rebuilt 90 frames later,
+     * so that one run sees many tries */
+    if (s_yard && s_repair && s_broken) {
+        if (s_mend < 0) {
+            s_mend = s_t + 90;
+            for (f = 0; f < 2; f++) {
+                uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
+                fprintf(stderr, TAG " probe %4d: break: P%d st%02X mv%04X sp%u prop %d imp%u sub%u wt%u wtype %u\n", s_t, f + 1,
+                        MEM8(p + 0x33), MEM16(p + 0x2E), MEM8(p + 0x40), (int)MEM32(0x9B2458u + f * 4u), MEM8(0x9B2568u + f),
+                        MEM8(0x9B25BCu + f), MEM8(0x9B2898u + f), MEM32(0x5CC720u + f * 4u));
+            }
+        } else if (s_t >= s_mend) { prop_reset(); s_mend = -1; }
+    }
     /* until a fall starts, the fighters are put back every 150 frames */
     static int s_fell = -1;
-    if (s_fell < 0) {
+    if (s_fell < 0 && s_repair && s_yard) { if (s_area != s_yard) s_fell = s_t; }
+    else if (s_fell < 0) {
         for (f = 0; f < 2; f++)
             if (MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x40u) == 4 || MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x40u) == 3 ||
-                MEM8(0x9B26BCu + f) || s_area != 0) s_fell = s_t;
+                MEM8(0x9B26BCu + f) || s_area != s_yard || (s_yard && s_broken && !s_repair)) s_fell = s_t;
     }
     if (s_fell < 0 && s_t % 150 < 30 && (s_t % 150 < 3 || (MEM8(D2S_PLAYERS + 0x33u) != 4u && MEM8(D2S_PLAYERS + 0x33u) != 0xAu &&
         MEM8(D2S_PLAYERS + 0x68u + 0x33u) != 4u && MEM8(D2S_PLAYERS + 0x68u + 0x33u) != 0xAu))) {
         uint32_t pv = D2S_PLAYERS + (uint32_t)s_v * 0x68u, pa = D2S_PLAYERS + (uint32_t)(s_v ^ 1) * 0x68u;
-        MEMF(pv + 4) = s_x; MEMF(pv + 0xC) = -1.95f;
-        MEMF(pa + 4) = s_x; MEMF(pa + 0xC) = -0.95f;
+        MEMF(pv + 4) = s_x; MEMF(pv + 0xC) = s_z;
+        MEMF(pa + 4) = s_x; MEMF(pa + 0xC) = s_z + s_d;
     }
     d2s_test_analog = 0; d2s_test_buttons = 0;
     {
@@ -2668,12 +2754,15 @@ static void fall_probe(void)
                       s_t, MEM8(0x9B243Eu), MEM8(0xC59862u), MEM8(0xC59863u), s_area, MEM8(0x59301Cu));
         for (f = 0; f < 2; f++) {
             uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
-            n += snprintf(line + n, sizeof line - n, " P%d %6.2f %5.2f %6.2f r%04X sp%u st%02X mv%04X 50:%u 51:%02X 4B:%u fl%u pt%u tw%u imp%u side%u sub%u j%u wt%u ht%02X |",
+            n += snprintf(line + n, sizeof line - n, " P%d %6.2f %5.2f %6.2f r%04X sp%u st%02X mv%04X an%04X ft%u 50:%u 51:%02X 4B:%u fl%u pt%u tw%u imp%u side%u sub%u j%u wt%u ht%02X |",
                           f + 1, MEMF(p + 4), MEMF(p + 8), MEMF(p + 0xC), MEM32(p + 0x14) & 0xFFFFu, MEM8(p + 0x40), MEM8(p + 0x33),
-                          MEM16(p + 0x2E), MEM8(p + 0x50), MEM8(p + 0x51), MEM8(p + 0x4B),
+                          MEM16(p + 0x2E), MEM16(p + 0x2C), MEM8(0x9B2730u + f), MEM8(p + 0x50), MEM8(p + 0x51), MEM8(p + 0x4B),
                           MEM8(0x9B26BCu + f), MEM8(0x9B285Cu + f), MEM8(0x9B26F0u + f), MEM8(0x9B2568u + f), MEM8(0x9B2890u + f),
                           MEM8(0x9B25BCu + f), MEM8(0x9B2730u + f), MEM8(0x9B2898u + f), MEM8(0x9B2894u + f));
+            if (s_yard) n += snprintf(line + n, sizeof line - n, " prop %d wtype %u wd %.2f |", (int)MEM32(0x9B2458u + f * 4u),
+                                      MEM32(0x5CC720u + f * 4u), MEMF(0x9B2744u + f * 4u));
         }
+        if (s_yard) n += snprintf(line + n, sizeof line - n, " snowman %s hit %d", s_broken ? "broken" : "whole", s_hit);
         {   /* camera 0 (Cameras 0x4DAE90): state, position > target, field of view */
             const uint32_t c = 0x4DAE90u;
             n += snprintf(line + n, sizeof line - n, " cam %02X %.2f %.2f %.2f > %.2f %.2f %.2f fov %.1f",
@@ -2700,12 +2789,34 @@ static void fall_probe(void)
     }
     if (s_fell >= 0 && s_t - s_fell < 160 && (s_t - s_fell) % 6 == 0) d3d8_screenshot_request();
     ++s_t;
-    if ((s_fell >= 0 && s_t - s_fell >= 240) || s_t >= 3000) { fprintf(stderr, TAG " probe done; exiting\n"); d2s_test_exit(); }
+    if ((s_fell >= 0 && s_t - s_fell >= 240) || s_t >= (s_repair ? 9000 : 3000)) { fprintf(stderr, TAG " probe done; exiting\n"); d2s_test_exit(); }
 }
 
+/* The render flags DOA2U's Init and load hook set (SetXPRObjectRenderFlags,
+ * d2s_fx_render_flags): Init (0x1EFA50) 0x93 / 0x94 (the lanterns' glows and
+ * halos), 0x1E8A80 the 16 window shafts (0x74FEF0) at (1, 1): no depth
+ * writes and the sorted list, so the sheets of a shaft do not cover each
+ * other (2026-12-20, the user: "the light shafts override each other"),
+ * and 0xF5-0xFC, 0x13-0x19, 0x10-0x12; the load hook (0x1EAB80) objects 0
+ * and 0x188. Until 2026-12-20 none of them was set: each drew with its
+ * file's depth writes. */
+static void render_flags_init(void)
+{
+    static const uint16_t k_init[] = { 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC,
+                                       0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x10, 0x11, 0x12 };
+    const int16_t *e = xs(0x74FEF0u, 16u * 2u);
+    unsigned i;
+    d2s_fx_render_flags(d2s_obj_at(0), 1, 0);
+    d2s_fx_render_flags(d2s_obj_at(0x188), 1, 0);
+    d2s_fx_render_flags(d2s_obj_at(0x93), 1, 0);
+    d2s_fx_render_flags(d2s_obj_at(0x94), 1, 0);
+    if (e) for (i = 0; i < 16; i++) d2s_fx_render_flags(d2s_obj_at((uint16_t)e[i * 2]), 1, 1);
+    for (i = 0; i < sizeof k_init / sizeof k_init[0]; i++) d2s_fx_render_flags(d2s_obj_at(k_init[i]), 1, 0);
+}
 static void stage_init(void)
 {
     int i;
+    render_flags_init();
     for (i = 0; i < N_FADES; i++) { s_fade[i].a = 1.0f; s_fade[i].clear = 1; }
     s_state = s_state_prev = 3;
     s_first = 1;
@@ -2731,6 +2842,7 @@ void nk_draw(int live)
     if (xpr != s_last_xpr || !d2s_deform_mine(X_DEFORM)) d2s_deform_setup(X_DEFORM);
     if (d2s_take_reset(D2S_KOKUAN) || xpr != s_last_xpr) { s_last_xpr = xpr; stage_init(); }
     s_area = d2s_area(D2S_KOKUAN);
+    { void yoz_test_camera(void); yoz_test_camera(); }   /* DOA3_YOZTEST_CAM (testing) */
     d2s_camera_update();
     d2s_push_matrix();
     d2s_m_copy_from_guest(&d2s_world, A_WORLD_MATRIX);
@@ -2803,11 +2915,11 @@ void nk_draw(int live)
         draw_1e8ad0();
         lights_base();   /* 0x1EE9C0 puts the frame's first lights back */
     }
-    /* DrawKokuAnParticles (0x1EE7B0, the stage's extra effect 3, after the
-     * fighters): the glows and halos go to the frame's last list here; the
-     * snow is nk_late's */
-    draw_lantern_glows();
-    breath_draw();          /* StageParticles_Draw 0x1A7E40 */
+    /* KokuAn_UpdateAndDraw: SetExtraEffectFunc(0, DrawKokuAnUpperReflection),
+     * (3, DrawKokuAnParticles: the snow, the glows and halos, the spray, the
+     * breath), run in DOA3's flush after the fighters */
+    d2s_extra_effect(0, nk_fx0);
+    d2s_extra_effect(3, nk_fx3);
     /* ApplyKokuAnAreaReverb (0x1EACB0): the area's room, 0x74F060[area]
      * (47 on the walkway, 48 in the courtyard). DOA2U uses area 0's in camera
      * state 0x1B, the fall's transition camera: not ported, the courtyard's is used. */

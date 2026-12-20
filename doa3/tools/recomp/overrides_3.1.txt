@@ -49,7 +49,8 @@
 0x001DC8E0  D3DDevice_SetRenderTarget: record offscreen (render-to-texture) surfaces for the translator
 0x001C1D0F  Zack costume 3 reflection capture: also recapture when a Survival opponent joins
 0x001C7920  Streamed voice requests: suppress intermediate Survival KO/Fight; opt-in state trace
-0x00191DD0  ADXT_StartAfs: note which bgm.afs song each ADX player starts (streamer mode)
+0x00191DD0  ADXT_StartAfs: note which bgm.afs song each ADX player starts (streamer mode); DOA2U music / announcer on imported stages (d2s_audio.c)
+0x001C79F0  CRI setup: afterwards mount DOA2U's bgm.afs / voice.afs as ADX partitions 4 / 5 (d2s_audio.c)
 0x00020C80  SaveGame: never store streamer mode's temporary music level of 0
 0x000A47E0  Movie start (eax = movie number): streamer mode mutes the credits movie (mv_st.sfd) before it reads the music level
 0x0001EF20  fight stick reader: marks "in a fight" for the left-stick menu dip switch
@@ -166,6 +167,7 @@
 0x000BD830  SetStageFog: DOA2U Yozakura's fog for stage 0x58 (yozakura.c, rollback.480)
 0x000BC680  LoadFighterLights: DOA2U Yozakura's fighter lights for stage 0x58, run through a proxy stage's entries (yozakura.c, rollback.480)
 0x00180730  Render list executor: after the opaque list, DOA2U Yozakura's effects list (petals, particles; yozakura.c, rollback.480)
+0x0017E410  Texture stage ops: DOA2U texture types past 11 on imported stages (d2s_fx_texanim.c d2s_tex_type_2u; Yozakura cherry trees type 16)
 0x000A6F80  the transition jump start: on DOA2U Koku An the jumper starts from the nearest of Koku An's jump anchors (DOA2U 0x1E92C0) (kokuan.c, rollback.480)
 0x000A2AF0  the transition jump: on DOA2U Koku An with Koku An's wall rule (stage id 0x13 for the call) (kokuan.c, rollback.480)
 0x000ABB40  wall-throw fall approval: DOA2U Koku An's walkway (stage 0x57 area 0), as DOA2U's IsStageFallOverWallAllowed, and the imported stages in DOA2U's CheckSecondaryFallOverStage 0x101C00 (kokuan.c, d2s.c, rollback.480)

@@ -24,10 +24,16 @@ fighter is splatted or wall-thrown into them (the effect is visual and sound onl
 | 4 Sound: env_LT.wva (14 waves, 599,296 bytes) + 7 SE records / 40 emitters | shared core: SE_EMS 192, SE_RECS 64, the bigger stage SE bank (D2S_SE_BANK_MAX); the stage's one-shots (0x14B-0x14F) from rayhouse.c. Needs a hand test | d2s.c, rayhouse.c |
 | 5 Stage code: the effect inventory below | done (2026-12-09): every fight / menu effect of §4 in rayhouse.c, rh_boot returns 1; cutscene scripts 0xE / 0xF left out (§9) | rayhouse.c |
 | 6 Props | none: 0x6E3360 + 0x33 * 4 = 0 (checked at the right base, rollback.486; the second system 0x6E3480 is 0 too) | |
-| 7 Wall breaks (fixtures and panels) | done, option B (host only): the core's wall events (splat on a DOA2U 0x14 wall, over the wall, wall throw, slam into a wall) feed rh_event; slam 2 reaches it since rollback.488 (a latch in the 0xA8B10 hand edit, `d2s_slam_wall_seen`) | rayhouse.c |
+| 7 Wall breaks (fixtures and panels) | done, option A since 2026-12-20: the ring walls are DOA3's danger wall 0xC (the converter's danger-group rule, STAGE_IMPORT_GUIDE 27.2), so DOA3 gives state 4 for a triggered splat on them (with DOA2U's danger damage); rh_event takes over the wall (state 4), the wall throw, and a slam into a wall where DOA2U keeps it (`d2s_slam_wall_kept2u`, 0x105030). Option B (a plain splat near a DOA2U 0x14 wall within 1.5) missed hits and took others. Test runs log `[RAYHOUSE] wall event` | rayhouse.c |
 | 8 Danger zones | none: no QueryStageBoundaryAndDangerWalls case, no fall walls, no damage floor | |
 | 9 Replays | done: rh_replay keeps the light show's frame and script, the RNG, the fixture states, panel counters, hinged frames, lift angle and the frame's break bits (§9) | rayhouse.c |
 | 10 Online | off (as the other imported stages) | |
+
+Test switch: `DOA3_RH_OFF` (hex) leaves out rh_late's effects, to see which one draws what:
+1 fixture parts, 2 floor glows, 4 mirror ball, 8 floor pools, 0x10 beams, 0x20 glare, 0x40
+glare sets. The autopilot's Story fights run script 0x10; DOA2U's training (the user's
+reference, 2026-12-20) runs 0x11, and Ray House is not on Sparring's list yet, so the two
+are not frame-for-frame comparable.
 
 ## 1. Identity
 
@@ -226,7 +232,7 @@ test and z write from those flags and the draw functions' SetBlendFunc calls.
 | 6 | Mirror ball and sparkles | `RayHouse_DrawMirrorBall` 0x1CFA00 (objects 4, 5), `RayHouse_UpdateMirrorBallSparkles` 0x1CB730 | both | port 1:1 | done: late_mirror_ball, sparkles_step |
 | 7 | Fog colour blend | `RayHouse_BlendFogColour` 0x1CD7D0 (0x73DEA4), `RayHouse_SetFogPreset` 0x1CC6F0 (0x73D7E0), `RayHouse_UpdateFogBlend` 0x1CC7B0, `RayHouse_ApplyFog` 0x1D37A0 (0x73D7F8) | both | the core's fog hook, values from DOA2.xbe | done: fog_colour -> rh_fog and d2s_fog_override (rows of 0x73DEA4 over the stage's fog row) |
 | 8 | Light colour fades (4) | `RayHouse_ResetLightFades` 0x1CDA00, `RayHouse_UpdateLightFades` 0x1CDA90 (+0x7C) | both | port 1:1 | done: lfades_reset / lfades_step |
-| 9 | Floor colour pools | `RayHouse_DrawFloorPools` 0x1CDC10 (object 3 with a UV scroll, objects 0x27 and 7) | both | port 1:1 | done: late_floor_pools (object 3, TFACTOR, u scrolled by the lift's turn); objects 0x27 / 7 queued in rh_draw |
+| 9 | Floor colour pools | `RayHouse_DrawFloorPools` 0x1CDC10 (object 3 with a UV scroll, objects 0x27 and 7) | both | port 1:1 | done: late_floor_pools (object 3, TFACTOR, u scrolled by the lift's turn); objects 0x27 / 7 queued in rh_draw. Object 3 is a colour-stream object (stride 0x18): its vertex alpha masks the swapped laser textures down to the pools (ALPHAOP MODULATE texture, diffuse). Since 2026-12-20 `d2s_mirror_object` draws it with FVF 0x142, as DOA2U's 0x287090 does. Under the effects' 0x112 its uv and alpha were garbage, which the user saw as "blending and tiling incorrectly": laser patterns tiled over every wall and floor. `DOA3_RH_OFF=8` isolated it. The glare cone 0x22 is a colour-stream object as well. |
 | 10 | Random texture swaps and UV scroll | `RayHouse_RandomTextureSwaps` 0x1CDF30 (0x73E31C), `RayHouse_ReadUnlockFlags` 0x1CB140 (Bayman / Hitomi / Tengu unlocked); objects 0xA4 / 4 | both | port 1:1; the unlock gate is DOA3's unlock state or always on (coordinator's choice); host RNG | done: swaps_step; the unlock flags in DOA2.xbe's table are 0 (always open); stage RNG (kept in the replay) |
 | 11 | Camera-fade scenery (34 items, 3 always opaque) | `RayHouse_DrawCameraFadeScenery` 0x1CC520 (0x73D070, 0x73D064) | both | port 1:1 | done: draw_scenery |
 | 12 | Lift (object 0x25), fades when the camera y >= 9 | `RayHouse_DrawLift` 0x1CC850 | both | port 1:1 | done: draw_lift, lift_preset / lift_step |
@@ -234,7 +240,7 @@ test and z write from those flags and the draw functions' SetBlendFunc calls.
 | 14 | Win-pose / menu sequence (300 frames): camera shake type 4 at 0x11E, rumble 0x863 / 0x864, SE records 0x14E / 0x14F | `RayHouse_WinposeSequence` 0x1CE210 | win pose, menus | port; shake through DOA3's camera shake, rumble through RequestFighterRumble 0xBB440 (as Koku An) | partly: swing, frames and SEs 0x14E / 0x14F; the camera shake (type 4) and the rumble 0x863 / 0x864 left out (no DOA3 API in reach; §9) |
 | 15 | 10 light fixtures (sub-objects by break state) and their colours | `RayHouse_DrawFixtures` 0x1CEBF0 (0x73E6F0, 20 per fixture), `RayHouse_UpdateFixtureColours` 0x1CEA60 | both | port 1:1 | done: draw_fixtures; TFACTOR parts drawn after the scene (late_fixture_parts) |
 | 16 | Fixture modes (8) | `RayHouse_UpdateFixtureModes` 0x1D1330 -> 0x1D0C30 / 0x1D0DD0 / 0x1D0F70 / 0x1D1150, `RayHouse_ResetFixtures` 0x1CC000 | both | port 1:1 | done: fmodes_step (A-D) |
-| 17 | 24 floor glows | `RayHouse_UpdateFloorGlows` 0x1CF050, `RayHouse_DrawFloorGlows` 0x1CF210, `RayHouse_ResetFloorGlows` 0x1CB2E0 | both | port 1:1 | done: glows_step, late_floor_glows (DOA2U's material colour as TFACTOR: the 2 objects are shared by 24 glows) |
+| 17 | 24 floor glows | `RayHouse_UpdateFloorGlows` 0x1CF050, `RayHouse_DrawFloorGlows` 0x1CF210, `RayHouse_ResetFloorGlows` 0x1CB2E0 | both | port 1:1 | done: glows_step, late_floor_glows. 0x286480 writes the glow's colour into its object's material Ambient (DOA2U +0x30, DOA3 +0x34) and the draw is lit (the stage pass): late_floor_glows does the same and draws each glow there and then (d2s_draw_now, the 2 objects are shared by the 24 glows), before fx_begin turns lighting off. (2026-12-20, the user: Ray House never looked right. The port had drawn them as texture x TFACTOR, unlit: full palette colours, the floor blown out white where they overlap.) |
 | 18 | Fade objects | `RayHouse_DrawFadeObjects20_29` 0x1CB1B0 (0x20, 0x29), `RayHouse_DrawObject92Ring` 0x1CB360 (0x92 at 24 positions, 0x73EBB8), `RayHouse_DrawFadeObject94` 0x1CAA50 (0x94) | both | port 1:1 | done: draw_swaps, draw_ring, draw_heads |
 | 19 | Particle pool (512 x 0x60, linked lists) | `RayHouse_ParticlePool_Create` 0x1D0B80, `_Reset` 0x1CBC50, `_SpawnA` 0x1CBD00 / `_SpawnRandomSpin` 0x1CBDF0 / `_SpawnFull` 0x1CBEB0 (inits 0x1CB920 / 0x1CB9C0 / 0x1CBA70), `_Update` 0x1D0A90 (`RayHouse_MoveParticle` 0x1D07D0), `_Tick` 0x1D0BC0, `_Draw` 0x1CBFB0 (`RayHouse_DrawParticle` 0x1CBB30) | fight | host-side pool in rayhouse.c | done: host pool of 512 (spawn_a / spawn_spin / spawn_full, particles_step, particles_draw); an eye-relative particle sets DOA2U's danger-KO flag 0x87D22C (0x1CBBAC), which is `d2s_danger_ko()` (DOA3's 0x5A25DC, rollback.493, STAGE_IMPORT_GUIDE.md 27.3) |
 | 20 | Wall breaks: fixtures (state 0->3, debris, SE 0x14B / 0x14C at emitters 0x2A6 / 0x2A7), panels (a counter to 15 and a wobble), a shockwave (object 0x88), 192 sparks (0x85-0x87), SE 0x14D | `RayHouse_ProcessWallBreaks` 0x1D0200, `RayHouse_SpawnFixtureDebris` 0x1CFF80 (0x73EDF8, 64 sparks, object 0xA), wall points `g_abRayHouseWallPoints` 0x73EF60 (20 x 0x24), wobble 0x73E4C0 | fight | port; trigger as §5 | done: wall_break / fixture_debris through rh_event; SE 0x14B / 0x14C at the wall point; slam 2 path waits for the core change (§9) |
@@ -244,7 +250,7 @@ test and z write from those flags and the draw functions' SetBlendFunc calls.
 | 24 | Reverb | rooms 80 / 154 | both | the core's room presets (d2s_area_room path, doa2u_room corrections) | shared core (k_g rooms) |
 | 25 | Ambience and stage SEs: record 329 (the ambience loops), 330 (emitters 676-679), 331-333 (breaks), 334 / 335 (the light-on sequences), 0x14E / 0x14F (win pose); the SE stop list 0x73CFD8 at resets (the Team-round keep flag) | SE row {16, 22, 22}; `RayHouse_StageSEStopList` 0x73CFD8 | both | d2s SE interpreter; **needs SE_EMS >= 40 and the bigger bank** | SE records: shared core; one-shots 0x14B-0x14F from rayhouse.c; the stop list is the core's round reset (the Team keep flag: §9) |
 | 26 | Render flags / table copies | `RayHouse_CopyTablesAndFlags` 0x1D3200 | both | port 1:1 (rule 9) | done: stage_load (render flags, object 1's spheres x20) |
-| 27 | Hidden-stage BGM and announcer quirks | BGM table 0x692C04 instead of 0x692BE8 (0xC5440 / 0xC58B0 / 0xC8240); system-voice set 7 forced (FUN_000FBCC0, 0x6A79D4) | fight | coordinator's choice (DOA3 has its own BGM / announcer); listed for completeness | left out: DOA3 keeps its own BGM and announcer |
+| 27 | Hidden-stage BGM and announcer quirks | BGM table 0x692C04 instead of 0x692BE8 (0xC5440 / 0xC58B0 / 0xC8240); system-voice set 7 forced (FUN_000FBCC0, 0x6A79D4) | fight | coordinator's choice (DOA3 has its own BGM / announcer); listed for completeness | done (2026-12-20, `recomp/d2s_audio.c`): DOA3's theme pick goes to DOA2U's remix where the character has one, and the announcer is set 7 (`lt_*`); STAGE_IMPORT_GUIDE 13.5 |
 
 27 rows.
 
@@ -404,6 +410,18 @@ particles and replays take 1-2 more.
 * **BGM / announcer:** 0xC5440 / 0xC58B0 / 0xC8240 use the alternate per-fighter BGM table
   0x692C04 on Ray House (normal 0x692BE8); 0xFBCC0 forces system-voice set 7 (0x6A79D4)
   there, ignoring the SystemVoice option.
+  * The tracks are DOA2U's bgm.afs entries (the entry number is the track): 0x692C04 gives
+    49-63, `rmx_ks.adx` ... `rmx_ko.adx`. `rmx_ko.adx` (Hitomi) is byte for byte her normal
+    track 14, so she has no remix. Fighters with no entry get 5 (Leon's normal theme, the
+    table's filler).
+  * Set 7 is voice.afs 404-416, `lt_getready` ... `lt_congra` ("LT" is Ray House's file
+    code): the stage's own announcer. `lt_getready` (404) and `lt_fight` (405) are the same
+    bytes, the whole "Get ready... Fight!" line, and DOA2U only ever plays getready
+    (FUN_000CD740). DOA3's separate fight call is left out there, so the line plays once.
+  * Ported 2026-12-20 (`recomp/d2s_audio.c`, STAGE_IMPORT_GUIDE 13.5). DOA3 still picks
+    whose theme plays; a character with a remix gets it, anyone else keeps the DOA3 theme
+    (the user's rule). Remixed: DOA3 tracks 0-12 (Kasumi, Lei Fang, Gen Fu, Zack, Tengu,
+    Leon, Jann Lee, Tina, Bass, Hayabusa, Ayane, Helena, Hayate).
 * **Random pools:** singles 0x692BD0 (21 stages), Tag 0x692BC8 = {9, 0x37, 0x38, 0x33,
   0x36}.
 * Not touched: plate comments of 0x105380, 0x143B10, 0x10B960, 0x101B10, 0x107B60 and
@@ -432,10 +450,21 @@ in Lifecycle's code bytes and the shader header, and returns 1.
    These are drawn immediately through DOA3's calls (d2s_mirror_object under saved and
    restored states) because they need TFACTOR, a texture transform or the beam shader.
 
-**Wall breaks (option B).** The core's events stand in for DOA2U's per-frame test:
-`D2S_EV_SPLAT` on a DOA2U 0x14 wall, `D2S_EV_OVER_WALL` and `D2S_EV_WALL_THROW` take the
-"WallSplatState 4 / wall-throw" path; `D2S_EV_SLAM_WALL` takes the slam-2 path. The
-fighter's state is never written, so the fight is DOA3's.
+**Wall breaks (option A, 2026-12-20).** The ring walls are DOA3 0xC, so DOA3's own
+state 4 stands for DOA2U's: `D2S_EV_OVER_WALL` and `D2S_EV_WALL_THROW` take the
+"WallSplatState 4 / wall-throw" path; `D2S_EV_SLAM_WALL` takes the slam-2 path when
+`d2s_slam_wall_kept2u` says DOA2U keeps it. A plain splat (state 1) breaks nothing, as
+in DOA2U. Host test (2 Story fights): 7 state-4 hits, all on the ring walls, 7 breaks.
+The stage code never writes the fighter's state; the state-4 reaction and its danger
+damage are DOA3's, with DOA2U's values.
+
+**The break SEs (fixed 2026-12-20).** Records 331-333 (0x14B / 0x14C / 0x14D) play the
+hit (0x4000 or 0x4001, with the screen-side 0x4004 / 0x4005 for 331 / 332). Then a
+RandomPick restarts one of the two music loops, 680 / 681 (0x4006 / 0x4007). The core's
+SE loader cut every script at its first RandomPick (STAGE_IMPORT_GUIDE 13.2), so these
+records stopped inside their surround branch: the breaks were silent. Probe:
+`DOA3_D2S_HIT=60,0,5.0,0,4.0` (the probe runs on every imported stage now) puts P1 against
+the far ring wall. Its slams and state-4 hits play 0x4001 and switch the loop.
 
 **Replay record** (32 bytes): +0 the light show's frame, +4 script id, +5..+7 the 10
 fixtures' states (2 bits), +8 the stage RNG, +12 the break bits (2 per fighter), +13 /

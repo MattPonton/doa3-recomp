@@ -227,6 +227,7 @@ set(GAME_SOURCES
     recomp/d2s.c             # DOA2 Ultimate stages: the shared guest side (rollback.480)
     recomp/d2s_deform.c      # DOA2 Ultimate's deformable ground (snow, sand)
     recomp/d2s_mirror.c      # DOA2 Ultimate's stage mirrors (the 2U stages' reflections)
+    recomp/d2s_audio.c       # DOA2 Ultimate's stage music and announcer (Ray House)
     recomp/d2s_fx_curves.c   # DOA2 Ultimate's shared stage-effect engines (d2s_fx.h)
     recomp/d2s_fx_texanim.c
     recomp/d2s_fx_wind.c
@@ -334,7 +335,7 @@ if(MSVC)
     # Generated/recompiled code is mechanical: silence its warnings, and allow
     # the huge translation units (/bigobj).
     set_source_files_properties(${RECOMP_GEN_SOURCES} ${ROLLBACK_TASK_SOURCE} recomp/recomp_manual.c
-        recomp/recomp_dsound.c recomp/d2s.c recomp/d2s_deform.c recomp/d2s_mirror.c recomp/d2s_fx_curves.c recomp/d2s_fx_texanim.c recomp/d2s_fx_wind.c recomp/d2s_fx_stagefx.c recomp/d2s_fx_lensflare.c recomp/d2s_fx_water.c recomp/d2s_fx_shimmer.c recomp/d2s_fx_morph.c recomp/d2s_fx_emitter.c recomp/d2s_fx_motion.c recomp/d2s_fx_spray.c recomp/d2s_fx_shake.c recomp/d2s_fx_rumble.c recomp/d2s_tiers.c recomp/yozakura.c recomp/kokuan.c
+        recomp/recomp_dsound.c recomp/d2s.c recomp/d2s_deform.c recomp/d2s_mirror.c recomp/d2s_audio.c recomp/d2s_fx_curves.c recomp/d2s_fx_texanim.c recomp/d2s_fx_wind.c recomp/d2s_fx_stagefx.c recomp/d2s_fx_lensflare.c recomp/d2s_fx_water.c recomp/d2s_fx_shimmer.c recomp/d2s_fx_morph.c recomp/d2s_fx_emitter.c recomp/d2s_fx_motion.c recomp/d2s_fx_spray.c recomp/d2s_fx_shake.c recomp/d2s_fx_rumble.c recomp/d2s_tiers.c recomp/yozakura.c recomp/kokuan.c
         recomp/aquarium.c recomp/biolab.c recomp/buraizenin.c recomp/cyclotron.c recomp/dangerzone.c recomp/downtown.c recomp/island.c recomp/miyama.c recomp/rayhouse.c recomp/shrine.c recomp/safari.c recomp/prairie.c recomp/greatwall.c recomp/suspbridge.c recomp/crimson.c recomp/demonschurch.c recomp/dragonhill.c recomp/whitestorm.c recomp/opera.c recomp/aerialgardens.c
         PROPERTIES COMPILE_FLAGS "/w /bigobj")
     # NV2A emulation (from xemu) — silence its warnings too.

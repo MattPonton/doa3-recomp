@@ -93,7 +93,7 @@ in place of `\`):
 | `doa3_settings.ini` | Video, audio and general settings |
 | `doa3_input.ini` | Controller and keyboard bindings |
 | `HDD\D\` | The game files copied from your disc image |
-| `HDD\D_2U\` | Imported DEAD OR ALIVE 2 ULTIMATE costume archives |
+| `HDD\D_2U\` | Imported DEAD OR ALIVE 2 ULTIMATE files: costume and stage archives, DOA2.xbe, music and voices |
 | `HDD\D_3PP\` | DEAD OR ALIVE 3++ files and its imported `costumes.afs` |
 | `HDD\E\TDATA\54430001\` | The game's save data and storage costumes (DEAD OR ALIVE 3++: `54430000`) |
 | `HDD\NETPLAY\` | A separate save folder used during netplay, so online matches never touch your own save |

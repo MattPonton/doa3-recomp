@@ -1116,6 +1116,50 @@ void sub_000ABAE0(void)
     if (d2s_danger_stage_id(LO8(eax))) { SET_LO8(eax, 1); esp += 4; return; }
     sub_000ABAE0_gen();
 }
+/* 2026-12-12, the imported stages' camera walls. QueryNearestWallForBoundary
+ * (0xDC7D0, EAX the query, +0xC its type) is DOA2U's QueryNearestWall
+ * (0x145750). Its type 2 is the camera's in both games (DOA3: only the
+ * camera code 0x22520-0x35500 asks for it; DOA2U: ConstrainCameraToStage
+ * 0x39390, the camera scripts and the win-pose orbit), and both skip a set
+ * of wall types there: DOA2U's IsWallSkippedByQuery2 (0x33BC0) <= 0xE,
+ * 0x10, 0x12, 0x14, 0x16, 0x17, 0x1A, 0x1C, 0x1F, 0x21, 0x22; DOA3's <= 7,
+ * 8, 0xA, 0xC, 0xE, 0x10, 0x14, 0x16. The DOA3 type the converter picks
+ * for the fighters can flip that (Koku An's walkway panels: DOA2U 0x14, no
+ * camera wall, became 0x18, a camera wall). So on an imported stage, for
+ * a type 2 query, a wall whose DOA2U type (kept in +7 by the converter)
+ * the DOA2U camera treats otherwise takes a DOA3 type with DOA2U's
+ * answer for the call (9 seen, 8 skipped), and gets its own back after.
+ * The camera reads only "type < 8" (no wall) from the result. */
+static int cam2u_sees(uint8_t t)
+{
+    return t > 0xE && t != 0x10 && t != 0x12 && t != 0x14 && t != 0x16 && t != 0x17 &&
+           t != 0x1A && t != 0x1C && t != 0x1F && t != 0x21 && t != 0x22;
+}
+static int cam3_sees(uint8_t t)
+{
+    return t > 7 && t != 8 && t != 0xA && t != 0xC && t != 0xE && t != 0x10 && t != 0x14 && t != 0x16;
+}
+void sub_000DC7D0_gen(void);
+void sub_000DC7D0(void)
+{
+    enum { MAX_SWAP = 4096 };
+    static uint32_t s_at[MAX_SWAP];
+    static uint8_t s_was[MAX_SWAP];
+    uint32_t defs, n, i, k = 0;
+    if (MEM32(eax + 0xCu) != 2u || d2s_current() < 0) { sub_000DC7D0_gen(); return; }
+    defs = MEM32(0x9B8104u); n = MEM32(0x9B810Cu);
+    if (!defs || (int32_t)n <= 0) { sub_000DC7D0_gen(); return; }
+    for (i = 0; i < n && k < MAX_SWAP; i++) {
+        uint32_t w = defs + i * 8u;
+        uint8_t t3 = MEM8(w + 6u);
+        int want = cam2u_sees(MEM8(w + 7u));
+        if (t3 == 0xFEu || want == cam3_sees(t3)) continue;
+        s_at[k] = w; s_was[k] = t3; k++;
+        MEM8(w + 6u) = want ? 9u : 8u;
+    }
+    sub_000DC7D0_gen();
+    while (k--) MEM8(s_at[k] + 6u) = s_was[k];
+}
 /* rollback.486, the imported stages' shared hooks (d2s.c):
  * 0xD83B0, the Stage Select variant arrows (the arg the Stage Select state
  * 0x9B79C0, its cursor at +0x1EA): the variant of position p is state + p,
@@ -1238,6 +1282,30 @@ void sub_000ABB40(void)
     sub_000ABB40_gen();
 }
 void sub_000A7990_gen(void);
+/* 2026-12-20, the heavy landing after a fall through a wall. Lorelei's
+ * branch of 0xA7990 sets 0x9B2730 (DOA2U 0xDF3C60: the fall's move is
+ * chosen) after its splat move, so BeginAirborneStageFall 0xA92C0 later
+ * keeps that move and gives no stage-fall reaction (0x2D3CB0: 0x423E..0x4241,
+ * end states 0x55..0x58, which land into the heavy slam 0x4242..0x4245).
+ * DOA2U's StartWallSplatReactions 0x107550 sets the flag only on rows 1
+ * (Opera, Demon's Church's upper) and 8 (Burai Zenin there); row 2's knock
+ * (0x18C / 0x18D / 0x176 / 0x177 = DOA3 0x41AC / 0x41AD / 0x4196 / 0x4197,
+ * end states 0x0E / 0x14 / 0x5B / 0x5C, an ordinary landing) leaves it
+ * clear, so the fighter still gets 0x107F20's fall reaction (0x20D..0x210)
+ * once over the danger floor. Measured on Koku An (DOA3_NK_HIT): a throw
+ * through panel 0 kept 0x41AD and landed in 0x4215 (AnimDef 0x203C, 17
+ * frames); one through the open space got 0x423E and landed in 0x4242
+ * (0x226D, 47 frames). So on row 2 the flags this call set are cleared. */
+static void a7990_row(int row)
+{
+    uint8_t was[2];
+    uint32_t f;
+    was[0] = MEM8(0x9B2730u); was[1] = MEM8(0x9B2731u);
+    sub_000A7990_gen();
+    if (row != 2) return;
+    for (f = 0; f < 2; f++)
+        if (!was[f] && MEM8(0x9B2730u + f) == 1u) MEM8(0x9B2730u + f) = 0;
+}
 void sub_000A7990(void)
 {
     uint32_t bank = 0x59D084u + MEM8(0xC59865u), id = MEM8(bank), mode = MEM8(0x591F50u);
@@ -1252,7 +1320,7 @@ void sub_000A7990(void)
         MEM8(bank) = 0x34u; MEM8(0x591F50u) = 0;
         row1[0] = MEM32(0x2D3C50u); row1[1] = MEM32(0x2D3C54u);
         if (row != 1) { MEM32(0x2D3C50u) = MEM32(0x2D3C48u + (uint32_t)row * 8u); MEM32(0x2D3C54u) = MEM32(0x2D3C4Cu + (uint32_t)row * 8u); }
-        sub_000A7990_gen();
+        a7990_row(row);
         MEM32(0x2D3C50u) = row1[0]; MEM32(0x2D3C54u) = row1[1];
         MEM8(bank) = (uint8_t)id; MEM8(0x591F50u) = (uint8_t)mode;
         return;
@@ -1267,7 +1335,7 @@ void sub_000A7990(void)
     MEM8(bank) = 0x34u; MEM8(0x591F50u) = 0;
     row1[0] = MEM32(0x2D3C50u); row1[1] = MEM32(0x2D3C54u);
     MEM32(0x2D3C50u) = MEM32(0x2D3C58u); MEM32(0x2D3C54u) = MEM32(0x2D3C5Cu);
-    sub_000A7990_gen();
+    a7990_row(2);
     MEM32(0x2D3C50u) = row1[0]; MEM32(0x2D3C54u) = row1[1];
     MEM8(bank) = (uint8_t)id; MEM8(0x591F50u) = (uint8_t)mode;
 }
@@ -4985,6 +5053,18 @@ void sub_00180730(void)
     if (list == 0xAD8A78u) { yoz_fx_flush(); d2s_late(); }
 }
 
+/* A material's texture stage (ESI the stage, EDI its record): DOA3 sets the
+ * stage's ops for types 0-11; an imported stage's types past 11 (DOA2U's
+ * FUN_00286540 sets them: Yozakura's cherry trees) take DOA2U's ops. */
+void sub_0017E410_gen(void);
+void sub_0017E410(void)
+{
+    uint32_t stage = esi, rec = edi;
+    sub_0017E410_gen();
+    d2s_tex_type_2u(stage, rec);
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+
 /* Dip switch "Same costume, different option" (0.1.28).
  * Character Select keeps a costume from being highlighted when an opposing
  * player on the same character has it (0xCCC70: an opponent's cursor record
@@ -6895,9 +6975,26 @@ void doa3_guest_apply_sfx_voice(void)
 void sub_00191DD0_gen(void);
 void sub_00191DD0(void)
 {
-    uint32_t adxt = MEM32(esp + 4), part = MEM32(esp + 8), fid = MEM32(esp + 12);
+    uint32_t adxt = MEM32(esp + 4), part = MEM32(esp + 8), fid = MEM32(esp + 12), p2 = part, f2 = fid;
+    /* 2026-12-20: an imported stage's DOA2U music / announcer (d2s_audio.c)
+     * goes to DOA2U's bgm.afs / voice.afs, mounted as partitions 4 / 5 */
+    int d2s_audio_redirect(uint32_t *part, uint32_t *fid);
+    int moved = d2s_audio_redirect(&p2, &f2);
+    if (moved) { MEM32(esp + 8) = p2; MEM32(esp + 12) = f2; }
     sub_00191DD0_gen();
+    if (moved) { MEM32(esp - 4 + 8) = part; MEM32(esp - 4 + 12) = fid; }
     game_audio_on_adxt_start(adxt, part, fid);
+}
+
+/* The CRI setup (0x1C79F0, cdecl): DOA3's three AFS partitions, then
+ * (2026-12-20) DOA2U's bgm.afs / voice.afs from HDD\D_2U as partitions 4 /
+ * 5 when they were imported and this is not a netplay session (d2s_audio.c) */
+void sub_001C79F0_gen(void);
+void sub_001C79F0(void)
+{
+    void d2s_audio_mount(void);
+    sub_001C79F0_gen();
+    d2s_audio_mount();
 }
 
 /* Movie start (eax = index into the movie table at 0x2D4DD8). */
@@ -6928,9 +7025,13 @@ void sub_001C7920_gen(void);
 void sub_001C7920(void)
 {
     static Doa3AnnouncerState state;
+    int d2s_audio_voice_dropped(uint32_t id);
     bool suppressed = doa3_announcer_suppress(&state, (uint16_t)eax,
         MEM8(0x5A2858), MEM8(0x596A74), MEM8(0x59CF58), MEM8(0x59CFC0),
         MEM16(0x59CF78), MEM16(0x59CFE0), g_doa3_frames_presented);
+    /* 2026-12-20: with an imported stage's DOA2U announcer, DOA3's "fight"
+     * (0x8002) is already in DOA2U's getready clip (d2s_audio.c) */
+    if (!suppressed && d2s_audio_voice_dropped(eax)) suppressed = true;
     if (suppressed)
         esp += 4; /* Guest cdecl return: consume only the return address. */
     else

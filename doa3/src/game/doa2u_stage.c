@@ -56,6 +56,11 @@ typedef struct {
     int8_t surf[D2S_STEP_SURFACES];   /* DOA2U's footstep surfaces on the stage */
     uint8_t name_last_word;           /* the Stage Select name: 1 drop "THE " (the last word only); 2 the first word only (rollback.495) */
 } StageDef;
+/* a map's end. Never list { 0, 0 } as an entry ("0 stays 0", which an
+ * unlisted value does anyway): map_value stops there. Downtown, Island,
+ * Miyama and Ray House began their floor maps with it, so none of their
+ * floor values were mapped (2026-12-12: Island's shore 8 and outside 15
+ * reached DOA3 as "outside" cells, a wall hit under every bone over them) */
 #define END { 0, 0 }
 static const StageDef k_stage[D2S_COUNT] = {
     /* Yozakura: STAGE_ID_YOZAKURA 0x30, datahdd.afs 186 / 187, one setup
@@ -133,27 +138,28 @@ static const StageDef k_stage[D2S_COUNT] = {
      * section 3 (section 6 dropped) */
     { { "DOWNTOWN", 0x53, 0x37, "@2stgDT.xpr", "@2sDT_dat.bin", "@2envDT.wva", 1 },
       "stage_DT.xpr", "sDT_dat.bin", "env_DT.wva",
-      { { 0x1434C0u, 0xC2u, 0, 3, 0, { { 0x12, 0x0A }, { 0x1F, 0x0A }, END }, { { 0, 0 }, { 8, 0 }, { 15, 8 }, END } } },
+      { { 0x1434C0u, 0xC2u, 0, 3, 0, { { 0x12, 0x0A }, { 0x1F, 0x0A }, END }, { { 8, 0 }, { 15, 8 }, END } } },
       6, { 0, 1, 2, -1, 4, 5 },
       1, { 0 }, 0 },
     /* Island 0x31: 0x141960, its ground in section 1 */
     { { "ISLAND", 0x54, 0x31, "@2stgBC.xpr", "@2sBC_dat.bin", "@2envBC.wva", 1 },
       "stage_BC.xpr", "sBC_dat.bin", "env_BC.wva",
-      { { 0x141960u, 0xD7u, 0, 1, 0, { { 0x10, 8 }, { 0x1C, 8 }, END }, { { 0, 0 }, { 6, 6 }, { 8, 0 }, { 15, 8 }, END } } },
+      { { 0x141960u, 0xD7u, 0, 1, 0, { { 0x10, 8 }, { 0x1C, 8 }, END }, { { 6, 6 }, { 8, 0 }, { 15, 8 }, END } } },
       3, { 0, -1, 2 },
       3, { 0, 6, 10 }, 0 },
     /* Miyama 0x12 (dark; the seasons 0x3F-0x41 share the dat, MIYAMA_PORT.md):
      * SetupGround_Miyama 0x13FA30 */
     { { "MIYAMA", 0x55, 0x12, "@2stgMI.xpr", "@2sMI_dat.bin", "@2envMI.wva", 1 },
       "stage_MI.xpr", "sMI_dat.bin", "env_MI.wva",
-      { { 0x13FA30u, 0xD6u, 0, 0, 0, { { 0x10, 8 }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, 0x14 }, END }, { { 0, 0 }, { 8, 0 }, { 15, 8 }, END } } },
+      { { 0x13FA30u, 0xD6u, 0, 0, 0, { { 0x10, 8 }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, 0x14 }, END }, { { 8, 0 }, { 15, 8 }, END } } },
       2, { -1, 1 },
       2, { 5, 8 }, 0 },   /* rollback.487: 8 winter's snow (MIYAMA_PORT.md: its second body-fall sound, game SE 84) */
-    /* Ray House 0x33: SetupGround_RayHouse 0x1437F0 (0x14 -> 10 here; 0x18
-     * is the stage agent's option) */
+    /* Ray House 0x33: SetupGround_RayHouse 0x1437F0 (0x14 -> 10 here, which
+     * ground_out's danger-group rule turns into DOA3's danger wall 0xC,
+     * 2026-12-20) */
     { { "RAYHOUSE", 0x56, 0x33, "@2stgLT.xpr", "@2sLT_dat.bin", "@2envLT.wva", 1 },
       "stage_LT.xpr", "sLT_dat.bin", "env_LT.wva",
-      { { 0x1437F0u, 0xBCu, 0, 0, 0, { { 0x14, 10 }, { 0x1A, 0x14 }, END }, { { 0, 0 }, { 15, 8 }, END } } },
+      { { 0x1437F0u, 0xBCu, 0, 0, 0, { { 0x14, 10 }, { 0x1A, 0x14 }, END }, { { 15, 8 }, END } } },
       7, { -1, 1, 2, 3, 4, 5, 6 },
       1, { 0 }, 0 },
     /* The remaining stages: placeholders (identity, files) for the stage
@@ -825,6 +831,16 @@ static void rdf(const uint8_t *p, float *f) { uint32_t v = rd32(p); memcpy(f, &v
 typedef struct { float ax, az, bx, bz; uint8_t type; } Wall2u;
 static Wall2u *s_wall2u[D2S_COUNT][D2S_AREAS];
 static uint32_t s_wall2u_n[D2S_COUNT][D2S_AREAS];
+int doa2u_danger_group(unsigned doa2u_id, int sub)
+{
+    switch (doa2u_id) {
+    case 0x02: case 0x09: case 0x0D: case 0x14: case 0x18: case 0x1F: case 0x21:
+    case 0x25: case 0x29: case 0x2A: case 0x31: case 0x33: case 0x38: return 1;
+    case 0x05: return sub == 1;
+    default: return 0;
+    }
+}
+int doa2u_fallover_wall(int type) { return type == 0x14 || type == 0x15 || type == 0x26; }
 int doa2u_stage_wall_type2u(int s, int area, float x, float z, float max_d, float *dist)
 {
     uint32_t i;
@@ -842,6 +858,35 @@ int doa2u_stage_wall_type2u(int s, int area, float x, float z, float max_d, floa
     if (dist && best >= 0) *dist = sqrtf(bd);
     return best;
 }
+/* DOA2U's QueryNearestWall 0x145750 with query type 3 (FindNearestWallForFighter
+ * 0x146230 for fighter 0's ground, which IsNearestWallFallOver 0x105030 asks):
+ * only walls of a type over 0xE that are not 0xFE count, at any distance; the
+ * key is GetSignedDistanceToWall 0x144940 (squared distance to the segment,
+ * past an end biased by 1e-4 of the projection), a tie going to the higher
+ * type. QueryWall 0x144A90 then returns the picked wall's type. */
+int doa2u_stage_wall_nearest2u(int s, int area, float x, float z)
+{
+    uint32_t i;
+    int best = -1;
+    float bd = 0.0f;
+    if (s < 0 || s >= D2S_COUNT || area < 0 || area >= D2S_AREAS || !s_wall2u[s][area]) return -1;
+    for (i = 0; i < s_wall2u_n[s][area]; i++) {
+        const Wall2u *w = &s_wall2u[s][area][i];
+        float wx = w->bx - w->ax, wz = w->bz - w->az, dx = x - w->ax, dz = z - w->az, dot = wz * dz + wx * dx, d;
+        if (w->type <= 0x0E || w->type == 0xFE) continue;
+        if (dot <= 0.0f) d = dx * dx + dz * dz - dot * 0.0001f;
+        else {
+            float ex = x - w->bx, ez = z - w->bz, edot = wz * ez + wx * ex;
+            if (edot >= 0.0f) d = edot * 0.0001f + ex * ex + ez * ez;
+            else {
+                float l = sqrtf(wx * wx + wz * wz), c = l > 1e-12f ? (wz * dx - wx * dz) / l : 0.0f;
+                d = c * c;
+            }
+        }
+        if (best < 0 || d < bd || (d == bd && w->type > best)) { bd = d; best = w->type; }
+    }
+    return best;
+}
 /* area `a` of stage `s`: its ground table at `base` (sub[0..2] = grid, wall
  * vertices, wall definitions) in DOA3's form */
 static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t base, const uint32_t sub[3], const D2SGround *g,
@@ -854,6 +899,20 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
     float (*xv)[2] = NULL;
     uint8_t *wd = NULL;
     size_t wn = 0;
+    /* 2026-12-20: on a stage of DOA2U's danger-wall group (doa2u_danger_group)
+     * a full fall-over wall (0x14 / 0x15 / 0x26) that would come out as DOA3's
+     * plain wall 10 is DOA3's danger wall 0xC instead (as Cyclotron's and
+     * Danger Zone's rows map it). DOA3's 0xA8EC0 then gives WallSplatState 4
+     * for a triggered splat on it (0xABAE0 approves the danger group,
+     * rollback.492), 0xA7990 adds the danger damage (0x2D3B60, DOA2U's
+     * 0x6A8020 values) and 0xA8B10 keeps a slam into it (0xAA440): DOA2U's
+     * 0x103E30 / 0x107550 / 0x105030 on these walls. Before, Ray House, Biolab
+     * and Crimson's lower stage had them as 10: no state 4, and the stage
+     * code guessed the wall from the nearest DOA2U wall within 1.5 of a
+     * plain splat (Ray House's breaks missed hits and took others). Low cut
+     * pieces stay DOA3's low wall 0x14. */
+    int danger = doa2u_danger_group(k_stage[s].info.doa2u_id, a);
+    uint32_t ndanger = 0;
     NEED(base + sub[0], 2 * (size_t)cells);
     if (sub[2] < sub[1]) FAIL("dat: wall vertices");
     NEED(base + sub[1], sub[2] - sub[1]);
@@ -904,10 +963,17 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
     xv = (float (*)[2])malloc(sizeof *xv * ((size_t)walls * 64 + 1));
     if (!wd || !xv) FAIL("out of memory");
     for (i = 0; i < walls; i++) {
-        uint8_t w[8], to_type;
+        uint8_t w[8], to_type, full;
         uint32_t va_, vb;
         float pa[3], pb[3];
         memcpy(w, d + base + sub[2] + 8 * (size_t)i, 8);
+        /* 2026-12-12: DOA2U's type kept in +7 (its type is a u16 at +6, so
+         * +7 is 0; DOA3 reads only the byte at +6). The camera's wall
+         * query (type 2, 0xDC7D0's override in recomp_manual.c) judges each
+         * wall by DOA2U's rule on it (IsWallSkippedByQuery2 0x33BC0), since
+         * the DOA3 type chosen for the fighters can see or hide it otherwise
+         * (Koku An's walkway panels, 0x14 -> 0x18). Cut pieces copy w. */
+        w[7] = w[6];
         va_ = (uint32_t)w[0] | (uint32_t)w[1] << 8;
         vb = (uint32_t)w[2] | (uint32_t)w[3] << 8;
         to_type = map_value(ad->walls, 8, w[6]);
@@ -919,6 +985,9 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
          * PAUSED with the multi-tier work (the user, 2026-12-08): a stage maps
          * 0x21 -> 0x0E in its AreaDef when it has a tier to fall to; no default */
         if (0 && to_type == 0x21 && w[6] == 0x21) to_type = 0x0E;
+        full = danger && doa2u_fallover_wall(w[6]) ? 0x0C : 10;
+        if (to_type == 10 && full == 0x0C) to_type = 0x0C;
+        if (to_type == 0x0C && full == 0x0C) ndanger++;
         if (to_type == CUT && va_ < nv && vb < nv) {
             /* the height over the ground along the wall, 32 steps */
             enum { STEPS = 32 };
@@ -948,7 +1017,8 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
                     memcpy(wd + wn, w, 8);
                     wd[wn] = (uint8_t)from; wd[wn + 1] = (uint8_t)(from >> 8);
                     wd[wn + 2] = (uint8_t)to; wd[wn + 3] = (uint8_t)(to >> 8);
-                    wd[wn + 6] = low ? 20 : 10;
+                    wd[wn + 6] = low ? 20 : full;
+                    if (!low && full == 0x0C) ndanger++;
                     wn += 8;
                     from = to; t0 = t;
                 }
@@ -957,11 +1027,12 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
             /* the last piece, up to b */
             memcpy(wd + wn, w, 8);
             wd[wn] = (uint8_t)from; wd[wn + 1] = (uint8_t)(from >> 8);
-            wd[wn + 6] = low ? 20 : 10;
+            wd[wn + 6] = low ? 20 : full;
+            if (!low && full == 0x0C) ndanger++;
             wn += 8;
             continue;
         }
-        w[6] = to_type == CUT ? 10 : to_type;
+        w[6] = to_type == CUT ? full : to_type;
         memcpy(wd + wn, w, 8);
         wn += 8;
     }
@@ -982,6 +1053,8 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
     fprintf(stderr, "[%s] area %d: %u x %u cells, walls: %u of DOA2U's (%u cut at %.1f), %u after cutting, height scale %g%s\n",
             k_stage[s].info.tag, a, g->count_x, g->count_z, walls, ncut, LOW_WALL_TOP, (unsigned)(wn / 8), g->hscale,
             g->hscale != 0.0f && g->hscale != 1024.0f && g->hscale != 1.0f / 1024.0f ? " (not DOA3's 1024: the area's own step, g_d2s_hscale)" : "");
+    if (ndanger) fprintf(stderr, "[%s] area %d: %u wall piece(s) DOA2U fall-over -> DOA3 danger wall 0xC (DOA2U's danger group)\n",
+                         k_stage[s].info.tag, a, ndanger);
     fflush(stderr);
     free(wd); free(xv);
     return 1;
@@ -1052,10 +1125,31 @@ int doa2u_stage_archive_imported(void)
     return !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fa.nFileSizeHigh == 0 && fa.nFileSizeLow == DOA2U_HDD_SIZE;
 }
 int doa2u_stage_imported(void) { return doa2u_stage_archive_imported() && doa2u_xbe_imported(); }
+/* 2026-12-20: DOA2U's music and voices (recomp/d2s_audio.c) */
+static int d2u_file(const char *name, wchar_t *p, size_t cap)
+{
+    const wchar_t *dir = xbox_path_doa2u_dir();
+    return dir && dir[0] && swprintf_s(p, cap, L"%s\\%S", dir, name) > 0;
+}
+static int d2u_file_is(const char *name, uint32_t size)
+{
+    wchar_t p[MAX_PATH];
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!d2u_file(name, p, MAX_PATH) || !GetFileAttributesExW(p, GetFileExInfoStandard, &fa)) return 0;
+    return !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fa.nFileSizeHigh == 0 && fa.nFileSizeLow == size;
+}
+int doa2u_audio_imported(void) { return d2u_file_is(DOA2U_BGM_NAME, DOA2U_BGM_SIZE) && d2u_file_is(DOA2U_VOICE_NAME, DOA2U_VOICE_SIZE); }
 int doa2u_stage_remove(char *err, size_t errlen)
 {
     wchar_t p[MAX_PATH];
     DWORD le;
+    static const char *const audio[2] = { DOA2U_BGM_NAME, DOA2U_VOICE_NAME };
+    int i;
+    for (i = 0; i < 2; i++)   /* 2026-12-20: the music and voices go with the stages */
+        if (d2u_file(audio[i], p, MAX_PATH) && !DeleteFileW(p) && (le = GetLastError()) != ERROR_FILE_NOT_FOUND && le != ERROR_PATH_NOT_FOUND) {
+            _snprintf_s(err, errlen, _TRUNCATE, "The stage could not be removed (%s, error %lu).", audio[i], le);
+            return 0;
+        }
     if (!hdd_path(p, MAX_PATH)) { _snprintf_s(err, errlen, _TRUNCATE, "The game's D_2U folder could not be found."); return 0; }
     if (!DeleteFileW(p)) {
         le = GetLastError();

@@ -39,12 +39,38 @@ distinct.
   * lantern hits, swing and SE 0x73 (0x150660 / 0x1504B0; the flag comes from the stage event 0x150EC0, i.e. `ag_event` on any slam or splat);
   * ambience records 0x6F-0x72 kept on, and SE 0x75 on a landing (0x14F2F0; `d2s_se_resume`);
   * mist (0x151D30 / 0x1518B0 / 0x14DB30).
+* **rollback.496 (2026-12-10): the lower stage's frame (0x160750) and the upper's 0xA5 wander. Built; not tested in a fight yet.**
+  * **Fixes to the shared parts.**
+    * The lower's occlusion fades read dat section 2, which holds the stones' ground. They now read section 3 (`occ_fades(..., sec_k)`).
+    * The lower's water level was its ground. It is now 1.35 (0x442C4C); the upper's stays 1.045 (0x442BC0).
+    * The camera fades, the splash rings and drops, and the mist now take their tables as parameters (`camf_*` base/n, `s_spl`, `AgMistSet`). This lets the lower use its own: 0x6E9250 x 10, ring object 0xBD, drops 0x6EB368, mist boxes 0x6E9600 x 6.
+  * **The lower's frame, in 0x160750's order:**
+    * arrival tracking (0x15BB60). A fall out of the basin counts in E13EE1. On that frame the broken ropes move to the copy above (0x15ACD0 / 0x15AFF0), and the balcony, pots and mist start again.
+    * the 22 occlusion fades and the 10 camera fades (0x15BD70 / 0x15C1A0);
+    * the pots (0x160240 / 0x15DCF0 / 0x15DE40 / 0x15AB10 / 0x15DB20). A slam (DOA3 Player +0x62) within 0.5 breaks one: 8 pieces and SE 0x82. DOA2U's AnimDefId tables are left out, because DOA3's animations are not DOA2U's.
+    * the balcony (0x15FCE0 / 0x15D580 / 0x15D270). A fall over its edge in area 0 (`ag2_event`, D2S_EV_OVER_WALL) breaks the piece nearest the wall point: 10 pieces, SE 0x7C and rumble.
+    * before the first arrival: the upper's railing above (0x15A4F0, without its broken pieces), and 17 arrival pieces when the faller broke it (0x15A580 / 0x15CFD0 / 0x15A7C0).
+    * the transition SEs 0x85 / 0x87 (faller) and 0x86 / 0x88 (jumper), with ambience 0x78-0x7B kept on (0x15C610);
+    * the falling stones (0x15F200 / 0x15F020 / 0x15B9E0). They bounce on section 2's grid (height scale 256) and burst 1 in 1800 frames, or 1 in 60 while the camera shakes.
+    * the basin railing (0x15E010 / 0x15E6F0 / 0x15E960):
+      * 14 ropes swayed by the wind;
+      * a splat near them sways them, with SE 0x7E;
+      * a fall over them breaks the nearest of the first 7: 32 pieces (0x15B230 / 0x15B050 / 0x15ED30 / 0x15B4F0), SE 0x7D and rumble. They are drawn along 0x2DC70's curve as on Demon's Church.
+    * the mist (boxes 0x6E9600), the splash rings and drops, and SE 0x83 on a fall into the basin. DOA2U's 0x27F200 is not in DOA3's water module, so this is done host-side.
+    * the extra effects:
+      * 0: 17 UV scrolls, the morphs 0x159F00 / 0x159FF0, the flicker 0x15CD80, 0x15A2F0;
+      * 1: the waterfalls 0x15CB80, mist, rings and drops;
+      * 3: the water.
+  * **Replay (`ag2_replay`).** It records the balcony piece and its break, the broken ropes and a rope's break, and a pot's break with the 100 pots' state. As in DOA2U, rope and arrival pieces vanish while the replay plays (DOA2U's 0x8A7ED4).
+  * **Object 0xA5's wander** (0x1528D0 / 0x153F20 / 0x152CA0 / 0x152B00; `a5_init` / `a5_step`):
+    * it flies inside its circle, bouncing off it or turning along it;
+    * its pose is damped after it (Core::Math::Damp 0x2ECE0) and banked (DampAngle 0x2ED80, an integer step clamped to [0, 0x71C]);
+    * it stops in the replay.
+  * **Left out:** a balcony piece's splash in the basin (0x27CFF0 has no DOA3 counterpart), and Bass's throw splash 0x84 (0x27FE10, no DOA3 move).
 * **Still open:**
-  * The mist runs but does not draw: its sprite is efc0.xpr's object 81, which DOA3 does not load (the core's `d2s_efc_obj` TODO).
-  * Object 0xA5's wander (0x153F20 / 0x152CA0 / 0x1528D0) is not ported: it is drawn where it starts.
-  * The bump-distortion surface 0x95 is not ported (the shared StageFx distortion pass, as on Great Wall).
-  * The lower stage's review against 0x160750 has not been done (balcony break, basin railing, falling stones, arrival debris and SEs).
-  * The night stages' own code is not ported.
+  * The mist runs on both tiers but does not draw. Its sprite is efc0.xpr's object 81, and DOA3 does not load efc0.xpr. Fixing this is core work shared with Downtown, Island and Safari: load and convert efc0.xpr from datahdd.afs into guest memory, then register its objects (the TODO `d2s_efc_obj`).
+  * The bump-distortion surfaces, 0x95 on the upper and 0x8D on the lower (0x159750 between 0x26C980 / 0x26CFE0), are not ported. They are the shared StageFx distortion pass, as on Great Wall. Their render flags are set, but they are not drawn.
+  * The night stages' own code is not ported. Night top UpdateAndDraw 0x159100 reuses some of the day's functions (camera fades, ring posts, baskets, mist) but has about 20 of its own (0x155040-0x158FC0) with its own tables. Night lower 0x166E00 is the same. agn / agn2 still draw `d2s_draw_fallback`.
 
 **Core (rollback.487, STAGE_IMPORT_GUIDE.md 23): built, but multi-tier work is PAUSED (the user, 2026-12-08), and nothing below is tested in a fight.** Built: up to 9 areas, the real area held host-side (`d2s_area`) while the tier byte stays 0 / 1, the per-area height scale (`g_d2s_hscale` in 0xDBE20 / 0xDBFF0 / 0xDC0E0). DOA2U's 0x21 cliff edges can map to DOA3's 0xE stage-fall-throw edge in the AreaDef; the default is off while paused. Multi-area data goes in `D2STiers` through `d2s_tiers_set` (next area, fall damage, landing, scripted fall shots, jump anchors, fall edges, stairs, immediate switch). Ready too: the tier pairs (`D2SStageInfo.lower_id`), with their partner bytes and transition rows built at boot; the night ids' files from datadvd.afs; section 2's scale of 256. Night as a Stage Select variant is only partly there: `d2s_variants_set` stores the ids, and the loader for an other-id variant is not wired.
 
@@ -627,6 +653,20 @@ Renamed, with a plate comment ending "doa3-recomp: <plan>", then saved:
 | 0x6E5130 | g_abAerialGardensUpperRailing (byte[900]) |
 | 0x6EAEB0 | g_abAerialGardensLowerRailing (byte[672]) |
 | 0x6E9CA8 | g_abAerialGardensLowerBalcony (byte[176]) |
+
+rollback.496 renamed these as well, each with a plate comment:
+
+* the lower's frame:
+  * 0x15BB60 TrackAerialGardensLowerArrivals; 0x15BD70 ProcessAerialGardensLowerOcclusionFades; 0x15C1A0 ProcessAerialGardensLowerCameraFades;
+  * 0x15A8E0 ResetAerialGardensLowerBalcony; 0x15ACD0 ShiftAerialGardensLowerRailingUp; 0x15AFF0 ShiftAerialGardensLowerRailingDebris;
+  * 0x15DAC0 ResetAerialGardensLowerPots; 0x160240 TestAerialGardensLowerPotBreaks; 0x15DCF0 BreakAerialGardensLowerPot; 0x15AA80 AllocAerialGardensLowerPotPiece; 0x15DE40 MoveAerialGardensLowerPotPieces; 0x15AB10 DrawAerialGardensLowerPotPieces; 0x15DB20 DrawAerialGardensLowerPots;
+  * 0x160100 ProcessAerialGardensLowerBalcony; 0x15D580 CreateAerialGardensLowerBalconyDebris; 0x15D7E0 RenderAerialGardensLowerBalconyPieces; 0x15D270 DrawAerialGardensLowerBalcony;
+  * 0x15FAC0 DrawAerialGardensLowerBeforeArrival; 0x15D1E0 DrawAerialGardensLowerAfterArrival; 0x15A870 DrawAerialGardensLowerPosts; 0x15A4F0 DrawAerialGardensLowerUpperRailing; 0x15CFD0 MoveAerialGardensLowerArrivalDebris; 0x15A7C0 DrawAerialGardensLowerArrivalDebris;
+  * 0x15B970 ResetAerialGardensLowerStones; 0x15F020 SpawnAerialGardensLowerStones; 0x15B9E0 DrawAerialGardensLowerStones;
+  * 0x15E6F0 SwayAerialGardensLowerRailingInWind; 0x15E960 RenderAerialGardensLowerRopes; 0x15AC90 DrawAerialGardensLowerRailingSegment; 0x15B230 BreakAerialGardensLowerRailing; 0x15B050 CreateAerialGardensLowerRailingPiece (a function created there); 0x15ED30 MoveAerialGardensLowerRailingDebris; 0x15B4F0 DrawAerialGardensLowerRailingDebris;
+  * 0x159F00 CreateAerialGardensLowerMorphs; 0x159FF0 AnimateAerialGardensLowerMorphs; 0x15A450 ResetAerialGardensLowerFlicker; 0x15CD80 DrawAerialGardensLowerFlicker; 0x159930 ScrollAerialGardensLowerWaterfalls; 0x15CB80 DrawAerialGardensLowerWaterfalls; 0x15A2F0 DrawAerialGardensLowerGlow; 0x15CA40 DrawAerialGardensLowerFountain;
+* the upper's 0xA5:
+  * 0x1528D0 ResetAerialGardensUpperFloater; 0x153F20 MoveAerialGardensUpperFloater; 0x152CA0 GetAerialGardensUpperFloaterCircleHit; 0x152B00 IntersectAerialGardensUpperFloaterCircle; 0x152990 DrawAerialGardensUpperFloater.
 
 These names were already present and were left as they were:
 

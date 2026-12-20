@@ -568,6 +568,14 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
         } else if (state->tex_mode[i] == NV2A_TEXMODE_3D) {
             EMIT("    float4 r_t%d = tex%d.Sample(samp%d, float3(input.tc%d, 0));\n",
                  i, i, i, i);
+        } else if (i == 0 && state->t0_proj) {
+            /* 2D projective: (s, t) / q, q in T1's v (t0_proj 1) or q = the
+             * clip w, SV_Position.w in a D3D11 pixel shader (t0_proj 2) */
+            if (state->t0_proj == 2)
+                EMIT("    float q0 = abs(input.pos.w) > 1e-6 ? input.pos.w : 1.0;\n");
+            else
+                EMIT("    float q0 = abs(input.tc1.y) > 1e-6 ? input.tc1.y : 1.0;\n");
+            EMIT("    float4 r_t0 = tex0.Sample(samp0, input.tc0 / q0);\n");
         } else {
             EMIT("    float4 r_t%d = tex%d.Sample(samp%d, input.tc%d);\n",
                  i, i, i, i);

@@ -596,7 +596,7 @@ static int cross_cb(void *ctx, const float *a, const float *b)
     return along >= 0.0f && along <= len && pen > 0.0f;
 }
 /* testing (rollback.495): DOA3_D2S_HIT="n,vx,vz,ax,az" a fall in a real
- * fight on any tiered imported stage, after kokuan.c's DOA3_NK_HIT: from the
+ * fight on any imported stage, after kokuan.c's DOA3_NK_HIT: from the
  * n-th live frame P1 (the victim) is put at (vx, vz) and P2 at (ax, az),
  * again every 150 frames until a fall starts; P1's pad is left idle, so the
  * CPU knocks it about. Each frame is logged; screenshots follow the fall
@@ -620,7 +620,7 @@ static void hit_probe(int s, int live)
     }
     if (s_fell < 0)
         for (f = 0; f < 2; f++)
-            if (MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x40u) == 4 || MEM8(A_FALLING + (uint32_t)f) || MEM8(A_TIER_DONE) ||
+            if ((MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x40u) == 4 && !d2s_danger_stage()) || MEM8(A_FALLING + (uint32_t)f) || MEM8(A_TIER_DONE) ||
                 s != s_s0 || d2s_area(s) != 0) { s_fell = s_t; fprintf(stderr, "[%s] probe: a fall began at %d\n", tag(s), s_t); }
     if (s_fell < 0 && s_t % 150 < 3) {
         MEMF(D2S_PLAYERS + 4u) = s_p[0]; MEMF(D2S_PLAYERS + 0xCu) = s_p[1];
@@ -649,7 +649,7 @@ void d2s_tiers_frame(int live)
 {
     int s = d2s_current(), a, f;
     const D2STiers *t;
-    if (d2s_test() && s >= 0 && tiered(s)) hit_probe(s, live);
+    if (d2s_test() && s >= 0) hit_probe(s, live);   /* 2026-12-20: any imported stage (a wall test on a single-tier one runs its 3000 frames) */
     if (s < 0 || !(t = s_t[s]) || !live || MEM8(A_PAUSED) == 1 || !d2s_live_fight()) return;
     a = d2s_area(s);
     if (a < 0 || a >= D2S_AREAS) return;

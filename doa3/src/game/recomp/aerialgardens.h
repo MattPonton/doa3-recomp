@@ -20,6 +20,8 @@ void ag_replay(uint8_t *bytes, int play);       /* the railing (ReplayData +0x44
 int  ag2_boot(void);
 void ag2_draw(int live);
 int  ag2_surface(float x, float z);
+void ag2_event(int f, int kind, int wall2u);    /* the basin's ropes (0x15E010), the balcony (0x15FCE0) */
+void ag2_replay(uint8_t *bytes, int play);      /* the balcony, ropes and pots (ReplayData +0x48 / +0x4C / +0x50) */
 /* the upper stage by night: DOA2U 0x01 as DOA3 0x6A (D2S_AERIAL_NIGHT) */
 int  agn_boot(void);
 void agn_draw(int live);

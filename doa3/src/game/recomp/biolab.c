@@ -1533,7 +1533,12 @@ static void ev_take(int f, int kind, int w)
     int k = kind & 0xFF, t = (kind >> 8) & 0xFF;
     uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
     if (f < 0 || f > 1) return;
-    if ((k == D2S_EV_SPLAT || k == D2S_EV_SLAM_WALL || k == D2S_EV_OVER_WALL) && w == 0x14) {
+    /* 2026-12-20: the full electrified walls are DOA3's danger wall 0xC (the
+     * converter's danger-group rule), so a triggered splat on them is state 4
+     * (D2S_EV_OVER_WALL) whatever DOA2U wall lies within 1.5; a slam counts
+     * where DOA2U keeps it (0x105030); a plain splat near a 0x14 wall stands
+     * for the low cut pieces (DOA3's low wall gives no state 4) */
+    if (k == D2S_EV_OVER_WALL || (k == D2S_EV_SLAM_WALL && d2s_slam_wall_kept2u(f)) || (k == D2S_EV_SPLAT && w == 0x14)) {
         s_shock_req[f] = 1;   /* the electrified walls: the shock, not the burst */
         return;
     }
@@ -1558,7 +1563,7 @@ static void ev_poll(void)
     if (!d2s_live_fight() || MEM8(A_PAUSED) == 1) { memset(prev, 0, sizeof prev); return; }
     for (f = 0; f < 2; f++) {
         uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
-        uint8_t slam = MEM8(p + 0x62u), splat = MEM8(p + 0x40u), wt = MEM8(0x9B2898u + (uint32_t)f);
+        uint8_t slam = (uint8_t)d2s_slam_type(f), splat = MEM8(p + 0x40u), wt = MEM8(0x9B2898u + (uint32_t)f);
         int w = -1;
         if ((slam && slam != prev[f][0]) || (splat && splat != prev[f][1]))
             w = doa2u_stage_wall_type2u(D2S_BIOLAB, 0, MEMF(p + 4u), MEMF(p + 0xCu), 1.5f, NULL);

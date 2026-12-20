@@ -203,6 +203,18 @@ them.
   and Demon's Church's upper row 1). `d2s_fall_kept` applies 0x107B60's keep rule in the
   0xA8B10 hand edit. Both are in d2s.c, and Koku An keeps its own copies. Aerial Gardens'
   railing was the first stage tested with them (AERIALGARDENS_PORT.md, Status).
+* **The heavy landing after a fall through a wall (2026-12-20).** Lorelei's branch of
+  0xA7990 sets 0x9B2730 (DOA2U 0xDF3C60: the fall's move is chosen) on every row, so
+  BeginAirborneStageFall 0xA92C0 kept the splat move and gave no stage-fall reaction.
+  Row 2's knock (0x41AC / 0x41AD / 0x4196 / 0x4197) lands like an ordinary knockdown
+  (0x4215, 17 frames). DOA2U's 0x107550 sets the flag only on rows 1 and 8, so on row 2
+  the fighter still gets the fall reaction over the danger floor (DOA3 0x423E..0x4241),
+  and that lands in the heavy slam (0x4242..0x4245, about 50 frames). The 0xA7990
+  override (recomp_manual.c `a7990_row`) clears the flags its call set when the row is
+  2, for Koku An and every stage `d2s_fall_reaction_row` sends to row 2. Measured on
+  Koku An's panel 0. DOA2U's other use of the flag, `ResolveEndStateMove` 0x10EFF0, turns
+  a fall reaction's heavy landing back into the ordinary one when no stage fall followed;
+  DOA3 has no such remap, and it is not ported.
 * **Miyama: one id (dark).** The seasons (0x3F spring, 0x40 fall, 0x41 winter) are not
   registered; MIYAMA_PORT.md has the variant design for later.
 
@@ -538,7 +550,15 @@ Things another stage can hit:
   stream 0. Anything that binds an object's stream itself must pick the stream:
   `d2s_mirror_object` uses `d2s_obj_stride` (rollback.494; before, it drew such objects
   from stream 0's empty slot, off-screen). A vertex declaration for them must use
-  the 0x18 layout (position, D3DCOLOR, uv).
+  the 0x18 layout (position, D3DCOLOR, uv). Under a fixed-function shader the FVF
+  must follow the stream too: DOA2U's DrawStageObjects_ / DrawObjectEx set it per
+  stream (0x287090, table 0x7B01B8: 0x112 for stride 0x20, 0x142 for 0x18; not under
+  flag 0x800000, a program's draw). Since 2026-12-20 `d2s_mirror_object` does the
+  same when the current shader is an FVF and puts the caller's back after the draw.
+  Before, a colour-stream object drawn under 0x112 took its uv from the colour and
+  the next vertex, and had no vertex alpha. Ray House's floor pools (object 3, the
+  laser patterns masked by the vertex alpha) were tiled over every wall and floor at
+  full strength, and its glare cone 0x22 was drawn the same way. A vertex program keeps its own declaration.
 * **ALPHAKILL** (texture-stage state 11, NV2A TEXCTL0 bit 2) is honoured by the host
   combiners since rollback.494: a texel with alpha 0 is discarded. DOA2U uses it for
   masks (the shimmer's stage 1); set it back to 0 after the draw.
@@ -620,6 +640,13 @@ nearest wall (`QueryNearestWallForBoundary` 0xDC7D0). Two consequences:
   value 8;
 * DOA2U's outside value 15 reads as `15 & 7` = 7, a damage floor.
 
+**Pitfall (2026-12-12):** never put `{ 0, 0 }` in a floor or wall map. It is `END`, and
+`map_value` stops there. Downtown, Island, Miyama and Ray House began their floor maps
+with it ("0 stays 0"), so none of their values were mapped. Island's wet-sand shore (8) and
+its outside cells (15) reached DOA3 as "outside": every bone over them counted as a hit on
+the nearest wall, a push-out bounce in the open (the user's report). An unlisted value is
+kept as it is anyway.
+
 **Method:** dump the grid's values with their counts and where they lie (a quick image
 helps). Read the stage's footstep function and any code that reads the floor. Then map
 each value to the DOA3 material that behaves the same.
@@ -645,6 +672,23 @@ for anything that still needs them (footsteps). Log the counts.
 
 A wall's height is its vertices' y (interpolated) minus the ground height there
 (`QueryWallForRange` 0x1473E0). DOA3's walls have no y at all.
+
+**Camera walls (2026-12-12).** Query type 2 is the camera's in both games: DOA2U's
+`ConstrainCameraToStage` 0x39390 (plus its camera scripts and the win-pose orbit), and DOA3's
+camera code 0x22520-0x35500. No fighter code asks for it; fighters use types 0 / 3, which see
+every wall type above 0xE (DOA2U) or 7 (DOA3) except 0xFE. 0xFE is a camera-only bound in both
+games. The type you pick for the fighters can show the camera a wall DOA2U's camera ignores, or
+hide one it sees. Koku An's walkway panels (DOA2U 0x14, mapped to 0x18) held DOA3's camera
+where DOA2U's swung past them. You don't have to pick types for the camera:
+
+* the converter keeps each wall's DOA2U type in byte +7 of its definition, a byte DOA3 never
+  reads;
+* the 0xDC7D0 override (recomp_manual.c) gives each wall DOA2U's camera answer for a type 2
+  query on an imported stage.
+
+The algorithms differ beyond the type sets: DOA2U casts one ray from the look-at point to the
+camera (0x148150), while DOA3 runs several nearest-wall queries. Those algorithms are left as
+DOA3's.
 
 **Method:**
 
@@ -1025,6 +1069,32 @@ work areas instead (`xbox_HeapAllocHigh`, at boot).
   layout. `LoadStageLights` copies them into the 0x58-byte descs, keeping desc dwords
   1 and 5. DOA2U's fog `{mode, alpha, r, g, b, start, end, density}` goes into
   0xA49780... and then `ApplyFog` 0x180300 runs.
+* **The lighting model (2026-12-20).** Imported stages light as DOA2U does; DOA3's own
+  stages keep DOA3's. The two games build the D3D lights the same way: the scene ambient
+  is light 0's desc 2-4, and each light gives only its diffuse and specular. DOA2U's
+  `CommitLights` 0x285EC0 zeroes each D3DLIGHT8's Ambient before `SetLight`, as DOA3's
+  0x17FF60 does. So the 0.4 ambients in DOA2U's light rows, set even on lights that are
+  off, are never drawn. Adding them washed Yozakura's trunk out to a flat grey-green
+  (tried and reverted). The one difference was the fighters' set. DOA2U (0x116C30) takes
+  the win-pose row only in the win pose. DOA3 also takes its close-up set whenever
+  0xC59860 is 1 or 2, which happened during ordinary fights. So
+  `d2s_fighter_lights_enter` puts one row into both of the proxy's slots: the win-pose
+  row in DOA3's own win-pose test (0xBC8F5), the fight row otherwise. Genra's own set
+  (0x2C7C98) is still DOA3's.
+* **Texture types (2026-12-20).** A texture record's word 2 is its type. DOA2U's
+  `SetupDrawObjectTextures` reads it through 0x7AFFC8, which has 22 types; DOA3's 0x17E410
+  switches on 0-11 only. Both use the same ops for 0-11. A type past 11 makes DOA3 leave
+  the stage as the previous material set it. The stage files never use one, but a stage's
+  Init can set one with DOA2U's `SetObjectTextureType` 0x286540 (`d2s_fx_set_tex_type`).
+  Yozakura's cherry trees get type 16, BLENDTEXTUREALPHAPM, on stage 1. 0x17E410 is
+  overridden: on an imported stage, `d2s_tex_type_2u` gives types 12-21 DOA2U's rows. Before
+  this, the second blossom layer (premultiplied) was multiplied by its alpha a second time.
+  The trees came out grey, see-through and too dim to glow. Other callers of 0x286540:
+  - Danger Zone's lamps: type 9, which DOA3 has (ported).
+  - Burning Opera's particles: type 20, MODULATE(tex, TFACTOR). DOA2U sets TFACTOR per
+    instance through 0x288690. Not ported: opera.c draws them lit, by alpha.
+  - Island's palm shadows: type 1. Their render-to-texture is not ported.
+  - Dragon Hill's upper area: a multi-tier stage, not ported.
 * **Per frame:** `yoz_frame` (at `d3d4134_frame_done`) handles test screenshots and the
   autopilot.
 
@@ -1069,6 +1139,62 @@ work areas instead (`xbox_HeapAllocHigh`, at boot).
     routed it through the guest's combiners. If DOA2U's surface takes its opacity from
     TFACTOR or another combiner input, route it the same way. To test, set the factor to
     0: if the surface still shows, the factor is not being applied.
+  * **Marker 0xAF: rhw 1/o[0].w, T0 projective per pixel** (2026-12-10). The root of
+    "the reflection warps and breaks when the camera is close to a vertex":
+    * DOA2U's floor program (0x7AF4E0) writes o[0].xyz divided by w but **o[0].w = w**,
+      not 1/w. Its epilogue (rcc + mad with c[-38] / c[-37]) is an older XDK's than
+      DOA3's programs, which write 1/w. Probed with a log of the outputs: o[0].w equals
+      T0's q (the view depth) at every vertex. Taken as rhw, the near-plane clipper
+      rebuilt clip space with W = 1/w and broke every triangle that reached the camera,
+      and perspective-correct interpolation came out inverted (the reason
+      rollback.497's per-pixel attempt looked wrong). The vertex build now sets rhw =
+      1/o[0].w for 0xAF draws.
+    * The marker's bits (`nv2a_pgraph_state.h`): bit 0 `t0_screen` (the floor
+      program, stage 0 2D-projective; implies bit 1), bit 1 `pos_w_clip` (o[0].w is
+      w: rhw = 1/o[0].w, nothing else changes). 0xAF000000 clears both.
+    * Stage 0 is 2D-projective: s, t stay undivided, q rides in T1's v (stage 1 is
+      unused there; `OutputVertex` does not grow) through the clipper, and the
+      combiner shader samples tc0 / tc1.y (`NV2ACombinerState.t0_proj` 1). Per vertex
+      divided and drawn screen-linear (rhw 1), as before, is exact only for points on
+      the mirror plane, and the floor's pieces sit off it.
+    * When stage 1 is in use (the shimmer items' mask, `d2s_vsh_create_t1`), T1 is
+      taken, so the shader divides by `SV_Position.w` instead (`t0_proj` 2). That is
+      exact there because the shimmer's projection is the frame's own camera (q = w).
+    * Instruction 12 clamps q at 0 behind the camera; that is DOA2U's own, and the
+      clip in true clip space interpolates it as the hardware's would.
+    * `DOA3_YOZTEST_CAM` works on Koku An too, for a test camera at the floor.
+  * **Every lifted DOA2U vertex program has the old epilogue** (checked 2026-12-10).
+    The three that exist, decoded with oPos's writes:
+
+    | Program | oPos.w | Used by | Marker |
+    |---|---|---|---|
+    | Floor 0x7AF4E0 (14) | [3] dp4 c99 = w | Koku An, Opera, `d2s_fx_shimmer.c` (Aquarium, Safari, Cyclotron) | 0xAF000001, `d2s_mirror_floor_begin` |
+    | Water 0x7AF0F0 (30) | [23] dp4 c99 = w | Yozakura, Safari, Shrine (`d2s_mirror_water`) | 0xAF000002 |
+    | Ray House beams 0x73DF80 (17) | [9] dp4 c103 = w | Ray House `late_beams` (object 0x8A, the spot pools) | 0xAF000002 |
+
+    The water's T0 is divided in the program (rcp at [4], q = 1), so it needs only
+    bit 1. Probed on Yozakura: o[0].w ran 39 to 55, the view depth. Any program lifted
+    from DOA2.xbe later needs the same check: decode it, and if oPos.w is written by a
+    dp4 and the final `mad` writes xyz only, wrap its draws in 0xAF000002 /
+    0xAF000000. DOA3's own programs (water 0x299F40 and the rest) write 1/w and need
+    nothing.
+    Verified: the Koku An floor (normal camera, 35 cm and 6 cm from it), the Yozakura
+    river and the Ray House pools at the fight camera, with no crashes or shader
+    errors. Not yet seen since the change: Safari and Shrine water, Opera's floor and
+    the shimmer items (Aquarium, Safari, Cyclotron).
+  * **Earlier: T0 divided per vertex, before the clip.** rollback.497
+    (2026-12-10) tried to divide per pixel instead, to stop a surface that reaches the
+    camera from tearing. It kept T0's q in a new `OutputVertex.q0` field and drew with
+    rhw x q. It was reverted the same day, because it broke Koku An. The user reported
+    the floor reflection, the snow and the lantern's flare. Koku An's fight screenshots,
+    with and without the change, confirmed the reflection (no fighters in it) and the
+    snow (streaks). Two faults, for whoever retries it:
+    * `nv_draw_point_sprites` wraps `OutputVertex` in `PointVertex` with texcoords 2
+      and 3 after it, drawn as FVF TEX4. A field added to `OutputVertex` moves them, and
+      every point sprite (snow, sprays) samples garbage on unit 3. Add any new field
+      outside the FVF prefix of every struct that embeds it, or keep it out of the struct.
+    * rhw x q is perspective-correct only if the program's oPos.w is 1/w. That is not
+      true of every lifted DOA2U floor shader.
   * DOA2U's D3D state caches sit 0x16A2F0 above DOA3's (`D3S()`), so its state writes
     port one for one. The deferred render states are the exception (another XDK):
     FOGENABLE, LIGHTING and SPECULARENABLE are DOA3's 0x1EB0B8 / 0x1EB0E0 / 0x1EB0E4.
@@ -1091,6 +1217,20 @@ work areas instead (`xbox_HeapAllocHigh`, at boot).
     fighters (Order, above). A translucent object drawn on the spot through 0x17D900
     instead of the frame's last list can hide the fighters behind it or be hidden by
     them.
+
+  * added glows ahead of the fighters' blended parts (core rule, 2026-12-20). DOA3
+    draws the fighters through 0x17D900 too. Their blended materials (hair) go to the
+    depth-sorted list, which the flush 0x180510 runs after hook 0 (0xC58A88), the stage
+    list (0xC58A90) and hook 1 (0xC58A8C). A DOA2U glow drawn there under SRCALPHA /
+    ONE, with its material's depth writes on, hides the hair behind it: "bald"
+    fighters (Koku An's halos; its floor light 0x1F6 is marked too). The core turns depth
+    writes off for any blended material drawn added (DESTBLEND ONE) there, as DOA3
+    marks its own glows (material +8 high half 2): `d2s_draw_stage_object` (so
+    `d2s_draw_opaque` and direct callers) marks the queued materials, and
+    `d2s_draw_now` patches them for the one draw. An added draw needs no depth.
+    Hooks 2-5 and the last list run after the sorted list and keep DOA2U's states.
+    The log names each object once: `[D2S] added object 0x.. drawn ahead of the
+    fighters' blended parts`.
 
   Look for parts that vanish, turn black or opaque, show hard edges where DOA2U's are
   soft, or flicker as the camera moves. `D2S_DBG_HALFA` (DOA3_YOZ_DEBUG) draws opaque
@@ -1175,6 +1315,17 @@ Voices go through:
 Run the interpreter only on live frames, not in the pause. Reset it on the first live
 frame after SetupFloorAndWalls.
 
+**RandomPick (op 21, `HandleStageSoundScriptOpPickFromList` 0x26A690) is longer than its
+length field.** The op's header says 2 dwords (op, count); the `count` picks follow
+outside it, and the handler steps over them. Whatever walks a script (the loader
+`se_tables_load`, `se_rec_em`, `se_op`) must skip the picks too. Until 2026-12-20 the
+loader read the first pick (an emitter index, always >= 0x16) as an end opcode and cut
+the script there. That cut 46 records: Miyama 139-140, Ray House 331-333, Safari
+351-366, Great Wall 399-420 and Downtown 443-451. A cut record stops inside its first
+untaken branch and never plays. Ray House's wall breaks lost their hit SE that way.
+Tests: in test mode `[SE] emitter N SE 0x.... : plays` logs each play (d2s.c
+`SE_PLAY_LOG`), and `[<stage>] SE record N triggered` logs each trigger.
+
 Note: `PlayStageSE` 0x26A7B0 (DOA2U) was misnamed. It **stops** a stage SE and is now
 `StopStageSE`.
 
@@ -1234,9 +1385,43 @@ in the row:
 The `[I3DL2]` log line shows what reaches the host: the translated values, not
 DOA2U's.
 
-### 13.5 BGM
+### 13.5 BGM and announcer
 
-Not done. DOA3 picks its own track.
+DOA3 picks its own track and announcer, except where a stage's DOA2U code picks its own
+(`recomp/d2s_audio.c`, 2026-12-20). Today that is Ray House only: DOA2U's 0xC5440 /
+0xC58B0 / 0xC8240 read the remix table 0x692C04 there, and 0xFBCC0 forces voice set 7.
+
+* **Files.** DOA2U's `DOA2\bgm.afs` (68 ADX tracks, entry = BGM id) and `DOA2\voice.afs`
+  (746 entries, a call id is 0x8000 + entry) come in with the DOA2U import (hash-checked,
+  `DOA2U_BGM_*` / `DOA2U_VOICE_*` in doa2u_stage.h) to HDD\D_2U. Without them DOA3's play.
+* **Mount.** The guest sees HDD\D_2U as `W:\` (kernel_path.c). After DOA3's CRI setup
+  0x1C79F0 has mounted its partitions 1-3 (loadfile, bgm, voice), the override mounts
+  `w:\bgm.afs` / `w:\voice.afs` as ADX partitions 4 / 5 with ADXF_LoadPartitionNw
+  0x190EF0 and waits for ADXF_GetPtStat 0x190B00 to reach READEND (3). The read is the CRI
+  file server's, in real time: the wait sleeps between polls (up to 10 s). CRI takes one
+  partition load at a time ("multi-load partition"), so they go one after the other. Not
+  under the netplay profile: the opens shift the guest's file handles, which netplay
+  compares.
+* **Redirect.** Every DOA3 song starts with ADXT_StartAfs(adxt, 2, track) (0x1C7440, the
+  track from DOA3's fighter table 0x3034E0), every announcer call with
+  ADXT_StartAfs(adxt, 3, entry) (0x1C70A0; entries 1-14, 13 a dummy). The override of
+  0x191DD0 asks `d2s_audio_redirect`, which swaps in partition 4 / 5 and DOA2U's entry.
+  * Music: DOA3's track t becomes the stage table's entry only for a fighter id whose
+    track is t in both games (DOA3's 0x3034E0 and DOA2U's 0x692BE8; the ids are DOA2's)
+    and whose stage entry is another file of another size. Everyone else keeps DOA3's
+    theme.
+  * Announcer: DOA3's entries 1-12 and 14 are DOA2U's 13 calls in the same order
+    (getready, fight, ko, doubleko, timeup, draw, great, greatest, cappear, winner,
+    youlose, gameover, congra); the set's ids are read from DOA2.xbe 0x6A7A3C[set].
+  * Fight is left out: DOA2U's round start (FUN_000CD740) plays call 0 (getready)
+    alone, and nothing plays call 1. Each set's getready clip already holds the whole
+    "Get ready... Fight!" line (Ray House's voice.afs 404 and 405 are the same bytes).
+    DOA3 plays getready (0x8001) and then fight (0x8002), each on its own ADXT handle.
+    The 0x1C7920 override therefore drops 0x8002 (`d2s_audio_voice_dropped`) before it
+    takes a handle; otherwise the line plays twice.
+* A new stage with its own DOA2U music or announcer: add its rule to `stage_alt_bgm` /
+  `stage_voice_set` in d2s_audio.c (and its table if not 0x692C04).
+* Tests: `[DOA2U AUDIO]` log lines (the mounts; in test mode each redirect).
 
 ---
 
@@ -1699,6 +1884,15 @@ checked against loadfile.afs either: check `stage_envs`' log on the first boot.
   splat on 0x1F / 0x20 with no prop, slam 2 near 0x14 / 0x15 / 0x26 ...). Per the user's
   rule (0.1) the reaction itself stays DOA3's; the event is for the stage's own effects
   (Biolab's glass, Downtown's panels, Miyama's chain).
+  The slam type is `d2s_slam_type(f)`, not +0x62 alone (2026-12-20). DOA2U sets
+  GroundSlamType from AnimDef opcodes (0x06 / 0x17 / 0x73 / 0x88 -> 1 / 2 / 3 / 4;
+  argument counts at 0x69DB80). DOA3 kept 0x06 and 0x17 and dropped 0x73 and 0x88.
+  Throws carry 0x06 in both games. A heavy strike's slam is 0x88, in 11 common
+  reactions (anime_cm.bin) where the body hits the floor. DOA3 has the same 11 ids with
+  its 0x1F(1) where the 0x88 was, so on DOA3 +0x62 stayed 0 under strikes (Downtown's
+  floor broke under throws only). `d2s_slam_type` returns +0x62, or 4 while the
+  fighter's AnimDef (Player +0x2C) is one of the 11 and its read pointer (0x5CC77C) is
+  past that 0x1F(1). A stage's own poll reads it too.
 * **`head_hit`**: `d2s_head_hit(f)` asks the stage. Its hook site (DOA3's counterpart of
   the call in `UpdateHitStates` 0x116030) is not placed yet: the first stage that needs
   it (Island, Crimson) places it and records the address here.
@@ -1954,7 +2148,15 @@ Demon's Church, and Opera 0x0B, are there.
 * `d2s_time_step()`, the replay's speed and direction.
 * `d2s_occluder_clear_fighters()`, which is 0x14B4D0 alone.
 * `d2s_fog_override(fog)`: a stage's fog for this frame. It is applied at once and over
-  SetStageFog's until the next frame (Biolab's and Cyclotron's flashes).
+  SetStageFog's until the next frame (Biolab's and Cyclotron's flashes). It is timed by
+  `d2s_live_frames` and kept to the stage that set it (2026-12-12). It used to be timed by
+  `s_frames`, which only the test autopilot advances, so in play the first override ever
+  set never expired. A stage scrolled past on the Stage Select reel (Opera, Ray House,
+  Danger Zone, Cyclotron) gave its fog to every imported stage fought after it. Don't time
+  play-time state by `s_frames`.
+* Testing: `DOA3_STAGESHOTS=1` takes screenshots 30, 120 and 300 frames after the stage or
+  the game mode changes, and logs the live fog (0xA49780) with the stage's own row. It is
+  passive and drives nothing.
 * Host water callbacks at guest addresses: the trampolines 0x10E00 + 8i
   (`d2s_guest_fn_*`), served by `recomp_lookup_manual`. The water draws 0xE5740 /
   0xE66D0 switch on `d2s_water_stage()`, and the crowns' alpha takes
@@ -2173,6 +2375,23 @@ Every one of the eleven stages has 1-48 fog-off materials; Aquarium, Cyclotron,
 Koku An and Ray House also have depth-write-off ones.
 `d2s_fx_render_flags` (SetXPRObjectRenderFlags) writes the same word-2 high half.
 DOA3 ignores it on opaque materials (low half 0), and so does DOA2U's opaque path.
+
+Its low half routes the material as well. DOA2U's alpha 1 writes id low byte 3, its
+depth-sorted list 3 (DrawOpaqueObject 0x288AA0, DrawObjectIfVisible 0x287B20;
+FlushRenderQueue sorts it and draws it after slot 1). DOA3's sorted list is word 2
+(0x17D900 and 0x17DD20 both send 2 to it, and 0x180B80 runs it after hook 1). DOA3's 3
+is not sorted (0x17D900: the stage list, 0x17DD20: the last list). So
+`d2s_fx_render_flags(obj, mode, 1)` writes 2 (2026-12-20).
+
+**Port every SetXPRObjectRenderFlags call** (0x2862C0 / 0x2864D0) of the stage's load
+hook and Init, and of the reset functions they call. They change the file's materials
+at run time, so the file's id / CullType are not what DOA2U draws with. On 2026-12-20
+Koku An had none of its 24 (its window shafts, 16 sheets at (1, 1), wrote depth and
+covered each other, the user: "the light shafts override each other") and Yozakura
+none of its 9 (the cherry trees' canopies and the ground petals). An audit of the other
+selectable stages (Aquarium, Burai Zenin, Cyclotron, Downtown, Island, Miyama, Ray
+House) found theirs ported. To list a stage's calls: Ghidra's references to 0x2862C0,
+by function, within the stage's code range.
 
 ### 25.4 Rumble: `d2s_fx_rumble`
 
@@ -2407,6 +2626,33 @@ Testing:
 * `DOA3_YOZTEST_BACK=n` moves n rows past the test stage and back, so the reel shows it
   again.
 
+### 26.6b Render states around a draw: draw now, not queued (2026-12-12)
+
+DOA2U's `DrawObjectEx(obj, flags, a)` picks a routing row from `flags >> 8`
+(`0x7B0288 + row * 0x20`, one route per material alpha word). Route 0 draws the
+material at once; 1 / 3 / 4 queue it. Row 7 (flags 0x700) is all route 0: the whole object
+is drawn under the states set around the call. DOA3's 0x17D900 (`d2s_draw_stage_object`,
+`d2s_draw_opaque`) draws only alpha word 0 at once and queues 1-3 to the flush. So when a
+DOA2U draw is wrapped in a render state (ZBias, a blend, a stencil) and the call is
+0x700, port it with `d2s_draw_now` (0x17DF00, every material at once). Otherwise the
+queued parts are drawn after the state is put back. Miyama winter's mode-8 scenery
+z-fought this way.
+
+### 26.6c Full-screen flash quads (2026-12-12)
+
+DOA2U draws its screen flashes on `BuildCameraFacingQuadMatrix` 0x14A8A0. The quad sits
+0.301 in front of the eye, is turned by the camera's yaw, pitch and roll, and is scaled
+by sin(fov / 2) times a fixed size (Burai Zenin 75 x 48, Miyama 75 x 55). Those sizes
+fit DOA2U's 4:3 picture, FOV and near plane. Under DOA3's camera they leave parts of
+the screen bare. Don't port the sizes. Use `d2s_screen_quad(obj)`, which sets `d2s_w`
+from DOA3's own matrices:
+
+* the orientation comes from the view matrix's axes, so roll is included;
+* the depth is twice the near plane, and at least 0.301;
+* the scale is depth / P11 and depth / P22, times 1.25, over the object's half extent.
+
+Then set the blend and draw as before.
+
 ### 26.7 Fighter shadows by DOA2U's stage row (rollback.495)
 
 Imported stages showed near-solid shadows. The cause was DOA3's shadow-opacity function.
@@ -2507,10 +2753,27 @@ test: Cyclotron had 17 wall events in 4 minutes of CPU fights, and none before.
 
 * **In the danger group.** Map its fall-over walls (0x14 / 0x15 / 0x26) to 0xC (or
   0x18), and the danger-wall hit is DOA3's own: your stage code polls state 4.
-* **Ray House is the exception.** It keeps 0x14 -> 10 (RAYHOUSE_PORT.md, option B), so
-  it never gets state 4. Its break trigger is a splat (state 1, which in DOA3 is a
-  triggered splat) on a wall that was DOA2U 0x14, through the core's
-  `D2S_EV_SPLAT` event with `wall2u`.
+* **The converter does it for every danger-group stage (2026-12-20).** On a stage in
+  `doa2u_danger_group` (doa2u_stage.c; `d2s_danger_stage` asks the same list), a full
+  fall-over wall (0x14 / 0x15 / 0x26) that would come out as DOA3's plain wall 10 is
+  written as 0xC. A low cut piece stays DOA3's low wall 0x14. The boot log says
+  `[RAYHOUSE] area 0: 4 wall piece(s) DOA2U fall-over -> DOA3 danger wall 0xC`. This
+  changed Ray House (it was option B, 0x14 -> 10), the full part of Biolab's
+  electrified walls, and Crimson's lower stage. They now get DOA2U's state 4 with
+  its danger damage: DOA2U's StartWallSplatReactions 0x107550 sets 0xDF38C8 from
+  0x6A8020 on state 4 for every stage that keeps it without a fall.
+  * Before, Ray House's breaks guessed the wall from a plain splat: the DOA2U wall
+    nearest the fighter within 1.5. A splat into a fixture wall beside a ring wall
+    broke it; a splat whose nearest point was further did not (the user: "the walls
+    are missing a hit sound effect, and some wall hits that shouldn't trigger it do").
+  * `D2S_EV_SLAM_WALL` is every wall's slam: its latch (rollback.488) is set before
+    0xA8B10 decides. A stage that reacts to DOA2U's kept slam 2 asks
+    `d2s_slam_wall_kept2u(f)` (DOA2U's 0x105030: the nearest wall, at any distance, is
+    0x14 / 0x15 / 0x26). Ray House and Biolab do. "Nearest" is DOA2U's own rule
+    (QueryNearestWall 0x145750, query type 3): only walls of a type over 0xE that are not
+    0xFE count, and a tie goes to the higher type. `doa2u_stage_wall_nearest2u` does it.
+    Use it, not `doa2u_stage_wall_type2u` (every wall within a radius), wherever DOA2U
+    asks FindNearestWallForFighter 0x146230.
 * **Stage code that reacts to DOA2U's state 4.** Either:
   * map the walls as above and poll `Player +0x40 == 4`; or
   * keep a non-danger type and treat `D2S_EV_SPLAT` with `wall2u` in

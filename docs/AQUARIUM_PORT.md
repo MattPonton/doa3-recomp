@@ -302,6 +302,13 @@ Fixed in d2s.c. Every 2U stage that sets fog shared the leak.
   (`d2s_vsh_create_t1(..., 0x18)`: v2 read as D3DCOLOR, the uv at +16). DOA2U's floor
   program reads only v0, so the declaration's offsets are all that change. Found by
   making the capture solid red (nothing showed) and logging the draw's screen range.
+* **The ghost copy (2026-12-20).** With the mask on T1 the host takes q from the clip w
+  (combiner t0_proj 2: s, t divided by SV_Position.w per pixel), but its vertex path
+  still divided s and t by q per vertex as well (nv2a_pgraph_d3d11.c, the program
+  path's T0 divide). The dome therefore sampled the frame at about uv / w: a blurred
+  copy magnified about w times from the top-left corner, over the whole glass (the
+  user's "the glass shimmer is completely incorrect"). Marker-0xAF draws now leave s
+  and t undivided in both modes. Safari's 0x27BE10 items take the same path.
 * **Metal.** The converter mapped DOA2U's SpecularityType (+0x68: bit 0 lighting, bit 1
   specular) to the wrong DOA3 modes. DOA3's 0x17E8F0 sets mode 0 = LIGHTING + SPECULAR,
   4 / 6 = LIGHTING, 2 = neither. doa2u_stage.c now maps lit + specular -> 0, lit -> 4,

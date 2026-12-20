@@ -234,6 +234,14 @@ typedef struct NV2ACombinerState {
      * TEXCTL0 ALPHAKILLEN (bit 2), D3DTSS_ALPHAKILL; a pixel whose stage-i
      * texel has alpha 0 is discarded, as xemu's psh.c does */
     DWORD alpha_kill;
+
+    /* --- Projective stage 0 (2026-12-10) --- 1: stage 0 samples at
+     * tc0 / tc1.y, q carried in T1's v (NV2A 2D-projective texture mode;
+     * nv2a marker 0xAF, DOA2U's floor program: the floor reflections and
+     * the shimmer items). 2: at tc0 / SV_Position.w, when T1 is taken (the
+     * shimmer items' mask) and q is the clip w. s, t and q are
+     * interpolated perspective-correctly and divided per pixel. */
+    DWORD t0_proj;
 } NV2ACombinerState;
 
 /* ================================================================

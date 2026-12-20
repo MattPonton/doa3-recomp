@@ -503,6 +503,10 @@ static DWORD WINAPI doa3_watchdog(LPVOID unused)
                         g_eax, g_ecx, g_edx, g_ebx, g_esp, g_esi, g_edi, g_seh_ebp);
             else
                 fprintf(stderr, "[WDOG] STALLED but could not read guest context\n");
+            if (reports <= 2) {
+                extern void d2s_crash_context(const char *why);
+                d2s_crash_context("hang");
+            }
             if (got) {   /* return addresses into DOA3.exe (look them up in DOA3.map) */
                 uintptr_t lo = (uintptr_t)GetModuleHandleW(NULL), hi = lo + 0x4000000;
                 int shown = 0;
@@ -1075,6 +1079,12 @@ static uint64_t g_fault_skips = 0;
 static uint64_t g_fault_logged = 0;
 #define XBOX_MEM_SIZE (64u * 1024u * 1024u)
 
+/* 2026-12-10: the imported (2U) stages' crash context (recomp/d2s.c):
+ * which stage and entry point the game thread is in, and bad accesses
+ * skipped in stage code. Both print only with logging on. */
+extern void d2s_crash_context(const char *why);
+extern void d2s_crash_skip(unsigned long long rip, uint32_t guest_va, int is_write);
+
 static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
 {
     DWORD code = info->ExceptionRecord->ExceptionCode;
@@ -1106,6 +1116,7 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
                     (unsigned long long)gf, (uint32_t)(gf - gbase), g_esp,
                     guest_wild ? "wild guest pointer: guard restored, access skipped" : "unguarded, resuming");
             doa3_host_backtrace("guard");
+            d2s_crash_context("guard page");
             if (s_guard_logged <= 2) { extern void doa3_ring_dump(const char *); doa3_ring_dump("guard"); }
             fflush(stderr);
         }
@@ -1151,6 +1162,7 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
                     (unsigned long long)info->ContextRecord->Rip, g_esp,
                     (unsigned long long)info->ExceptionRecord->ExceptionInformation[1]);
             fflush(stderr);
+            d2s_crash_context("non-AV exception");
             if (s_nonav_logged == 1) {
                 extern void doa3_ktrace_dump(const char *why);
                 doa3_ktrace_dump("first non-AV exception");
@@ -1270,6 +1282,7 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
             : veh_skip_faulting_read(info->ContextRecord);
         if (handled) {
             g_fault_skips++;
+            d2s_crash_skip((unsigned long long)info->ContextRecord->Rip, (uint32_t)(fault - base), is_write);
             /* Safety valve: if we're skipping endlessly we're stuck in a loop. */
             if (g_fault_skips > 2000000ull) {
                 fprintf(stderr, "[FAULT] skip cap reached (%llu) - aborting\n",
@@ -1282,6 +1295,7 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
             fprintf(stderr, "[FAULT] could not decode faulting instr at rip=0x%llX\n",
                     (unsigned long long)info->ContextRecord->Rip);
             fflush(stderr);
+            d2s_crash_context("undecodable fault");
         }
     } else {
         /* Native (non-Xbox-region) access violation — a real host-side crash, e.g.
@@ -1300,6 +1314,7 @@ static LONG WINAPI crash_veh(PEXCEPTION_POINTERS info)
                     (unsigned long long)info->ContextRecord->Rip,
                     modname,
                     (unsigned long long)(info->ContextRecord->Rip - (uintptr_t)mod));
+            d2s_crash_context("native crash");
             {   static int s_nc = 0;
                 if (s_nc++ < 2) {
                     /* 1.0.4: the backtrace starts in this handler; the crashed
@@ -1618,6 +1633,7 @@ static LONG WINAPI doa3_unhandled(PEXCEPTION_POINTERS info)
     }
     fprintf(stderr, "\n");
     fflush(stderr);
+    d2s_crash_context("unhandled exception");
     {   extern void doa3_ktrace_dump(const char *why);
         doa3_ktrace_dump("unhandled exception"); }
     return EXCEPTION_CONTINUE_SEARCH;

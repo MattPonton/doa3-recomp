@@ -87,13 +87,18 @@ typedef struct {
     int      tss0_alpha_valid;
     int      tss1_valid;
     uint32_t tfactor_lo, tfactor_hi;
-    /* Marker 0xAF (bit 0): the next draws' T0 is a screen projection (DOA2U
-     * Koku An's floor reflection, kokuan.c): s/q and t/q, linear on the
-     * screen. The NV2A divides per pixel; dividing per vertex and letting
-     * D3D11 interpolate the result perspective-correctly bent the mirrored
-     * picture into chevrons over the floor's coarse triangles, so these
-     * draws go out with rhw 1 (screen-linear interpolation, the same depth). */
+    /* Marker 0xAF, for vertex programs lifted from DOA2.xbe (d2s_mirror.c).
+     * Bit 0 (t0_screen): DOA2U's floor program (0x7AF4E0: the floor
+     * reflections, the shimmer items): stage 0 is 2D-projective, (s, t) / q
+     * divided per pixel (NV2ACombinerState.t0_proj). Bit 1 (pos_w_clip; bit
+     * 0 implies it): the program's o[0].w is w, not 1/w as DOA3's programs
+     * write; an older XDK's epilogue divides only o[0].xyz (the floor
+     * program, the water program 0x7AF0F0). Taken as rhw, the near-plane
+     * clipper rebuilt clip space with W = 1/w and broke every triangle that
+     * reached the camera; the vertex build takes rhw = 1/o[0].w instead
+     * (2026-12-10). */
     int      t0_screen;
+    int      pos_w_clip;
 
     /* Viewport */
     float vp_offset[4];

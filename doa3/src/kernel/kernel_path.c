@@ -497,6 +497,10 @@ static int drive_dir(char letter, WCHAR *out)
     case 'T': tdata_dir(out, s_title_redirect != 0); return 1;
     case 'U': swprintf_s(out, MAX_PATH, L"%s\\UDATA\\%08x", s_e_dir, (unsigned)s_title_id); return 1;
     case 'E': wcscpy_s(out, MAX_PATH, s_e_dir); return 1;
+    /* 2026-12-20: HDD\\D_2U, DOA2 Ultimate's imported files, for the ADX
+     * partitions of its bgm.afs / voice.afs (game/recomp/d2s_audio.c). DOA3
+     * never names W:. */
+    case 'W': wcscpy_s(out, MAX_PATH, xbox_path_doa2u_dir()); return 1;
     case 'C': case 'F': case 'G': case 'X': case 'Y': case 'Z':
         swprintf_s(out, MAX_PATH, L"%s\\%c", s_hdd_dir, letter); return 1;
     default: return 0;

@@ -406,7 +406,10 @@ All of these are in QueryStageBoundaryAndDangerWalls 0x105380; the DOA3 counterp
   * lower: match >= 2 only, 7 sets at 0x440700 (points at 0x4405F0, 0x440638, 0x440678,
     0x440698, 0x4406B0, 0x4406C8, 0x4406E8). DOA3 takes the group for levels 2 / 3.
 * No damage floor. The stage falls are the danger. The lower id is in the 0x101B10 group
-  (WallSplatState 4 kept with no fall); that matters only to L5.
+  (WallSplatState 4 kept with no fall); that matters only to L5. Since 2026-12-20 the
+  converter writes its full 0x14 walls as DOA3's danger wall 0xC (STAGE_IMPORT_GUIDE
+  27.2), so a triggered splat on them is state 4 with DOA2U's danger damage, as DOA2U's
+  0x107550 gives it.
 * CheckSecondaryFallOverStage 0x101C00 and 0x101C70 have no Crimson case.
 * HandleStageFallThrowMoves 0x10EBE0 / CheckStageFallThrow 0x10BEC0: the stage-fall
   throws need a 0x21 wall in reach. Crimson has none, so those throws do not start here.

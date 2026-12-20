@@ -1369,23 +1369,33 @@ static void bb_draw(void)
  * turns z off for it: bz_late runs its part of the list with ZEnable 0. */
 static void screen_flash_draw(void)
 {
-    float d[3], l, c = d2s_u2f(MEM32(A_COS_HALF_FOV)), s;
-    int j;
     if (s_screen_flash == 0.0f) return;
-    for (j = 0; j < 3; j++) d[j] = d2s_target[j] - d2s_eye[j];
-    l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    if (l <= 0.0f) return;
-    s = c > 0.0f && c < 1.0f ? sqrtf(1.0f - c * c) : 0.38f;
+    /* 2026-12-12: DOA2U's 4:3 sizing (75 x 48 by sin(fov / 2) at 0.301)
+     * left parts of DOA3's screen bare: d2s_screen_quad sizes it from DOA3's
+     * view / projection instead */
+    if (!d2s_screen_quad(d2s_obj_at(0x5E))) return;
     d2s_set_blend(0x302, 1);
-    d2s_w = d2s_world;   /* DOA2U: the identity (DOA3's world is) */
-    d2s_w_translate(d2s_eye[0], d2s_eye[1], d2s_eye[2]);
-    d2s_w_translate(d[0] / l * 0.301f, d[1] / l * 0.301f, d[2] / l * 0.301f);
-    d2s_w_rot_y(d2s_yaw); d2s_w_rot_x((uint32_t)-(int32_t)d2s_pitch);
-    d2s_w_scale3(s, s, 1.0f);
-    d2s_w_scale3(75.0f, 48.0f, 1.0f);
     fx_put(0x5E, s_screen_flash);
     d2s_set_blend(0x302, 0x303);
     at_stage();
+}
+
+/* 2026-12-12 (user request, Burai Zenin only): the frame's clear colour is
+ * the live fog colour (0xA49788.., 0..255 floats; it follows the lightning's
+ * fog blend). DOA3's main loop clears with 0xA48CE0 (0xA6477) and zeroes
+ * it after (0xA6492), so this sets the next frame's clear. A colour another
+ * writer put there this frame (a screen flash, d2s_fx_screen_flash) stays. */
+static void clear_to_fog(void)
+{
+    uint32_t c = 0xFF000000u;
+    int i;
+    if (MEM32(0xA49780u) == 0u || MEM32(0xA48CE0u) != 0u) return;   /* fog off; taken */
+    for (i = 0; i < 3; i++) {
+        float v = MEMF(0xA49788u + 4u * (uint32_t)i);
+        uint32_t b = v == v && v > 0.0f ? (v >= 255.0f ? 255u : (uint32_t)(v + 0.5f)) : 0u;
+        c |= b << (16 - 8 * i);
+    }
+    MEM32(0xA48CE0u) = c;
 }
 
 /* ── Init (0x254750) ──────────────────────────────────────────────────── */
@@ -1512,6 +1522,7 @@ void bz_draw(int live)
     }
     if (live) lightning_update();
     lights_frame();
+    clear_to_fog();
     scenery_draw(live);
     if (first) prox_update();
     prox_draw();

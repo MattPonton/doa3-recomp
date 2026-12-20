@@ -1610,7 +1610,7 @@ static void events_poll(void)
     if (!d2s_live_fight() || MEM8(A_PAUSED) == 1) { memset(prev, 0, sizeof prev); return; }
     for (f = 0; f < 2; f++) {
         uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
-        uint8_t slam = MEM8(p + P_SLAM), splat = MEM8(p + P_SPLAT);
+        uint8_t slam = (uint8_t)d2s_slam_type(f), splat = MEM8(p + P_SPLAT);
         int w = -1;
         if ((slam && slam != prev[f][0]) || (splat && splat != prev[f][1]))
             w = doa2u_stage_wall_type2u(ST, 0, MEMF(p + P_X), MEMF(p + P_Z), 1.5f, NULL);

@@ -58,6 +58,7 @@ int  d2s_head_hit(int f);                    /* DOA2U 0x14A490 for the current i
 int  d2s_height(float x, float z, float *y); /* 0xDBE20 override: the stage's own SampleHeight, 1 when it gave one */
 int  d2s_replay(void);                       /* the KO replay is playing (phase 0x596A37 == 3) */
 int  d2s_live_fight(void);                   /* a fight frame (scene 1), not a replay */
+int  d2s_slam_type(int f);                  /* DOA2U's GroundSlamType: Player +0x62, or 4 at a strike's floor impact (d2s.c) */
 
 /* The relocated tables (the generated code reads them through these). */
 extern uint32_t g_stage_rows, g_sprite_rects, g_stage_cams, g_stage_rooms, g_i3dl2_rooms;
@@ -94,6 +95,10 @@ void d2s_tiers_frame(int live);        /* once a drawn frame (fall edges, stairs
 #define D2S_EV_SPLAT        0x03   /* WallSplatState (Player +0x40) became 1 */
 #define D2S_EV_OVER_WALL    0x04   /* WallSplatState became 4 (over the wall) */
 #define D2S_EV_WALL_THROW   0x05   /* the wall-throw splat trigger 0x9B2898 became non-zero */
+/* DOA2U's 0x105030 for fighter f: the nearest wall (any distance) was a
+ * fall-over type 0x14 / 0x15 / 0x26, so DOA2U's danger group keeps its slam
+ * into a wall (D2S_EV_SLAM_WALL is any wall's) */
+int d2s_slam_wall_kept2u(int f);
 /* GuestStage.replay: the bytes a stage keeps per replay frame */
 #define D2S_REPLAY_BYTES 32u
 
@@ -108,8 +113,17 @@ void d2s_points_draw(uint32_t tex, uint32_t data, uint32_t n);   /* n points of 
 void d2s_points_end(void);
 void d2s_points_size(float size);   /* the next draws' point size (as D2SPoints.size) */
 float d2s_point_scale(void);     /* DOA2U's 0.62 / fov */
+/* DOA2U's SetExtraEffectFunc (0x286B40): from the stage's draw, every frame;
+ * slot 0-5 run in DOA3's flush where DOA2U's FlushRenderQueue runs them
+ * (d2s.c "DOA2U's extra effects in DOA3's flush") */
+void d2s_extra_effect(int slot, void (*fn)(void));
+/* 0x17DF00: the object drawn there and then (DOA2U's DrawObjectEx 0x700),
+ * as DOA3's stages draw in their flush hooks */
+void d2s_draw_now(uint32_t id, float a);
 void d2s_late(void);          /* after the render list 0xAD8A78: the drawn stage's late effects */
 int d2s_current(void);        /* the imported stage in the slot being drawn, -1 none */
+void d2s_tex_type_2u(uint32_t stage, uint32_t rec);   /* after 0x17E410 (ESI the stage, EDI its record): DOA2U's texture types past DOA3's 11 (d2s_fx_texanim.c) */
+int d2s_current_doa2u_id(void);   /* its DOA2U STAGE_ID (the variant's), -1 none */
 unsigned d2s_slot_epoch(unsigned slot);   /* rollback.491: loads into the slot so far (any stage's) */
 int d2s_area(int s);          /* the stage's current area (DOA2U SubStageID) */
 void d2s_set_area(int s, int a);   /* a transition: the area's ground now (DOA3's tier bytes set), no Init */
@@ -206,6 +220,7 @@ extern uint32_t d2s_yaw, d2s_pitch;   /* 16-bit angles, 2U's sense */
 void d2s_fog_override(const uint32_t fog[8]);   /* rollback.487: the stage's fog for this frame (a flash in its draw), applied now and over SetStageFog's until the next frame */
 extern uint32_t d2s_roll;             /* rollback.487: the camera roll, 16-bit, 2U's sense (the active camera's +0x34) */
 void d2s_camera_update(void);
+int d2s_screen_quad(uint32_t obj);   /* 2026-12-12: d2s_w = a camera-facing matrix that makes obj (a centred quad) cover the screen (DOA2U 0x14A8A0 flash quads, sized from DOA3's view / projection); 0 none */
 int  d2s_sphere_visible(const float *w, float r);   /* TestSphereVisibility (2U 0x286880) */
 /* DOA2U's occlusion fade test (0x14B4D0 / 0x14B5E0) for one occluder of a
  * stage's dat ({.., +8 vertices, +0xC triangles, +0x10 centre, +0x1C radius},

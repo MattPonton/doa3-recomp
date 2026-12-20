@@ -2460,7 +2460,9 @@ static void lamps_reset(void)
     d2s_fx_render_flags(d2s_obj_at(0xF1), 1, 0);
     for (i = 0; i < 16; i++) {
         uint32_t a = xh(0x6F7450u + (uint32_t)i * 2u), b = xh(0x6F7470u + (uint32_t)i * 2u);
+        d2s_fx_set_tex_type(d2s_obj_at(a), 1, 9);   /* FUN_00286540: stage 0 MODULATE(texture, current) */
         obj_ambient(a, 0.0f, 0.0f, 0.0f, 1.0f);
+        d2s_fx_set_tex_type(d2s_obj_at(b), 1, 9);
         d2s_fx_render_flags(d2s_obj_at(b), 1, 0);
         obj_ambient(b, 0.0f, 0.0f, 0.0f, 1.0f);
     }

@@ -1514,25 +1514,28 @@ int g_costumes;        /* doa2u_imported(), cached by Imported() (rollback.480) 
 
 /* rollback.480: the costumes' two archives and the stages' (datahdd.afs,
  * DOA2U's Yozakura and Koku An): imported means all three are there. */
-int Imported() { g_costumes = doa2u_imported(); return g_costumes && doa2u_stage_imported(); }
+int Imported() { g_costumes = doa2u_imported(); return g_costumes && doa2u_stage_imported() && doa2u_audio_imported(); }   /* 2026-12-20: + music, voices */
 
 DWORD WINAPI Worker(LPVOID)
 {
     WCHAR file[MAX_PATH] = { 0 };
     OPENFILENAMEW ofn;
-    static const XisoWanted kAll[4] = {
+    static const XisoWanted kAll[6] = {
         { DOA2U_DISC_DIR "\\" DOA2U_HDD2_NAME, DOA2U_HDD2_SIZE, DOA2U_HDD2_FNV },
         { DOA2U_DISC_DIR "\\" DOA2U_DVD_NAME,  DOA2U_DVD_SIZE,  DOA2U_DVD_FNV },
         { DOA2U_DISC_DIR "\\" DOA2U_HDD_NAME,  DOA2U_HDD_SIZE,  DOA2U_HDD_FNV },   /* rollback.480 */
         { DOA2U_XBE_NAME, DOA2U_XBE_SIZE, DOA2U_XBE_FNV },   /* rollback.480: DOA2U's tables, read at run time */
+        { DOA2U_DISC_DIR "\\" DOA2U_BGM_NAME,   DOA2U_BGM_SIZE,   DOA2U_BGM_FNV },     /* 2026-12-20: Ray House's remixes (d2s_audio.c) */
+        { DOA2U_DISC_DIR "\\" DOA2U_VOICE_NAME, DOA2U_VOICE_SIZE, DOA2U_VOICE_FNV },   /* 2026-12-20: its announcer */
     };
     /* rollback.480: only what is missing, so costumes imported before the
      * stage was added take just datahdd.afs (267 MB) and DOA2.xbe */
-    XisoWanted want[4];
+    XisoWanted want[6];
     int nwant = 0;
     if (!doa2u_imported()) { want[nwant++] = kAll[0]; want[nwant++] = kAll[1]; }
     if (!doa2u_stage_archive_imported()) want[nwant++] = kAll[2];
     if (!doa2u_xbe_imported()) want[nwant++] = kAll[3];
+    if (!doa2u_audio_imported()) { want[nwant++] = kAll[4]; want[nwant++] = kAll[5]; }
     HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     memset(&ofn, 0, sizeof ofn);
     ofn.lStructSize = sizeof ofn;
@@ -1596,7 +1599,7 @@ void Draw()
         /* 1.0.4: once imported, the row removes them, asking first as Quit
          * does (red, the question, "< NO >" / "< YES >") */
         static const char kRemoveHelp[] =
-            "Deletes the imported DEAD OR ALIVE 2 ULTIMATE costumes and stages from storage (about 1 GB). "
+            "Deletes the imported DEAD OR ALIVE 2 ULTIMATE costumes, stages, music and voices from storage (about 1.4 GB). "
             "They stay in the game until it restarts.";
         if (online) {
             g_remove_confirm = 0;
@@ -1622,16 +1625,27 @@ void Draw()
         /* rollback.480: and the stage archive; with the costumes already
          * there, only the stage (267 MB) is copied */
         const bool costumes = g_costumes != 0;
+        /* 2026-12-20: costumes and stages already there: only DOA2U's music
+         * and voices (bgm.afs, voice.afs; Ray House's remixes and announcer) */
+        const bool audio_only = costumes && doa2u_stage_imported() && !doa2u_audio_imported();
+        if (audio_only) {
+            if (pm::Action("Import music and voices",
+                           "Imports DEAD OR ALIVE 2 ULTIMATE's music and voices from a valid DEAD OR ALIVE 2 ULTIMATE "
+                           "disc image, for the imported stages that play their own (Ray House's remixes and "
+                           "announcer). Requires 360 MB of free space in storage.",
+                           !online && st != PICKING && st != COPYING, value))
+                Start();
+        } else
         if (pm::Action(costumes ? "Import stage" : "Import costumes and stage",
                        costumes ?
                        "Imports THE YOZAKURA and KOKU AN stages from a valid DEAD OR ALIVE 2 ULTIMATE disc image. "
                        "The dip switches \"Add DOA2U's Yozakura to the stage list\" and \"Add DOA2U's Koku An "
-                       "to the stage list\" add them to the stage list. Requires 300 MB of free space in storage." :
+                       "to the stage list\" add them to the stage list. With DOA2U's music and voices: requires 650 MB of free space in storage." :
                        "Imports the playable costumes and THE YOZAKURA and KOKU AN stages from a valid DEAD OR "
                        "ALIVE 2 ULTIMATE disc image. The costumes are listed after your unlocked DEAD OR ALIVE 3 "
                        "costumes; the dip switches \"Add DOA2U's Yozakura to the stage list\" and \"Add DOA2U's "
                        "Koku An to the stage list\" add the stages. "
-                       "Requires 1.1 GB of free space in storage.",
+                       "With DOA2U's music and voices: requires 1.5 GB of free space in storage.",
                        !online && st != PICKING && st != COPYING, value))
             Start();
     }

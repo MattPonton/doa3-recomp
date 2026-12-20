@@ -9,6 +9,7 @@ extern uint32_t g_tier_partner, g_tier_partner_last;   /* rollback.487: g_abStag
 extern uint32_t g_sprite_rects;   /* rollback.480: g_awMenuSpriteRects (0x3049B8), relocatable (d2s.c) */
 extern uint32_t g_stage_envs, g_stage_env_last;   /* rollback.480: the stage sound bank table (0x303B48) and its last stage, relocatable (d2s.c) */
 extern uint32_t g_stage_cams;   /* rollback.480: the Stage Select cameras of stages 0x32+ (0x3EC910), relocated with Yozakura's (d2s.c) */
+uint32_t d2s_start_row(uint32_t id);   /* rollback.497: d2s.c, DOA3's start-position row for a stage id (DOA2U's for an imported stage) */
 extern int g_doa3_plus;   /* doa3pp.c: rollback.441, DEAD OR ALIVE 3++ running (its code changes below) */
 #include "debug_settings.h"
 #include <math.h>
@@ -119846,7 +119847,7 @@ loc_0007636B: ;
     goto loc_0007637C;
 
 loc_00076377: ;
-    esi = 0x303B60;
+    esi = d2s_start_row(LO8(eax));   /* rollback.497: an imported stage's DOA2U start row (d2s.c) */
 
 loc_0007637C: ;
     _fs2 = (uint32_t)(LO8(eax)); /* flag operand kept for a later jcc */
@@ -119971,7 +119972,7 @@ loc_0007636B: ;
     goto loc_0007637C;
 
 loc_00076377: ;
-    esi = 0x303B60;
+    esi = d2s_start_row(LO8(eax));   /* rollback.497: an imported stage's DOA2U start row (d2s.c) */
 
 loc_0007637C: ;
     _fs0 = (uint32_t)(LO8(eax)); /* flag operand kept for a later jcc */
@@ -131240,7 +131241,7 @@ loc_0007A7B9: ;
     goto loc_0007A7CA;
 
 loc_0007A7C5: ;
-    esi = 0x303B60;
+    esi = d2s_start_row(LO8(eax));   /* rollback.497: an imported stage's DOA2U start row (d2s.c) */
 
 loc_0007A7CA: ;
     _fs19 = (uint32_t)(LO8(eax)); /* flag operand kept for a later jcc */
@@ -131556,7 +131557,7 @@ loc_0007A7B9: ;
     goto loc_0007A7CA;
 
 loc_0007A7C5: ;
-    esi = 0x303B60;
+    esi = d2s_start_row(LO8(eax));   /* rollback.497: an imported stage's DOA2U start row (d2s.c) */
 
 loc_0007A7CA: ;
     _fs7 = (uint32_t)(LO8(eax)); /* flag operand kept for a later jcc */
@@ -132351,7 +132352,7 @@ loc_0007ACA7: ;
     goto loc_0007ACB8;
 
 loc_0007ACB3: ;
-    esi = 0x303B60;
+    esi = d2s_start_row(LO8(eax));   /* rollback.497: an imported stage's DOA2U start row (d2s.c) */
 
 loc_0007ACB8: ;
     _fs6 = (uint32_t)(LO8(eax)); /* flag operand kept for a later jcc */
@@ -137751,7 +137752,7 @@ loc_0007C509: ;
     goto loc_0007C51A;
 
 loc_0007C515: ;
-    esi = 0x303B60;
+    esi = d2s_start_row(LO8(eax));   /* rollback.497: an imported stage's DOA2U start row (d2s.c) */
 
 loc_0007C51A: ;
     _fs0 = (uint32_t)(LO8(eax)); /* flag operand kept for a later jcc */
@@ -137784,7 +137785,7 @@ void sub_0007C515(void)
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
 
 loc_0007C515: ;
-    esi = 0x303B60;
+    esi = d2s_start_row(LO8(eax));   /* rollback.497: an imported stage's DOA2U start row (d2s.c) */
     PUSH32(esp, 0); sub_001B7C48(); /* call 0x001B7C48 */
 
 loc_0007C51F: ;
@@ -137867,7 +137868,7 @@ loc_0007C548: ;
     goto loc_0007C559;
 
 loc_0007C554: ;
-    edx = 0x303B60;
+    edx = d2s_start_row(LO8(eax));   /* rollback.497: an imported stage's DOA2U start row (d2s.c) */
 
 loc_0007C559: ;
     SET_LO8(ecx, MEM8(0xC593F8));
@@ -137902,7 +137903,7 @@ void sub_0007C554(void)
     ebp = g_seh_ebp; /* fpo_leaf: inherit caller's frame */
 
 loc_0007C554: ;
-    edx = 0x303B60;
+    edx = d2s_start_row(LO8(eax));   /* rollback.497: an imported stage's DOA2U start row (d2s.c) */
     SET_LO8(ecx, MEM8(0xC593F8));
     if (CMP_B(LO8(ecx), MEM8(edx))) goto loc_0007C565; /* jb: below (unsigned <) */
 

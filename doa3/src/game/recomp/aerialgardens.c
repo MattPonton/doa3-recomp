@@ -229,9 +229,11 @@ static void tiers_build(void)
             T->jump_anchors[10].va = X_ANCHORS_C; T->jump_anchors[10].n = 4;
         }
         if (!up) { T->edges[1].va = X_EDGES_LOW; T->edges[1].n = 2; T->edges[1].kind = 1; }
-        /* DOA2U gives Aerial Gardens no stage-fall throws (no 0x21 walls,
-         * no row in 0x69EED8) */
-        T->cliff_throws_off = 0x3u;
+        /* rollback.497: DOA3's stage-fall throws stay on (the user: walls
+         * that should count as a cliff did not; gameplay defers to DOA3,
+         * guide 0.1). DOA2U itself gives Aerial Gardens none (no 0x21 walls,
+         * no row in 0x69EED8); its open edges 0x16 are DOA3's 0xE. */
+        T->cliff_throws_off = 0;
         d2s_tiers_set(k_stage_of[v], T);
     }
 }
@@ -318,13 +320,13 @@ static void rumble_frame(void)
  * else out, 0.1 a frame (1 on a camera cut). DOA2U leaves out a fighter
  * off the ground behind a wall (0x14B400 / FindNearestWallForFighter);
  * here off the ground (floor type over 14) is enough, as Koku An. ──── */
-static void occ_fades(int s, uint32_t base, int n, int area, int cut)
+static void occ_fades(int s, uint32_t base, int n, int area, int cut, uint32_t sec_k)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), dat = MEM32(0x5A0D74u + slot * 12u) /* rollback.491: the slot file's dat */, sec, nocc;
     float rate = cut ? 1.0f : 0.1f, fp[2][3];
     int use[2], p, i;
-    if (!dat || memcmp((const void *)XBOX_PTR(dat), "LNK", 4) || MEM32(dat + 8) < 3) return;
-    sec = dat + MEM32(dat + 0x10 + 2 * 4);
+    if (!dat || memcmp((const void *)XBOX_PTR(dat), "LNK", 4) || MEM32(dat + 8) <= sec_k) return;
+    sec = dat + MEM32(dat + 0x10 + sec_k * 4u);   /* rollback.496: the upper's occluders are section 2, the lower's section 3 (0x15BD70 reads dat +0xC) */
     nocc = MEM32(sec + 0x10);
     for (p = 0; p < 2; p++) {
         memcpy(fp[p], (const void *)XBOX_PTR(D2S_PLAYERS + (uint32_t)p * 0x68u + 4u), 12);
@@ -351,8 +353,10 @@ static uint32_t s_wcb_h, s_wcb_low;
 static float ag_water_height(float x, float z)
 {
     int s = d2s_current();
-    /* the upper's water is level at 1.045 (0x1567E0); the lower's is still the ground (TODO 0x160750) */
-    return s == D2S_AERIAL_DAY || s == D2S_AERIAL_NIGHT ? 1.045f : d2s_ground_height(x, z);
+    (void)x; (void)z;
+    /* level water: the upper's 0x1567E0 (1.045, DOA2.xbe 0x442BC0), the
+     * lower's 0x162DE0 (1.35, 0x442C4C; rollback.496, was the ground) */
+    return doa2u_xbe_f32(s == D2S_AERIAL_DAY || s == D2S_AERIAL_NIGHT ? 0x442BC0u : 0x442C4Cu);
 }
 static int ag_water_cell(float x, float z)
 {
@@ -725,8 +729,123 @@ static void up_14d2f0(int area, int mode)
         ex700(o, fd < 0 ? 1.0f : occ_a(U_FADES, fd));
     }
 }
-/* 0x152990: object 0xA5 (0x6E7AA8 pose; its ambient motion 0x153F20 is
- * not ported) under the stage's second lights 0x6E7920 */
+/* object 0xA5's wander (rollback.496): 0x1528D0 starts it, 0x153F20 moves
+ * it once a frame (not in the replay or while frozen). Its target
+ * (0x6E7A98) flies at 0x6E7AC8 inside a circle (centre 0x6E7A80, radius
+ * 0x6E7A90; y +-15 about the centre, bounced); leaving the circle it
+ * either bounces off it or turns along it (0x152CA0 / 0x152B00: where its
+ * line crosses the circle, the tangent there). The drawn pose 0x6E7AA8
+ * follows the target (Core::Math::Damp 0x2ECE0), 0x6E7AB8 its last step
+ * (the draw's heading), 0x6E7A94 the bank (DampAngle 0x2ED80). */
+#define A5_C   0x6E7A80u   /* the circle's centre */
+#define A5_R   0x6E7A90u
+#define A5_BANK 0x6E7A94u
+#define A5_T   0x6E7A98u   /* the target */
+#define A5_P   0x6E7AA8u   /* the drawn pose */
+#define A5_D   0x6E7AB8u   /* its last step */
+#define A5_V   0x6E7AC8u   /* the target's velocity */
+static void damp_f(uint32_t va, float target, float thr, float damp, float max_step)   /* 0x2ECE0 */
+{
+    float v = F(va), d = target - v, st;
+    if (damp == 0.0f || v == target) return;
+    if (d > thr) { st = (d - thr) / damp; if (st > max_step) st = max_step; else if (st < 0.0f) return; }
+    else if (d < -thr) { st = (d + thr) / damp; if (st > 0.0f) return; if (st < -max_step) st = -max_step; }
+    else return;
+    F(va) = v + st;
+}
+static void damp_angle(uint32_t va, int target, int thr, float damp, int max_step)   /* 0x2ED80 */
+{
+    int v = I32(va), d = (target - v) & 0xFFFF, k;
+    if (damp == 0.0f) return;
+    if (d != 0 && thr < d && d < 0x10000 - thr) {
+        k = (int)((float)(d <= 0x8000 ? d - thr : 0x10000 - d - thr) / damp);
+        if (k < 0) k = 0; else if (k > max_step) k = max_step;
+        v = d <= 0x8000 ? v + k : v - k;
+    }
+    I32(va) = v & 0xFFFF;
+}
+static void a5_init(void)   /* 0x1528D0 */
+{
+    int i;
+    F(A5_P) = -160.0f; F(A5_P + 4) = F(A5_C + 4); F(A5_P + 8) = -35.0f;
+    F(A5_T) = -160.0f; F(A5_T + 4) = F(A5_C + 4); F(A5_T + 8) = -35.0f;
+    F(A5_V) = 0.0f; F(A5_V + 4) = 0.05f; F(A5_V + 8) = 0.4f;
+    F(A5_D) = F(A5_D + 4) = F(A5_D + 8) = 0.0f;
+    I32(A5_BANK) = 0;
+    for (i = 0; i < 10; i++) { F(A5_T + 4) += 0.05f; F(A5_T + 8) += 0.4f; }
+}
+static void a5_step(int live)   /* 0x153F20 */
+{
+    static const float up[3] = { 0.0f, 1.0f, 0.0f };
+    static float s_hit[3], s_tan[3];   /* DOA2U leaves its stack's when the line misses */
+    float n[3], old[3], c[3], p[3], v[3], q[3], d[3], dn[3], r = F(A5_R), hv, a, b, k, disc, t, rel[3];
+    int ang;
+    if (frozen(live) || d2s_replay()) return;
+    d2s_v3_cross((const float *)P(A5_D), up, n);
+    d2s_v3_norm(n);
+    hv = sqrtf(F(A5_V) * F(A5_V) + F(A5_V + 8) * F(A5_V + 8));
+    k = hv > 0.0f ? sqrtf(F(A5_D + 8) * F(A5_D + 8) + F(A5_D) * F(A5_D)) / hv : 2.0f;
+    ang = k <= 1.0f ? (int)(acosf(k) * 10430.378f) : 0;
+    damp_angle(A5_BANK, (d2s_v3_dot(n, (const float *)P(A5_V)) > 0.0f ? 1 : -1) * ang, 0xB6, 16.0f, 0x71C);
+    memcpy(old, P(A5_P), 12);
+    damp_f(A5_P, F(A5_T), 0.1f, 64.0f, 0.5f);
+    damp_f(A5_P + 4, F(A5_T + 4), 0.1f, 64.0f, 0.5f);
+    damp_f(A5_P + 8, F(A5_T + 8), 0.1f, 64.0f, 0.5f);
+    F(A5_D) = F(A5_P) - old[0]; F(A5_D + 4) = F(A5_P + 4) - old[1]; F(A5_D + 8) = F(A5_P + 8) - old[2];
+    rel[0] = F(A5_T) - F(A5_C); rel[1] = F(A5_T + 4) - F(A5_C + 4); rel[2] = F(A5_T + 8) - F(A5_C + 8);
+    if (rel[1] < -15.0f || rel[1] > 15.0f) F(A5_V + 4) = -F(A5_V + 4);
+    F(A5_T + 4) += F(A5_V + 4);
+    if (sqrtf(rel[0] * rel[0] + rel[2] * rel[2]) < r) {
+        F(A5_T) += F(A5_V); F(A5_T + 4) += F(A5_V + 4); F(A5_T + 8) += F(A5_V + 8);
+        return;
+    }
+    p[0] = F(A5_T); p[1] = 0.0f; p[2] = F(A5_T + 8);
+    v[0] = F(A5_V); v[1] = 0.0f; v[2] = F(A5_V + 8);
+    c[0] = F(A5_C); c[1] = 0.0f; c[2] = F(A5_C + 8);
+    /* 0x152B00: the line p + t v on the circle, the crossing nearest p */
+    a = v[0] * v[0] + v[2] * v[2];
+    b = (v[0] * (p[0] - c[0]) + v[2] * (p[2] - c[2])) * 2.0f;
+    disc = b * b - ((p[2] - c[2]) * (p[2] - c[2]) + (p[0] - c[0]) * (p[0] - c[0]) - r * r) * a * 4.0f;
+    if (disc >= 0.0f && a > 0.0f) {
+        float sq = sqrtf(disc);
+        t = (sq - b) / (a * 2.0f);
+        s_hit[0] = p[0] + v[0] * t; s_hit[1] = 0.0f; s_hit[2] = p[2] + v[2] * t;
+        if (disc != 0.0f && (s_hit[0] - p[0]) * v[0] + (s_hit[2] - p[2]) * v[2] >= 0.0f) {
+            t = (-b - sq) / (a * 2.0f);
+            s_hit[0] = p[0] + v[0] * t; s_hit[2] = p[2] + v[2] * t;
+        }
+        s_tan[0] = -(s_hit[2] - c[2]); s_tan[1] = 0.0f; s_tan[2] = s_hit[0] - c[0];   /* 0x152CA0 */
+        d2s_v3_norm(s_tan);
+    }
+    q[0] = p[0] + v[0]; q[1] = 0.0f; q[2] = p[2] + v[2];
+    d[0] = q[0] - s_hit[0]; d[1] = 0.0f; d[2] = q[2] - s_hit[2];
+    memcpy(dn, d, 12); d2s_v3_norm(dn);
+    n[0] = c[0] - s_hit[0]; n[1] = 0.0f; n[2] = c[2] - s_hit[2];
+    d2s_v3_norm(n);
+    a = d2s_v3_dot(n, d);
+    if (d2s_v3_dot(n, dn) < 0.75f && (int)d2s_fx_rand() % 5 < 4) {
+        if (a >= 0.0f) {   /* back inside: on */
+            F(A5_T) = q[0]; F(A5_T + 8) = q[2];
+            return;
+        }
+        k = a * -2.0f;     /* off the circle */
+        q[0] += n[0] * k; q[2] += n[2] * k;
+        k = d2s_v3_dot(n, v) * -2.0f;
+        v[0] += n[0] * k; v[2] += n[2] * k;
+    } else {               /* along it */
+        float tq = d2s_v3_dot(s_tan, d), sg = tq > 0.0f ? 1.0f : -1.0f, tv, nv;
+        q[0] = n[0] * fabsf(tq) + s_hit[0] + s_tan[0] * fabsf(a) * sg;
+        q[2] = n[2] * fabsf(tq) + s_hit[2] + s_tan[2] * fabsf(a) * sg;
+        nv = d2s_v3_dot(n, v); tv = d2s_v3_dot(s_tan, v);
+        sg = tv > 0.0f ? 1.0f : -1.0f;
+        v[0] = n[0] * fabsf(tv) + s_tan[0] * fabsf(nv) * sg;
+        v[2] = n[2] * fabsf(tv) + s_tan[2] * fabsf(nv) * sg;
+    }
+    F(A5_V) = v[0]; F(A5_V + 8) = v[2];
+    F(A5_T) = q[0]; F(A5_T + 8) = q[2];
+}
+/* 0x152990: object 0xA5 at its pose under the stage's second lights
+ * 0x6E7920 */
 static void up_152990(void)
 {
     float h;
@@ -759,11 +878,11 @@ static D2SMat s_bb;   /* 0xE0DB40: the camera billboard (0x14C770) */
  * frame, 1 on a cut. ──────────────────────────────────────────────────── */
 #define U_CAMB 0x6E4798u
 #define X_BOX_TEST 0x17D380u
-static void camf_init(void)
+static void camf_init(uint32_t base, uint32_t n)   /* 0x14C810 / the lower's 0x159630 */
 {
     uint32_t i;
-    for (i = 0; i < 22; i++) {
-        uint32_t b = U_CAMB + i * 0x54u;
+    for (i = 0; i < n; i++) {
+        uint32_t b = base + i * 0x54u;
         float c[3];
         F(b + 0x50) = 1.0f;
         c[0] = F(b + 4); c[1] = F(b + 8) - F(b + 0x34); c[2] = F(b + 0xC);
@@ -775,7 +894,7 @@ static int camf_box(uint32_t b, const float *p)
     return F(b + 0x24) < p[0] && p[0] < F(b + 0x28) && F(b + 0x2C) < p[2] && p[2] < F(b + 0x30) &&
            p[1] < F(b + 8) && F(b + 8) - F(b + 0x34) < p[1];
 }
-static void camf_update(int area, int cut)
+static void camf_update(uint32_t base, uint32_t n, int area, int cut)   /* 0x14F5B0 / the lower's 0x15C1A0 */
 {
     static const float k_ndc[3][2] = { { 1.25f, -1.25f }, { -1.25f, -1.25f }, { 1.25f, 1.25f } };
     D2SMat vp, pr, inv;
@@ -792,8 +911,8 @@ static void camf_update(int area, int cut)
         if (!d2s_m_project(&inv, v, corner[k])) memcpy(corner[k], d2s_eye, 12);
     }
     for (f = 0; f < 2; f++) { shown[f] = d2s_fighter_shown(f); d2s_bone_pos(f, 0, bone[f]); }
-    for (i = 0; i < 22; i++) {
-        uint32_t b = U_CAMB + i * 0x54u;
+    for (i = 0; i < n; i++) {
+        uint32_t b = base + i * 0x54u;
         const float *pl = (const float *)P(b + 0x40);
         int flags = U8(b + 0x3C), hit = 0;
         float a;
@@ -1140,7 +1259,11 @@ static void bonelines_step(void)
  * the rings object 0x9F (0x14E950), the drops 0x6E7FFC {points, object},
  * their textures 0x6E8000, the points 0x6E7FD8. The third pool (0x14EBA0 /
  * 0x153130) has no spawner in DOA2.xbe: left out. ───────────────────── */
-#define AG_WATER_Y 1.045f
+/* rollback.496: the lower's basin runs the same system (0x160750 calls
+ * 0x154950 / 0x14ED90; its Init 0x14E950(slot, 0xBD), 0x14ECF0(0x6EB368,
+ * 0x6EB36C), the water 0x162DE0): what differs is here */
+static struct { float y; int stage; uint32_t ring_obj, drop_objs, drop_tex; } s_spl;
+#define AG_WATER_Y (s_spl.y)
 #define X_SPL_BONES 0x6E7FF4u
 #define X_DROP_OBJS 0x6E7FFCu
 #define X_DROP_TEX  0x6E8000u
@@ -1152,7 +1275,7 @@ static AgRing s_ring[100];
 static AgDrop s_drop[200];
 static uint32_t s_pts_buf;
 static int wet(int t) { return t == 6 || t == 9 || t == 5; }
-static int floor_up(float x, float z) { return doa2u_stage_floor_type(D2S_AERIAL_DAY, d2s_area(D2S_AERIAL_DAY), x, z); }
+static int floor_up(float x, float z) { return doa2u_stage_floor_type(s_spl.stage, d2s_area(s_spl.stage), x, z); }
 static void rings_spawn(const float *c)
 {
     int n;
@@ -1312,7 +1435,7 @@ static void rings_draw(void)
         d2s_w_rh(&s_bb);
         d2s_w_rot_z((uint32_t)(int32_t)r->rot & 0xFFFFu);
         d2s_w_scale3(r->s, r->sy * r->s, 1.0f);
-        additive(0x9F, r->a);
+        additive(s_spl.ring_obj, r->a);
     }
     at_stage();
 }
@@ -1336,7 +1459,7 @@ static void drops_draw(void)
                 d2s_w_translate(d->p[0], d->p[1], d->p[2]);
                 d2s_w_rh(&s_bb);
                 d2s_w_scale3(d->s, d->s, 1.0f);
-                additive(U16(X_DROP_OBJS + (uint32_t)t * 2u), d->a);
+                additive(U16(s_spl.drop_objs + (uint32_t)t * 2u), d->a);
             }
         }
         if (n) {
@@ -1347,7 +1470,7 @@ static void drops_draw(void)
             pt.size = p[0] * f; pt.a = p[1]; pt.b = p[2]; pt.c = p[3]; pt.max = p[4]; pt.min = p[5];
             pt.src = 0x302; pt.dst = 1; pt.tex_colour = 1;
             d2s_points_begin(&pt);
-            d2s_points_draw(d2s_tex_at(U16(X_DROP_TEX + (uint32_t)t * 2u)), s_pts_buf, n);
+            d2s_points_draw(d2s_tex_at(U16(s_spl.drop_tex + (uint32_t)t * 2u)), s_pts_buf, n);
             d2s_points_end();
         }
     }
@@ -1366,41 +1489,47 @@ static void drops_draw(void)
 #define N_MIST_BOX 11
 #define N_MIST 75
 typedef struct { float p[3], v[3]; int32_t rot; float s, a, age; int16_t fade; uint8_t box; } AgMist;
-static AgMist s_mist[5][N_MIST];
-static int16_t s_mist_head[5];
-static uint8_t s_mist_hidden[N_MIST_BOX];
+/* rollback.496: a set of boxes and its pools; the lower runs 0x151D30 /
+ * 0x1518B0 on its own 6 boxes (0x6E9600) and draws with the fade 0x159E20 */
+typedef struct {
+    uint32_t boxes; int nbox;
+    AgMist m[5][N_MIST];
+    int16_t head[5];
+    uint8_t hidden[N_MIST_BOX];
+} AgMistSet;
+static AgMistSet s_mist_up = { X_MIST, N_MIST_BOX }, s_mist_low = { 0x6E9600u, 6 };
 static uint32_t efc_obj(unsigned k) { (void)k; return 0; }   /* TODO core: d2s_efc_obj */
-static void mist_reset(void)
+static void mist_reset(AgMistSet *ms)
 {
     int k, i;
     for (k = 0; k < 5; k++) {
-        s_mist_head[k] = 0;
-        for (i = 0; i < N_MIST; i++) { memset(&s_mist[k][i], 0, sizeof(AgMist)); s_mist[k][i].age = -1.0f; }
+        ms->head[k] = 0;
+        for (i = 0; i < N_MIST; i++) { memset(&ms->m[k][i], 0, sizeof(AgMist)); ms->m[k][i].age = -1.0f; }
     }
 }
-static void mist_spawn(int live)   /* 0x151D30 */
+static void mist_spawn(AgMistSet *ms, int live)   /* 0x151D30 */
 {
     float st = d2s_time_step();
     int i;
-    for (i = 0; i < N_MIST_BOX; i++) {
-        uint32_t r = X_MIST + (uint32_t)i * 0x6Cu;
+    for (i = 0; i < ms->nbox; i++) {
+        uint32_t r = ms->boxes + (uint32_t)i * 0x6Cu;
         int pool = I8(r + 0x52) & 3, h;
         float t, p[3];
         AgMist *m;
         if (I8(r + 0x64) >= 0) {
             int vis = d2s_sphere_visible((const float *)P(r + 0x54), F(r + 0x60));
-            s_mist_hidden[i] = (uint8_t)!vis;
+            ms->hidden[i] = (uint8_t)!vis;
             if (!vis) continue;
-        } else s_mist_hidden[i] = 0;
+        } else ms->hidden[i] = 0;
         if (U32(r + 0x68) || frozen(live)) continue;   /* no box has a test in DOA2.xbe */
         if (!(d2s_rndf() < F(r + 0x4C) * st)) continue;
         t = d2s_rndf();
         p[0] = F(r) + (F(r + 0x10) - F(r)) * t;
         p[1] = F(r + 4) + (F(r + 0x14) - F(r + 4)) * t;
         p[2] = F(r + 8) + (F(r + 0x18) - F(r + 8)) * t;
-        h = (s_mist_head[pool] + 1) % N_MIST;   /* 0x14DA80 */
-        s_mist_head[pool] = (int16_t)h;
-        m = &s_mist[pool][h];
+        h = (ms->head[pool] + 1) % N_MIST;   /* 0x14DA80 */
+        ms->head[pool] = (int16_t)h;
+        m = &ms->m[pool][h];
         memcpy(m->p, p, 12);
         m->v[0] = F(r + 0x20); m->v[1] = F(r + 0x24); m->v[2] = F(r + 0x28);
         m->rot = (int32_t)(d2s_fx_rand() & 0xFFFFu);
@@ -1411,16 +1540,16 @@ static void mist_spawn(int live)   /* 0x151D30 */
         m->age = 0.0f;
     }
 }
-static void mist_move(int live)   /* 0x1518B0 */
+static void mist_move(AgMistSet *ms, int live)   /* 0x1518B0 */
 {
     float st = d2s_time_step();
     int k, i;
     if (frozen(live)) return;
     for (k = 0; k < 5; k++)
         for (i = 0; i < N_MIST; i++) {
-            AgMist *m = &s_mist[k][i];
-            uint32_t r = X_MIST + (uint32_t)m->box * 0x6Cu;
-            if (!(m->age >= 0.0f) || s_mist_hidden[m->box] >= 1) continue;
+            AgMist *m = &ms->m[k][i];
+            uint32_t r = ms->boxes + (uint32_t)m->box * 0x6Cu;
+            if (!(m->age >= 0.0f) || ms->hidden[m->box] >= 1) continue;
             m->age += st;
             m->p[0] += m->v[0] * st; m->p[1] += m->v[1] * st; m->p[2] += m->v[2] * st;
             m->rot += (int32_t)(st * 182.04445f);
@@ -1430,17 +1559,21 @@ static void mist_move(int live)   /* 0x1518B0 */
             if (m->p[1] < F(r + 0x48) || m->a < 0.025f) m->age = -1.0f;
         }
 }
-static void mist_draw(void)   /* 0x14DB30 */
+/* 0x14DB30 with the fade callback: the upper's 0x14DCD0 (fades 0-7: the
+ * camera fade 0x6E5064), the lower's 0x159E20 (case 0: 0x6E91EC; the other
+ * cases read the fall-camera flag 0xE141C4: here 0x6E91EC too) */
+static void mist_draw(AgMistSet *ms, int lower)
 {
     uint32_t spr = efc_obj(81);
     int k, i;
     if (!spr) return;
     for (k = 0; k < 5; k++)
         for (i = 0; i < N_MIST; i++) {
-            const AgMist *m = &s_mist[k][i];
-            uint32_t r = X_MIST + (uint32_t)m->box * 0x6Cu;
-            float fade = m->fade >= 0 && m->fade <= 7 ? F(0x6E5064u) : 1.0f, in = (float)I16(r + 0x50);
-            if (!(0.0f < m->age) || s_mist_hidden[m->box] >= 1 || !(0.0f < fade)) continue;
+            const AgMist *m = &ms->m[k][i];
+            uint32_t r = ms->boxes + (uint32_t)m->box * 0x6Cu;
+            float fade = lower ? (m->fade >= 0 && m->fade <= 5 ? F(0x6E91ECu) : 1.0f)
+                               : (m->fade >= 0 && m->fade <= 7 ? F(0x6E5064u) : 1.0f), in = (float)I16(r + 0x50);
+            if (!(0.0f < m->age) || ms->hidden[m->box] >= 1 || !(0.0f < fade)) continue;
             d2s_w = d2s_world;
             d2s_w_translate(m->p[0], m->p[1], m->p[2]);
             d2s_w_rh(&s_bb);
@@ -1560,11 +1693,12 @@ static void up_ses(int live)
 static void up_load(int v)
 {
     (void)v;
+    a5_init();                                                                /* 0x1528D0 */
     if (!s_wcb_h) s_wcb_h = d2s_guest_fn_f(ag_water_height);
     if (!s_wcb_low) s_wcb_low = d2s_guest_fn_i(ag_water_cell);
     d2s_fx_water_init(s_wcb_h, s_wcb_low, 0);
     rflags(0x3E, 1); rflags(0x3F, 1); rflags(0x40, 1); rflags(0x41, 1); rflags(0x95, 1);   /* 0x151730 */
-    camf_init();                                                                             /* 0x14C810 */
+    camf_init(U_CAMB, 22);                                                                   /* 0x14C810 */
     up_cyl_init();
     up_spin_init();
     swing_load(); swing_init();   /* 0x14DCF0, 0x14DD70 */
@@ -1580,7 +1714,7 @@ static void up_round(void)
     for (i = 0; i < 26; i++) F(U_FADES + 4u + i * 16u) = 1.0f;
     s_rumble_t = -1;
     splash_reset();
-    mist_reset();
+    mist_reset(&s_mist_up);
     s_land_seen[0] = s_land_seen[1] = 0;
 }
 static void up_hangs(int area, int live)
@@ -1600,20 +1734,21 @@ static void up_draw(int v, int live)
     d2s_w_translate(0.0f, 1.0f, 0.0f);
     s_stage = s_m0 = d2s_w;
     d2s_m_billboard(&s_bb);   /* 0x14C770 */
+    s_spl.y = ag_water_height(0.0f, 0.0f); s_spl.stage = s; s_spl.ring_obj = 0x9F; s_spl.drop_objs = X_DROP_OBJS; s_spl.drop_tex = X_DROP_TEX;
     lights_stage(s);
     bonelines_step();
     if (live) { rail_debris_step(); rumble_frame(); }
     if (area == 0) {
-        camf_update(area, cut);                       /* 0x14F5B0 */
+        camf_update(U_CAMB, 22, area, cut);           /* 0x14F5B0 */
         up_150f70(area);
-        if (live) occ_fades(s, U_FADES, 26, area, cut);   /* 0x14F970 */
+        if (live) occ_fades(s, U_FADES, 26, area, cut, 2);   /* 0x14F970 */
         hang_hits(live);
         if (live) hang_sway();
         hang_draw();
     } else {
-        if (live) occ_fades(s, U_FADES, 26, area, cut);
+        if (live) occ_fades(s, U_FADES, 26, area, cut, 2);
         up_14c880();
-        camf_update(area, cut);
+        camf_update(U_CAMB, 22, area, cut);
     }
     at_stage();
     rail_draw();                                    /* 0x1503A0 -> 0x14FE30 */
@@ -1647,9 +1782,10 @@ static void up_draw(int v, int live)
     d2s_apply_lights((const uint32_t *)(void *)P(0x6E7920u), 1);
     bird_draw();                                    /* 0x152640 */
     lights_stage(s);
-    up_152990();   /* its wander 0x153F20 / 0x152CA0 not ported: drawn where it starts */
-    mist_spawn(live);                               /* 0x151D30 */
-    mist_move(live);                                /* 0x1518B0 */
+    a5_step(live);                                  /* 0x153F20 */
+    up_152990();
+    mist_spawn(&s_mist_up, live);                   /* 0x151D30 */
+    mist_move(&s_mist_up, live);                    /* 0x1518B0 */
     up_14d830(live);
     up_ses(live);                                   /* 0x14F2F0 */
     up_edges(s, live);
@@ -1663,7 +1799,7 @@ static void up_draw(int v, int live)
     at_stage();
     ex700(0x17, 1.0f);
     up_151190();
-    mist_draw();
+    mist_draw(&s_mist_up, 0);
     up_14d2f0(area, 0);
     rings_draw();
     drops_draw();
@@ -1711,9 +1847,44 @@ static int ag_prop_collider(unsigned i, uint32_t out)
 }
 const D2SProps ag_props = { ag_prop_count, ag_prop_collider, NULL, NULL, 0 };
 
-/* ═══ the lower stage (day: 0x160750) ═══════════════════════════════════ */
+/* ═══ the lower stage (day: 0x160750) ═══════════════════════════════════
+ * rollback.496: the whole of 0x160750 (it drew only its scenery before):
+ * the camera fades 0x15C1A0, the pots 0x160240 / 0x15DB20 (and their
+ * pieces 0x15DE40 / 0x15AB10), the balcony and its break 0x15FAC0 /
+ * 0x15D1E0 / 0x160100 / 0x15D270, the upper railing seen from below and the
+ * arrival debris 0x15A4F0 / 0x15A580 / 0x15CFD0 / 0x15A7C0, the arrival SEs
+ * 0x15C610, the falling stones 0x15F200 / 0x15B9E0, the basin railing (rope)
+ * 0x15E010 / 0x15E6F0 / 0x15E960 and its debris 0x15B230 / 0x15ED30 /
+ * 0x15B4F0, the mist, the water's splashes, 0x15CA40, and the extra effects
+ * 0 (0x15F8F0), 1 (0x15F950), 3 (0x159520). */
 #define L_FADES 0x6E90B8u   /* 22 occlusion fades */
-#define L_CAMF  0x6E92A0u   /* 10 camera fades' alphas (0x159630 sets them 1) */
+#define L_CAMB  0x6E9250u   /* 10 camera fades (0x54 apart; 0x159630 init) */
+#define L_CAMF  0x6E92A0u   /* ... their alphas */
+#define L_OCC14 0x6E9218u   /* 14 s32 fade indexes copied by 0x15BD70's tail (to 0xE13F08) */
+#define L_BALC  0x6E9CA8u   /* g_abAerialGardensLowerBalcony: 4 x 0x2C {pos, rx +0x10, ry +0x14, rz +0x18, s16 camera fade +0x20, broken +0x24, 1.0 +0x28} */
+#define L_BALC_OBJS     0x6E9E0Cu   /* s16 {whole A, whole B, broken} */
+#define L_BALC_DEB_OBJS 0x6E9DF8u   /* 10 s16 */
+#define L_BALC_DEB_OFS  0x6E9D58u   /* 10 x 0x10 offsets in the piece's frame */
+#define L_ROPE   0x6EAEB0u   /* g_abAerialGardensLowerRailing: 14 x 0x30 {p0, p3, s16 fades +0x18 / +0x1A, s8 pieces +0x1C, broken +0x1E, a +0x20, b +0x24, va +0x28, vb +0x2C} */
+#define L_ROPE_K 0x6EAE98u   /* the sway's angle scale, damping, spring, coupling, the wind's gain */
+#define L_ROPE_C 0x6EB150u   /* the debris' centre x (+8 z) */
+#define L_POTS   0x6EA050u   /* 100 x 0x18 {pos, -, rot y +0x10, type +0x14, broken +0x15} */
+#define L_POT_WHOLE  0x6EA040u   /* s16 objects by type */
+#define L_POT_BROKEN 0x6EA048u
+#define L_POT_OFS    0x6EA9D8u   /* 8 x 0x10 the pieces' offsets */
+#define L_POT_SPEED  0x6EAA68u   /* 8 floats */
+#define L_POT_PIECES 0x6EAA58u   /* 8 s16 objects */
+#define L_ARR_OBJS   0x6E9B90u   /* 17 s16: the arrival debris */
+#define L_RAIL_UP    0x6E9A28u   /* 15 x 0x18 {pos, rot y +0x10, s32 the upper's railing piece +0x14} */
+#define L_MORPH      0x6E9888u   /* 2 groups x 3 x 0x40 {sphere, period +0x10, s16 t +0x14, s16 t2 +0x16, v +0x18} */
+#define L_MORPH_OBJS 0x6E9A08u
+#define L_FADE_A     0x6E91ECu   /* the stage's general fade (occlusion fade 0x13) */
+static void zbias(uint32_t v) { PUSH32(esp, v); PUSH32(esp, 0); sub_001DE390(); }   /* D3DDevice_SetRenderState_ZBias */
+static float l_cam(int i) { return i < 0 ? 1.0f : cam_a(L_CAMF, i); }
+static float l_occ14(int k) { int i = I32(L_OCC14 + (uint32_t)k * 4u); return i < 0 ? 1.0f : occ_a(L_FADES, i); }   /* 0xE13F08 + k * 4 */
+static int in_fall(int f) { return MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x50u) != 0; }   /* DOA2U's InStageFall (Fighter +0x54) */
+static int fall_camera(void) { return (in_fall(0) || in_fall(1)) && MEM8(A_TIER_DONE) != 0; }   /* DOA2U's camera 6 / 0x1B (dragonhill.c) */
+
 static void low_list_faded(uint32_t va, int n, int opaque702)
 {
     int i;
@@ -1730,14 +1901,39 @@ static float occ_min2(uint32_t a, uint32_t b)
     float x = occ_a(L_FADES, I16(a)), y = occ_a(L_FADES, I16(b));
     return y <= x ? y : x;
 }
-/* 0x15FB80 (its 0x15D8F0 not ported) */
+/* 0x15D8F0: objects 0x80 / 0x81 at 5 places (0x6E9E18, 0x18 apart {pos,
+ * rot +0x10, s16 camera fades +0x14 / +0x16}), objects 9 and 10 */
+static void low_15d8f0(void)
+{
+    float f1 = F(L_FADE_A), a, b;
+    uint32_t i;
+    for (i = 0; i < 5; i++) {
+        uint32_t e = 0x6E9E18u + i * 0x18u;
+        int ia = I16(e + 0x14), ib = I16(e + 0x16);
+        at_stage();
+        tr_vec((const float *)P(e));
+        d2s_w_rot_y(U32(e + 0x10));
+        a = ia < 0 ? 0.0f : cam_a(L_CAMF, ia);
+        b = ib < 0 ? 0.0f : cam_a(L_CAMF, ib);
+        a = (a > b ? a : b) * f1;
+        if (f1 < 1.0f) d2s_draw_alpha(0x80, a); else op(0x80);
+        opa(0x81, a);
+    }
+    at_stage();
+    opa(9, F(0x6E919Cu));
+    opa(10, F(0x6E911Cu) * F(0x6E919Cu));
+}
+/* 0x15FB80 */
 static void low_15fb80(int area)
 {
-    float f19 = F(0x6E91ECu), k;
+    float f19 = F(L_FADE_A), k;
     at_stage();
     opa(0x4E, f19);
     opa(area == 0 ? 0x4F : 0x50, F(0x6E90DCu) * f19);
-    opa(area == 0 ? 0xE : 0x11, f19);
+    low_15d8f0();
+    at_stage();
+    if (f19 < 1.0f) { if (area == 0) d2s_draw_alpha(0xE, f19); else op(0x11); }
+    else op(area == 0 ? 0xE : 0x11);
     opa((uint32_t)I16(0x6E9CA0u), f19);
     k = F(0x6E915Cu) * f19;
     opa(0x2E, k);
@@ -1772,7 +1968,7 @@ static void low_15a9c0(void)
         uint32_t v = 0x6E9E90u + i * 0x20u;
         at_stage();
         tr_vec((const float *)P(v));
-        d2s_w_rot_y(U32(v + 0x10u));
+        d2s_w_rot_y(U32(v + 0x10));
         op(0x42);
     }
     at_stage();
@@ -1811,6 +2007,940 @@ static void low_15a1e0(int area)
     a = area != 0 ? F(0x6E90FCu) : F(0x6E910Cu);
     opa(0x1E, a); opa(0x1F, a);
 }
+
+/* ── the arrival (0x15BB60): DOA2U counts the falls out of the basin (from
+ * TransitionID 4-6 or 8-10 to another: E13EE1) and flags the frame of one
+ * (E13EE2); the stage below is the same stage again, so the broken pieces
+ * move to the copy above (0x15ACD0, 0x15AFF0) and the balcony, pots and
+ * mists start whole. The phase is DOA3's transition (0xC59862). ───────── */
+static struct {
+    int ee1, ee2;          /* E13EE1 / E13EE2 */
+    int tid;               /* E13EE0 */
+    int phase, phase_t;    /* the transition seen, its frame (E13EF0) */
+    int faller;            /* E141C8 */
+    int jump_se;           /* the jumper's SE played this phase */
+} s_arr;
+
+/* ── the pots on the balcony (0x160240 / 0x15DCF0 / 0x15DE40 / 0x15AB10 /
+ * 0x15DB20): a fighter slamming into the ground (DOA2U GroundSlamType, DOA3
+ * Player +0x62) within 0.5 of a whole pot breaks it: 8 pieces, SE 0x82.
+ * DOA2U also breaks one under a fighter landing with some of its own
+ * animations (tables 0x6EA9B0 / 0x6EA9C4 / 0x6EA9CC, DOA2U AnimDefIds):
+ * DOA3's animations are not DOA2U's, so those are left out. ─────────── */
+typedef struct { float p[3], v[3]; int16_t rx, ry, drx, dry, piece; int8_t pot, state; } AgPiece;   /* 0x24 at *0xE13D34 */
+static AgPiece s_piece[64];
+static uint8_t s_rp_pot = 0xFF;
+static AgPiece *piece_alloc(void)   /* 0x15AA80 */
+{
+    int i;
+    for (i = 0; i < 64; i++) if (s_piece[i].state == 0) return &s_piece[i];
+    return &s_piece[d2s_fx_rand() & 63u];
+}
+static void pot_break(int k)   /* 0x160240's break: 0x15DCF0, SE 0x82 */
+{
+    uint32_t e = L_POTS + (uint32_t)k * 0x18u;
+    float x = F(e), z = F(e + 8), q[4];
+    int i;
+    for (i = 0; i < 8; i++) {
+        AgPiece *pc = piece_alloc();
+        uint32_t o = L_POT_OFS + (uint32_t)i * 0x10u;
+        pc->state = 1;
+        pc->p[0] = F(o) + x;
+        pc->p[2] = F(o + 8) + z;
+        pc->p[1] = d2s_ground_height(pc->p[0], pc->p[2]) + F(o + 4);
+        pc->v[0] = (0.5f - d2s_rndf()) * 0.01f;
+        pc->v[2] = (0.5f - d2s_rndf()) * 0.01f;
+        pc->v[1] = (d2s_rndf() * 0.03f + 0.02f) * F(L_POT_SPEED + (uint32_t)i * 4u);
+        pc->rx = pc->ry = 0;
+        pc->drx = (int16_t)((int)d2s_fx_rand() % 0x71C - 0x38E);
+        pc->dry = (int16_t)((int)d2s_fx_rand() % 0x71C - 0x38E);
+        pc->piece = (int16_t)i;
+        pc->pot = (int8_t)k;
+    }
+    q[0] = x; q[1] = d2s_ground_height(x, z); q[2] = z; q[3] = 0.0f;
+    d2s_se_trigger(0x82, q);
+    U8(e + 0x15) = 1;
+    s_rp_pot = (uint8_t)k;
+}
+static void pots_reset(void)   /* 0x15DAC0 */
+{
+    uint32_t k;
+    for (k = 0; k < 100; k++) U8(L_POTS + k * 0x18u + 0x15u) = 0;
+    for (k = 0; k < 64; k++) s_piece[k].state = 0;
+}
+static void pots_hits(int live)
+{
+    int f, k;
+    if (!live || d2s_replay() || !d2s_live_fight() || MEM8(A_PAUSED) == 1) return;
+    for (f = 0; f < 2; f++) {
+        uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
+        if (!d2s_fighter_shown(f) || !d2s_slam_type(f)) continue;
+        for (k = 0; k < 100; k++) {
+            uint32_t e = L_POTS + (uint32_t)k * 0x18u;
+            if (U8(e + 0x15)) continue;
+            if (fabsf(MEMF(p + 4u) - F(e)) < 0.5f && fabsf(MEMF(p + 0xCu) - F(e + 8)) < 0.5f) pot_break(k);
+        }
+    }
+}
+static void pieces_move(int live)   /* 0x15DE40 */
+{
+    float st = d2s_time_step();
+    int i;
+    if (frozen(live)) return;
+    for (i = 0; i < 64; i++) {
+        AgPiece *pc = &s_piece[i];
+        float g;
+        if (!pc->state) continue;
+        if (!(pc->pot < 0 || (pc->pot < 100 && U8(L_POTS + (uint32_t)pc->pot * 0x18u + 0x15u)))) { pc->state = 0; continue; }
+        pc->p[0] += pc->v[0] * st; pc->p[1] += pc->v[1] * st; pc->p[2] += pc->v[2] * st;
+        pc->rx = (int16_t)(pc->rx + (int16_t)(int)((float)pc->drx * st));
+        pc->ry = (int16_t)(pc->ry + (int16_t)(int)((float)pc->dry * st));
+        g = d2s_ground_height(pc->p[0], pc->p[2]);
+        if (g + 0.01f <= pc->p[1]) { if (pc->state > 0) pc->v[1] -= st * 0.00272f; continue; }
+        if (pc->v[1] < 0.0f) { pc->v[1] *= -0.5f; if (pc->state < 0x40) pc->state++; }
+        if ((pc->v[1] > 0.0f && pc->v[1] < 0.0025f) || pc->state > 0x3F) {
+            pc->v[0] = pc->v[1] = pc->v[2] = 0.0f;
+            pc->drx = pc->dry = 0;
+            pc->rx = (int16_t)((d2s_fx_rand() & 1u) ? 0 : 0x8000);
+            pc->state = -1;
+        }
+    }
+}
+static void pieces_draw(int area)   /* 0x15AB10 (DOA2U batches them by piece) */
+{
+    int i;
+    if (area != 0) return;
+    for (i = 0; i < 64; i++) {
+        const AgPiece *pc = &s_piece[i];
+        if (!pc->state) continue;
+        d2s_w = d2s_world;
+        d2s_w_translate(pc->p[0], pc->p[1], pc->p[2]);
+        d2s_w_rot_y((uint32_t)(int32_t)pc->ry & 0xFFFFu);
+        d2s_w_rot_x((uint32_t)(int32_t)pc->rx & 0xFFFFu);
+        op(U16(L_POT_PIECES + (uint32_t)(pc->piece & 7) * 2u));
+    }
+    at_stage();
+}
+static void pots_draw(int area)   /* 0x15DB20: from the basin only in the fall's shots */
+{
+    float a = F(L_FADE_A);
+    uint32_t k;
+    if (area != 0 && !fall_camera()) return;
+    for (k = 0; k < 100; k++) {
+        uint32_t e = L_POTS + k * 0x18u, t = U8(e + 0x14) & 3u;
+        at_stage();
+        tr_vec((const float *)P(e));
+        d2s_w_rot_y(U32(e + 0x10));
+        opa((uint32_t)I16((U8(e + 0x15) ? L_POT_BROKEN : L_POT_WHOLE) + t * 2u), a);
+    }
+    at_stage();
+}
+
+/* ── the balcony (0x15FCE0 / 0x15D580 / 0x15D270): a fighter falling over
+ * its edge (WallSplatState 4, D2S_EV_OVER_WALL) in area 0 breaks the piece
+ * nearest its wall point: 10 pieces thrown, SE 0x7C, rumble 0x2B6. One
+ * piece is broken at a time (the replay's +0x48). ─────────────────────── */
+typedef struct { float p[3], v[3]; int32_t rx, ry, drx, dry; float life; float age; uint32_t obj; } AgDebris;
+static AgDebris s_bdeb[10];
+static int s_balc_on, s_balc_piece = -1;   /* E141A8, the broken piece */
+static uint8_t s_rp_balc = 0xFF;
+static void balc_reset(void)   /* 0x15A8E0 */
+{
+    int i;
+    for (i = 0; i < 4; i++) { U32(L_BALC + (uint32_t)i * 0x2Cu + 0x24u) = 0; F(L_BALC + (uint32_t)i * 0x2Cu + 0x28u) = 1.0f; }
+    for (i = 0; i < 10; i++) { s_bdeb[i].obj = (uint32_t)I16(L_BALC_DEB_OBJS + (uint32_t)i * 2u); s_bdeb[i].age = -1.0f; }
+    s_balc_on = 0;
+    s_balc_piece = -1;
+}
+static void balc_rot(uint32_t e)
+{
+    d2s_m_ident(&d2s_w);
+    d2s_w_rot_z(U32(e + 0x18)); d2s_w_rot_y(U32(e + 0x14)); d2s_w_rot_x(U32(e + 0x10));
+}
+static void balc_debris(int piece)   /* 0x15D580 */
+{
+    uint32_t e = L_BALC + (uint32_t)piece * 0x2Cu;
+    float dir[3] = { 0.0f, 0.0f, 1.0f }, q[4];
+    D2SMat r;
+    int i;
+    push_w();
+    balc_rot(e);
+    r = d2s_w;
+    d2s_m_dir(&r, dir, dir);
+    d2s_v3_norm(dir);
+    s_balc_on = 1;
+    for (i = 0; i < 10; i++) {
+        AgDebris *d = &s_bdeb[i];
+        float off[3];
+        d2s_m_point(&r, (const float *)P(L_BALC_DEB_OFS + (uint32_t)i * 0x10u), off);
+        d->p[0] = F(e) + off[0]; d->p[1] = F(e + 4) + off[1]; d->p[2] = F(e + 8) + off[2];
+        d->v[0] = ((d2s_rndf() - 0.5f) * 0.5f + dir[0]) * 0.05f;
+        d->v[1] = ((d2s_rndf() - 0.25f) * 0.1f + dir[1]) * 0.05f;
+        d->v[2] = (d2s_rndf() - 0.5f) * 0.025f + dir[2] * 0.05f;
+        d->rx = d->ry = 0;
+        d->drx = (int32_t)d2s_fx_rand() % 0xE38 - 0x71C;
+        d->dry = (int32_t)d2s_fx_rand() % 0xE38 - 0x71C;
+        d->life = 6.5f;
+        d->age = 0.0f;
+    }
+    pop_w();
+    q[0] = F(e); q[1] = F(e + 4) + 1.0f; q[2] = F(e + 8); q[3] = 0.0f;
+    d2s_se_trigger(0x7C, q);
+    s_rumble_t = 0;
+}
+static void balc_break_piece(int piece)
+{
+    if (piece < 0 || piece > 3) return;
+    s_balc_piece = piece;
+    balc_debris(piece);
+    s_rp_balc = (uint8_t)piece;
+}
+static void balc_break(int f)
+{
+    float q[3], best = 500.0f;
+    int i, pick = -1;
+    q[0] = MEMF(A_WALL_POINT + (uint32_t)f * 0x10u);
+    q[1] = MEMF(D2S_PLAYERS + (uint32_t)f * 0x68u + 8u);
+    q[2] = MEMF(A_WALL_POINT + (uint32_t)f * 0x10u + 8u);
+    for (i = 0; i < 4; i++) {
+        float l = d2s_v3_dist(q, (const float *)P(L_BALC + (uint32_t)i * 0x2Cu));
+        if (l < best) { best = l; pick = i; }
+    }
+    if (pick < 0) return;
+    balc_break_piece(pick);
+    fprintf(stderr, TAG " balcony piece %d broken by fighter %d\n", pick, f);
+    fflush(stderr);
+}
+static void balc_step(int live)   /* 0x15FCE0's flight */
+{
+    float st = d2s_time_step();
+    int i;
+    if (!s_balc_on || frozen(live)) return;
+    for (i = 0; i < 10; i++) {
+        AgDebris *d = &s_bdeb[i];
+        float g, y0;
+        if (d->age < 0.0f) continue;
+        if (d2s_replay() && st < 0.0f) { d->age = -1.0f; continue; }
+        d->life -= st * 0.05f;
+        if (d->life < 0.0f) { d->age = -1.0f; continue; }
+        if (d->p[1] + 1.0f < 4.0f) {
+            g = (d->p[0] < -7.25f || d->p[0] > 1.85f || d->p[2] < 0.915f || d->p[2] > 11.4f) ? 0.13f : 6.75f;
+            if (d->p[1] + 1.0f < g) {
+                int32_t k;
+                d->v[0] *= 0.5f; d->v[1] *= -0.35f; d->v[2] *= 0.5f;
+                k = (int32_t)((float)d->drx * -0.8f); d->drx = k - (int32_t)((float)k * -0.25f);
+                k = (int32_t)((float)d->dry * -0.8f); d->dry = k - (int32_t)((float)k * -0.25f);
+            }
+        }
+        y0 = d->p[1];
+        d->p[0] += d->v[0] * st; d->p[1] += d->v[1] * st; d->p[2] += d->v[2] * st;
+        d->rx += (int32_t)((float)d->drx * st);
+        d->ry += (int32_t)((float)d->dry * st);
+        d->v[1] -= st * 0.00272f;
+        (void)y0;   /* DOA2U splashes a piece entering the basin (0x27CFF0): no DOA3 entry for it (docs) */
+        d->age += st;
+    }
+}
+static void balc_draw(void)   /* 0x15D270 */
+{
+    float k = l_occ14(11);   /* 0xE13F34 */
+    D2SMat rot;
+    int i;
+    d2s_set_blend(0x302, 0x303);
+    if (s_balc_on && s_balc_piece >= 0) {
+        push_w();
+        balc_rot(L_BALC + (uint32_t)s_balc_piece * 0x2Cu);
+        rot = d2s_w;
+        pop_w();
+        for (i = 0; i < 10; i++) {
+            const AgDebris *d = &s_bdeb[i];
+            if (d->age < 0.0f) continue;
+            at_stage();
+            d2s_w_translate(d->p[0], d->p[1], d->p[2]);
+            d2s_w_rh(&rot);
+            d2s_w_rot_x((uint32_t)d->rx & 0xFFFFu);
+            d2s_w_rot_y((uint32_t)d->ry & 0xFFFFu);
+            opa(d->obj, d->life);
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        uint32_t e = L_BALC + (uint32_t)i * 0x2Cu;
+        float a = l_cam(I16(e + 0x20)) * k;
+        U32(e + 0x24) = i == s_balc_piece;
+        at_stage();
+        tr_vec((const float *)P(e));
+        d2s_w_rot_z(U32(e + 0x18)); d2s_w_rot_y(U32(e + 0x14)); d2s_w_rot_x(U32(e + 0x10));
+        if (!U32(e + 0x24)) {
+            if (a < 1.0f) { d2s_draw_alpha((uint32_t)I16(L_BALC_OBJS), a); d2s_draw_alpha((uint32_t)I16(L_BALC_OBJS + 2u), k); }
+            else { op((uint32_t)I16(L_BALC_OBJS)); op((uint32_t)I16(L_BALC_OBJS + 2u)); }
+        } else opa((uint32_t)I16(L_BALC_OBJS + 4u), a);
+    }
+    at_stage();
+}
+/* 0x15A870: object 0xB3 at 11 places (0x6E9BB8, 0x14 apart {pos, rot}) */
+static void low_15a870(void)
+{
+    uint32_t i;
+    for (i = 0; i < 11; i++) {
+        uint32_t v = 0x6E9BB8u + i * 0x14u;
+        at_stage();
+        tr_vec((const float *)P(v));
+        d2s_w_rot_y(U32(v + 0x10));
+        op(0xB3);
+    }
+    at_stage();
+}
+/* 0x15AA20: object 0x42 at 9 places (0x6E9F68, 0x18 apart) */
+static void low_15aa20(void)
+{
+    uint32_t i;
+    for (i = 0; i < 9; i++) {
+        uint32_t v = 0x6E9F68u + i * 0x18u;
+        at_stage();
+        tr_vec((const float *)P(v));
+        d2s_w_rot_y(U32(v + 0x10));
+        op(0x42);
+    }
+    at_stage();
+}
+
+/* ── the arrival from the upper stage (0x15A4F0 / 0x15A580 / 0x15CFD0 /
+ * 0x15A7C0): during the transition the upper's railing is drawn above
+ * (object 0xA0, its broken pieces left out), and a faller who broke it
+ * (TransitionIDs 2-4, one of pieces 6-24 broken) brings 17 pieces down with
+ * them round the higher fighter ───────────────────────────────────────── */
+typedef struct { float p[3], v[3]; int32_t r[3], dr[3]; float a; int8_t hits; } AgArrDeb;
+static AgArrDeb s_adeb[17];
+static int s_adeb_on;   /* E141B8 */
+static int up_rail_broken(int k) { return k >= 0 && k < 0x1A && U32(U_RAIL + (uint32_t)k * 0x24u + 0x1Cu) != 0; }   /* 0x14CB10 */
+static void arr_debris_start(int tid)   /* 0x15A580 */
+{
+    int k, hi, lo, i;
+    float d[3];
+    s_adeb_on = 0;
+    if (tid < 2 || tid > 4) return;
+    for (k = 6; k <= 0x18 && !up_rail_broken(k); k++) ;
+    if (k > 0x18) return;
+    hi = MEMF(D2S_PLAYERS + 8u) <= MEMF(D2S_PLAYERS + 0x68u + 8u) ? 1 : 0;
+    lo = hi ^ 1;
+    d[0] = MEMF(D2S_PLAYERS + (uint32_t)hi * 0x68u + 4u) - MEMF(D2S_PLAYERS + (uint32_t)lo * 0x68u + 4u);
+    d[1] = 0.0f;
+    d[2] = MEMF(D2S_PLAYERS + (uint32_t)hi * 0x68u + 0xCu) - MEMF(D2S_PLAYERS + (uint32_t)lo * 0x68u + 0xCu);
+    d2s_v3_norm(d); d[0] *= 0.05f; d[2] *= 0.05f;
+    for (i = 0; i < 17; i++) {
+        AgArrDeb *a = &s_adeb[i];
+        uint32_t p = D2S_PLAYERS + (uint32_t)hi * 0x68u;
+        a->p[0] = (d2s_rndf() - 0.5f) * 2.0f + MEMF(p + 4u);
+        a->p[1] = (-1.0f - d2s_rndf() * 2.0f) + MEMF(p + 8u);
+        a->p[2] = (d2s_rndf() - 0.5f) * 2.0f + MEMF(p + 0xCu);
+        a->v[0] = (d2s_rndf() - 0.5f) * 0.075f + d[0];
+        a->v[1] = -0.05f;
+        a->v[2] = (d2s_rndf() - 0.5f) * 0.075f + d[2];
+        a->r[0] = (int32_t)(d2s_fx_rand() & 0xFFFFu); a->r[1] = (int32_t)(d2s_fx_rand() & 0xFFFFu); a->r[2] = (int32_t)(d2s_fx_rand() & 0xFFFFu);
+        a->dr[0] = (int32_t)d2s_fx_rand() % 0xE38 - 0x71C; a->dr[1] = (int32_t)d2s_fx_rand() % 0xE38 - 0x71C; a->dr[2] = (int32_t)d2s_fx_rand() % 0xE38 - 0x71C;
+        a->a = 1.0f;
+        a->hits = 0;
+    }
+    s_adeb_on = 1;
+}
+static void arr_debris_step(int live)   /* 0x15CFD0 */
+{
+    float st = d2s_time_step();
+    int i, k;
+    if (!s_adeb_on || frozen(live)) return;
+    for (i = 0; i < 17; i++) {
+        AgArrDeb *a = &s_adeb[i];
+        float g;
+        if (a->a < 0.0f) continue;
+        if (a->a < 0.05f || d2s_replay()) { a->a = -1.0f; continue; }
+        for (k = 0; k < 3; k++) a->r[k] += (int32_t)((float)a->dr[k] * st);
+        a->p[1] += a->v[1] * st;
+        a->p[0] += a->v[0] * st; a->p[2] += a->v[2] * st;
+        a->v[1] -= st * 0.00272f;
+        g = (a->p[0] < -7.25f || a->p[0] > 1.85f || a->p[2] < 0.915f || a->p[2] > 11.4f) ? 0.13f : 6.75f;
+        if (a->p[1] < g) {
+            a->v[1] *= -0.25f;
+            for (k = 0; k < 3; k++) a->dr[k] = (int32_t)d2s_fx_rand() % 0xE38 - 0x71C;
+            a->hits++;
+        }
+        if (a->hits >= 2) a->a *= 0.95f;
+    }
+}
+static void arr_debris_draw(void)   /* 0x15A7C0 */
+{
+    int i;
+    if (!s_adeb_on) return;
+    for (i = 0; i < 17; i++) {
+        const AgArrDeb *a = &s_adeb[i];
+        if (!(a->a > 0.0f)) continue;
+        at_stage();
+        tr_vec(a->p);
+        d2s_w_rot_z((uint32_t)a->r[2] & 0xFFFFu);
+        d2s_w_rot_x((uint32_t)a->r[0] & 0xFFFFu);
+        d2s_w_rot_y((uint32_t)a->r[1] & 0xFFFFu);
+        opa((uint32_t)I16(L_ARR_OBJS + (uint32_t)i * 2u), a->a);
+    }
+    at_stage();
+}
+static void low_15a4f0(void)   /* the upper's railing over the arrival */
+{
+    uint32_t i;
+    if (!MEM8(A_TIER_DONE)) return;
+    for (i = 0; i < 15; i++) {
+        uint32_t e = L_RAIL_UP + i * 0x18u;
+        int k = I32(e + 0x14);
+        if (k >= 0 && up_rail_broken(k)) continue;
+        at_stage();
+        tr_vec((const float *)P(e));
+        d2s_w_rot_y(U32(e + 0x10));
+        op(0xA0);
+    }
+    at_stage();
+}
+/* ProcessAerialGardensLowerTransitionSE 0x15C610: on the transition's
+ * second frame the faller's SE at its bone 0 (0x85 onto the balcony, TIDs
+ * 2 / 3 / 7; else 0x87) and, once the other fighter is jumping down, the
+ * jumper's (0x86 / 0x88; DOA3's jump starts later than DOA2U's). Records
+ * 0x78-0x7B (the ambience) are kept on. Bass's throw splash 0x84 (0x27FE10)
+ * has no DOA3 move: left out (ISLAND_PORT.md 10). */
+static void arr_ses(int live)
+{
+    uint32_t r;
+    int f, j, onto;
+    if (frozen(live)) return;
+    for (r = 0x78; r <= 0x7B; r++) d2s_se_resume(r);
+    if (!s_arr.phase) return;
+    onto = s_arr.tid == 2 || s_arr.tid == 3 || s_arr.tid == 7;
+    f = s_arr.faller; j = f ^ 1;
+    if (s_arr.phase_t == 1 && in_fall(f)) {
+        float b[3];
+        d2s_bone_pos(f, 0, b);
+        d2s_se_trigger(onto ? 0x85 : 0x87, b);
+    }
+    if (!s_arr.jump_se && s_arr.phase_t >= 1 && in_fall(j)) {
+        float b[3];
+        d2s_bone_pos(j, 0, b);
+        d2s_se_trigger(onto ? 0x86 : 0x88, b);
+        s_arr.jump_se = 1;
+    }
+}
+
+/* ── the falling stones (ProcessAerialGardensLowerFallingStones 0x15F200,
+ * 0x15F020, 0x15B9E0): in area 0, 10 stones fall from the cliff and bounce
+ * on the stone ground (dat section 2, its own height scale 256; DOA2U swaps
+ * it in for the frame through 0x144850 / 0x144890); a burst 1 in 1800
+ * frames, 1 in 60 while the camera shakes (0x350E0) ───────────────────── */
+typedef struct { float p[3], v[3], s[3]; int32_t r[3], dr[3]; int8_t hits; uint8_t alive, shown; } AgStone;
+static AgStone s_stone[10];
+static int s_stone_next;   /* E13D28 */
+static float stone_ground(float x, float z, float *n)   /* SampleHeight / 0x145240 on section 2 */
+{
+    uint32_t sec = d2s_fx_dat_section(2), g;
+    const float cell = 0.25f, min_x = -8.25f, min_z = 0.0f, ref = 4.09f, sc = 1.0f / 256.0f;
+    const uint32_t cx = 0x41u, cz = 0x46u;
+    float fx, fz, h00, h01, h10, h11, y;
+    int ix, iz;
+    uint32_t o;
+    if (!sec) { if (n) { n[0] = 0.0f; n[1] = 1.0f; n[2] = 0.0f; } return -100.0f; }
+    g = sec + MEM32(sec);
+    ix = (int)((x - min_x) / cell); iz = (int)((z - min_z) / cell);
+    if (ix < 0) ix = 0;
+    if (iz < 0) iz = 0;
+    if ((uint32_t)ix + 1u >= cx) ix = (int)cx - 2;
+    if ((uint32_t)iz + 1u >= cz) iz = (int)cz - 2;
+    fx = (x - ((float)ix * cell + min_x)) / cell;
+    fz = (z - ((float)iz * cell + min_z)) / cell;
+    o = (uint32_t)ix * cz + (uint32_t)iz;
+#define SH(k) ((float)(MEM16(g + 2u * (k)) & 0xFFFu) * sc)
+    h00 = SH(o); h01 = SH(o + 1u); h10 = SH(o + cz); h11 = SH(o + cz + 1u);
+#undef SH
+    y = (1.0f - fz) * (1.0f - fx) * h00 + fz * (1.0f - fx) * h01 + (1.0f - fz) * fx * h10 + fz * fx * h11 + ref + 1.0f;
+    if (n) {
+        float dx = ((h10 - h00) * (1.0f - fz) + (h11 - h01) * fz) / cell, dz = ((h01 - h00) * (1.0f - fx) + (h11 - h10) * fx) / cell;
+        n[0] = -dx; n[1] = 1.0f; n[2] = -dz;
+        d2s_v3_norm(n);
+    }
+    return y;
+}
+static void stones_burst(void)   /* 0x15F020 */
+{
+    int i;
+    for (i = 0; i < 10; i++) {
+        int k = (s_stone_next + i) % 10;
+        AgStone *t = &s_stone[k];
+        float cx = s_arr.ee1 ? 5.0f : 3.485f, cy = s_arr.ee1 ? 17.25f : 16.3f, cz = s_arr.ee1 ? 9.235f : 8.835f, c, sn, sc;
+        if (t->alive) continue;
+        s_stone_next = (s_stone_next + 1) % 10;
+        c = d2s_fx_cos16((int32_t)(d2s_fx_rand() & 0xFFFFu));
+        t->p[0] = d2s_rndf() * c + cx;
+        t->p[1] = d2s_rndf() * 0.25f + cy;
+        sn = d2s_fx_sin16((int32_t)(d2s_fx_rand() & 0xFFFFu));
+        sn *= d2s_rndf();
+        t->p[2] = sn + sn + cz;
+        t->v[0] = -0.005f; t->v[1] = 0.0f; t->v[2] = 0.0f;
+        t->r[0] = t->r[1] = t->r[2] = 0;
+        t->dr[0] = (int32_t)d2s_fx_rand() % 0x222 + 0x16C;
+        t->dr[1] = (int32_t)d2s_fx_rand() % 0x222 + 0x16C;
+        t->dr[2] = (int32_t)d2s_fx_rand() % 0x222 + 0x16C;
+        sc = (d2s_rndf() + 1.0f) * 0.25f;
+        t->s[0] = t->s[1] = t->s[2] = sc;
+        t->hits = 0; t->shown = 1; t->alive = 1;
+    }
+}
+static void stones_step(int area, int live)
+{
+    static const uint32_t k_rec[3] = { 0x7F, 0x80, 0x81 };
+    float st = d2s_time_step();
+    int i, k;
+    if (frozen(live) || area != 0) return;
+    for (i = 0; i < 10; i++) {
+        AgStone *t = &s_stone[i];
+        float g, n[3], d;
+        if (!t->alive) continue;
+        for (k = 0; k < 3; k++) t->r[k] = (t->r[k] + t->dr[k]) & 0xFFFF;
+        t->p[0] += t->v[0] * st; t->p[2] += t->v[2] * st; t->p[1] += t->v[1] * st;
+        t->v[1] -= 0.00272f;
+        if (t->hits > 7) for (k = 0; k < 3; k++) t->dr[k] -= 0x12;
+        g = stone_ground(t->p[0], t->p[2], NULL);
+        if (!(t->p[1] < g)) continue;
+        t->p[1] = stone_ground(t->p[0], t->p[2], n) + 0.005f;
+        d = d2s_v3_dot(n, t->v) * 2.0f;
+        for (k = 0; k < 3; k++) t->v[k] -= n[k] * d;
+        if (t->hits < 4) {
+            t->v[0] += (d2s_rndf() - 0.5f) * 0.025f;
+            t->v[2] += (d2s_rndf() - 0.5f) * 0.025f;
+        }
+        for (k = 0; k < 3; k++) t->v[k] *= 0.525f;
+        for (k = 0; k < 3; k++) t->dr[k] = (int32_t)d2s_fx_rand() % 0x11C7 + 0x38E;
+        if ((t->v[0] * t->v[0] + t->v[2] * t->v[2] < 1e-05f && t->hits > 1) || ++t->hits > 15) t->alive = 0;
+        {
+            float q[4] = { t->p[0], t->p[1], t->p[2], 0.0f };
+            d2s_se_trigger(k_rec[d2s_fx_rand() % 3u], q);
+        }
+    }
+    if ((int)d2s_fx_rand() % (d2s_fx_shake_active() ? 0x3C : 0x708) == 0) stones_burst();
+}
+static void stones_draw(int area)   /* 0x15B9E0 */
+{
+    int i;
+    if (area != 0) return;
+    for (i = 0; i < 10; i++) {
+        const AgStone *t = &s_stone[i];
+        if (!t->shown) continue;
+        at_stage();
+        d2s_w_translate(0.0f, -1.0f, 0.0f);
+        tr_vec(t->p);
+        d2s_w_rot_x((uint32_t)t->r[0]); d2s_w_rot_y((uint32_t)t->r[1]); d2s_w_rot_z((uint32_t)t->r[2]);
+        d2s_w_scale3(t->s[0], t->s[1], t->s[2]);
+        op(0x7F);
+    }
+    at_stage();
+}
+
+/* ── the basin's railing: 14 ropes (0x15E010 / 0x15E6F0 / 0x15E960; the
+ * first 7 the basin's, 7-13 the copy above, drawn in the fall's shots after
+ * a fall out of the basin). A splat (WallSplatState 1) near them sways them,
+ * SE 0x7E at the nearest; a fall over them (4) breaks the nearest of the
+ * first 7 (SE 0x7D, rumble 0x2B6) into 32 pieces (0x15B230 -> 0x15B050,
+ * moved by 0x15ED30, drawn by 0x15B4F0). Drawn as Demon's Church's: object
+ * 0x2D stretched along DOA2U's curve 0x2DC70 (StageFx_DrawStretchedBetween-
+ * Points 0x230BE0). ──────────────────────────────────────────────────── */
+typedef struct { float p[3], v[3]; int16_t r[3], dr[3]; uint8_t on; } AgRopeDeb;
+static AgRopeDeb s_rdeb[32];
+static uint8_t s_rp_rope = 0xFF;
+static float lagr4(const float *y, float a, float b, float t)   /* FUN_0002DAA0 */
+{
+    const float x[4] = { 0.0f, a, b, 1.0f };
+    float r = 0.0f;
+    int i, j;
+    for (i = 0; i < 4; i++) {
+        float num = 1.0f, den = 1.0f;
+        for (j = 0; j < 4; j++) if (j != i) { num *= t - x[j]; den *= x[i] - x[j]; }
+        if (den != 0.0f) r += y[i] * num / den;
+    }
+    return r;
+}
+typedef void (*AgSegFn)(const float *a, const float *b, void *user);
+static void curve4(const float P4[4][3], int n, AgSegFn fn, void *user)   /* FUN_0002DC70 */
+{
+    const float t1 = d2s_u2f(0x3EA8F5C3u), t2 = d2s_u2f(0x3F2B851Fu);
+    float a[3], b[3];
+    int i, k;
+    if (n < 1) n = 1;
+    memcpy(a, P4[0], 12);
+    for (i = 1; i < n; i++) {
+        float t = (float)i / (float)n;
+        for (k = 0; k < 3; k++) { float y[4] = { P4[0][k], P4[1][k], P4[2][k], P4[3][k] }; b[k] = lagr4(y, t1, t2, t); }
+        fn(a, b, user);
+        memcpy(a, b, 12);
+    }
+    fn(a, P4[3], user);
+}
+static void rope_points(uint32_t e, float y_off, float P4[4][3])
+{
+    float d[3], sa, sb, k0 = F(L_ROPE_K) * 182.04445f;
+    int k;
+    for (k = 0; k < 3; k++) {
+        float p0 = F(e + (uint32_t)k * 4u) + (k == 1 ? y_off : 0.0f), p3 = F(e + 0xCu + (uint32_t)k * 4u) + (k == 1 ? y_off : 0.0f);
+        d[k] = (p3 - p0) * 0.33f;
+        P4[0][k] = p0; P4[3][k] = p3;
+        P4[1][k] = p0 + d[k]; P4[2][k] = p3 - d[k];
+    }
+    d2s_v3_norm(d);
+    sa = d2s_fx_sin16((int32_t)(F(e + 0x20) * k0));
+    sb = d2s_fx_sin16((int32_t)(F(e + 0x24) * k0));
+    P4[1][0] -= sa * 0.2f * d[2]; P4[1][2] += sa * 0.2f * d[0]; P4[1][1] -= d2s_fx_cos16((int32_t)(F(e + 0x20) * k0)) * 0.2f;
+    P4[2][0] -= sb * 0.2f * d[2]; P4[2][2] += sb * 0.2f * d[0]; P4[2][1] -= d2s_fx_cos16((int32_t)(F(e + 0x24) * k0)) * 0.2f;
+}
+typedef struct { uint32_t obj; float alpha, k; int n; } AgRopeDraw;
+static void rope_seg(const float *a, const float *b, void *user)   /* 0x15AC90 -> 0x230BE0 */
+{
+    AgRopeDraw *rd = (AgRopeDraw *)user;
+    float d[3], up[3] = { 0.0f, 1.0f, 0.0f }, sd[3], u[3], nu[3];
+    const float *r1, *r2;
+    D2SMat m;
+    int k;
+    for (k = 0; k < 3; k++) d[k] = (b[k] - a[k]) * rd->k;
+    d2s_v3_cross(d, up, sd);
+    d2s_v3_cross(d, sd, u);
+    d2s_v3_norm(u); d2s_v3_norm(sd);
+    if ((rd->n & 1) == 0) { nu[0] = -u[0]; nu[1] = -u[1]; nu[2] = -u[2]; r1 = sd; r2 = nu; }
+    else { r1 = u; r2 = sd; }
+    d2s_m_ident(&m);
+    for (k = 0; k < 3; k++) { m.m[k] = d[k] * 0.5f; m.m[4 + k] = r1[k]; m.m[8 + k] = r2[k]; }
+    at_stage();
+    d2s_w_translate((a[0] + b[0]) * 0.5f, (a[1] + b[1]) * 0.5f, (a[2] + b[2]) * 0.5f);
+    d2s_w_rh(&m);
+    opa(rd->obj, rd->alpha);
+    rd->n++;
+}
+typedef struct { int n; } AgRopeBreak;
+static void rope_piece(const float *a, const float *b, void *user)   /* 0x15B050 */
+{
+    AgRopeBreak *rb = (AgRopeBreak *)user;
+    AgRopeDeb *d;
+    float m[3], v[3];
+    if (rb->n >= 32) return;
+    d = &s_rdeb[rb->n++];
+    m[0] = (a[0] + b[0]) * 0.5f; m[1] = (a[1] + b[1]) * 0.5f; m[2] = (a[2] + b[2]) * 0.5f;
+    d->on = 1;
+    memcpy(d->p, m, 12);
+    d->r[0] = (int16_t)d2s_fx_rand(); d->r[1] = (int16_t)d2s_fx_rand(); d->r[2] = (int16_t)d2s_fx_rand();
+    d->dr[0] = (int16_t)((int)d2s_fx_rand() % 0x1555 - 0xAAA);
+    d->dr[1] = (int16_t)((int)d2s_fx_rand() % 0x1555 - 0xAAA);
+    d->dr[2] = (int16_t)((int)d2s_fx_rand() % 0x1555 - 0xAAA);
+    v[0] = m[0] - F(L_ROPE_C); v[1] = 0.0f; v[2] = m[2] - F(L_ROPE_C + 8u);
+    d2s_v3_norm(v); v[0] *= 0.075f; v[2] *= 0.075f;
+    d->v[0] = (d2s_rndf() - 0.5f) * 0.1f - v[0];
+    d->v[2] = (d2s_rndf() - 0.5f) * 0.1f - v[2];
+    d->v[1] = d2s_rndf() * 0.075f;
+}
+static void rope_break_piece(int i)   /* 0x15B230, SE 0x7D, rumble */
+{
+    uint32_t e = L_ROPE + (uint32_t)i * 0x30u;
+    float P4[4][3], q[4];
+    AgRopeBreak rb = { 0 };
+    if (i < 0 || i >= 7) return;
+    U8(e + 0x1E) = 1;
+    rope_points(e, 1.0f, P4);
+    curve4((const float (*)[3])P4, 0x20, rope_piece, &rb);
+    q[0] = (F(e) + F(e + 0xC)) * 0.5f; q[1] = (F(e + 4) + F(e + 0x10)) * 0.5f + 1.0f; q[2] = (F(e + 8) + F(e + 0x14)) * 0.5f; q[3] = 0.0f;
+    d2s_se_trigger(0x7D, q);
+    s_rumble_t = 0;
+    s_rp_rope = (uint8_t)i;
+}
+/* the distance sum from fighter f's bone 0 to rope e's ends (y + 1) */
+static float rope_reach(uint32_t e, const float *bp, float *len)
+{
+    float a[3] = { F(e), F(e + 4) + 1.0f, F(e + 8) }, b[3] = { F(e + 0xC), F(e + 0x10) + 1.0f, F(e + 0x14) };
+    if (len) *len = d2s_v3_dist(a, b);
+    return d2s_v3_dist(a, bp) + d2s_v3_dist(b, bp);
+}
+static void rope_event(int f, int over)   /* 0x15E010 for one fighter's state 1 or 4 */
+{
+    float bp[3], best = 10000.0f, len, d;
+    int i, pick = -1;
+    d2s_bone_pos(f, 0, bp);
+    if (!over) {
+        for (i = 0; i < 14; i++) {
+            uint32_t e = L_ROPE + (uint32_t)i * 0x30u;
+            if (U8(e + 0x1E)) continue;
+            d = rope_reach(e, bp, &len);
+            if (d < best) { best = d; pick = i; }
+            if (d < len * 4.0f) {
+                float k = 1.0f - d / (len * 4.0f);
+                F(e + 0x28) += (d2s_rndf() + 0.5f) * k;
+                F(e + 0x2C) += (d2s_rndf() + 0.5f) * k;
+            }
+        }
+        if (pick >= 0 && best < 4.0f) {
+            uint32_t e = L_ROPE + (uint32_t)pick * 0x30u;
+            float q[4] = { (F(e + 0xC) + F(e)) * 0.5f, (F(e + 0x10) + F(e + 4)) * 0.5f + 1.0f, (F(e + 0x14) + F(e + 8)) * 0.5f, 0.0f };
+            d2s_se_trigger(0x7E, q);
+        }
+        return;
+    }
+    for (i = 0; i < 7; i++) {
+        d = rope_reach(L_ROPE + (uint32_t)i * 0x30u, bp, NULL);
+        if (d < best) { best = d; pick = i; }
+    }
+    if (pick < 0) return;
+    {
+        uint32_t e = L_ROPE + (uint32_t)pick * 0x30u;
+        (void)rope_reach(e, bp, &len);
+        if (best < len * 4.0f && !U8(e + 0x1E)) {
+            rope_break_piece(pick);
+            fprintf(stderr, TAG " basin railing %d broken by fighter %d\n", pick, f);
+            fflush(stderr);
+        } else {
+            float q[4] = { (F(e) + F(e + 0xC)) * 0.5f, (F(e + 4) + F(e + 0x10)) * 0.5f + 1.0f, (F(e + 8) + F(e + 0x14)) * 0.5f, 0.0f };
+            d2s_se_trigger(0x7D, q);
+            s_rumble_t = 0;
+        }
+    }
+}
+static void ropes_reset(void)
+{
+    uint32_t i;
+    for (i = 0; i < 14; i++) {
+        uint32_t e = L_ROPE + i * 0x30u;
+        F(e + 0x20) = F(e + 0x24) = F(e + 0x28) = F(e + 0x2C) = 0.0f;
+        U8(e + 0x1E) = 0;
+    }
+    for (i = 0; i < 32; i++) s_rdeb[i].on = 0;
+}
+static void ropes_shift(void)   /* 0x15ACD0 / 0x15AFF0: the basin's ropes become the copy above */
+{
+    uint32_t i;
+    for (i = 0; i < 7; i++) {
+        uint32_t a = L_ROPE + i * 0x30u, b = L_ROPE + (i + 7u) * 0x30u;
+        memcpy(P(b + 0x20), P(a + 0x20), 16);
+        U8(b + 0x1E) = U8(a + 0x1E);
+        memset(P(a + 0x20), 0, 16);
+        U8(a + 0x1E) = 0;
+    }
+    for (i = 0; i < 32; i++) { s_rdeb[i].p[0] += 19.0f; s_rdeb[i].p[1] += 20.5f; s_rdeb[i].p[2] += 10.885f; }
+}
+static int ropes_n(void) { return fall_camera() && s_arr.ee1 ? 14 : 7; }
+static void ropes_wind(int live)   /* 0x15E6F0 */
+{
+    static const float k_zero[3] = { 0.0f, 0.0f, 0.0f };
+    float w[3], st = d2s_time_step(), k2 = F(L_ROPE_K + 4u), k3 = F(L_ROPE_K + 8u), k4 = F(L_ROPE_K + 12u), k5 = F(L_ROPE_K + 16u);
+    int i, n = ropes_n();
+    if (frozen(live)) return;
+    d2s_fx_wind_at(w, 0, k_zero);
+    for (i = 0; i < n; i++) {
+        uint32_t e = L_ROPE + (uint32_t)i * 0x30u;
+        float d[3], pn[3], dot, va, vb, a, b;
+        if (U8(e + 0x1E)) continue;
+        d[0] = F(e) - F(e + 0xC); d[1] = F(e + 4) - F(e + 0x10); d[2] = F(e + 8) - F(e + 0x14);
+        d2s_v3_norm(d);
+        pn[0] = d[2]; pn[1] = d[1]; pn[2] = 0.0f - d[0];
+        dot = d2s_v3_dot(pn, w);
+        a = F(e + 0x20); b = F(e + 0x24);
+        va = (b - a) * k4 + k3 * a + F(e + 0x28) * k2;
+        vb = (a - b) * k4 + b * k3 + F(e + 0x2C) * k2;
+        va += d2s_rndf() * k5 * dot;
+        vb += d2s_rndf() * k5 * dot;
+        F(e + 0x28) = va; F(e + 0x2C) = vb;
+        F(e + 0x20) = a + va * st;
+        F(e + 0x24) = b + vb * st;
+    }
+}
+static void ropes_draw(void)   /* 0x15E960 */
+{
+    AgRopeDraw rd;
+    int i, n = ropes_n();
+    rd.obj = 0x2D; rd.k = 10.683761f;
+    for (i = 0; i < n; i++) {
+        uint32_t e = L_ROPE + (uint32_t)i * 0x30u;
+        float P4[4][3], a, b;
+        if (U8(e + 0x1E)) continue;
+        a = l_cam(I16(e + 0x18)); b = l_cam(I16(e + 0x1A));
+        rd.alpha = b < a ? b : a;
+        rd.n = 0;
+        rope_points(e, 0.0f, P4);
+        curve4((const float (*)[3])P4, (int)I8(e + 0x1C), rope_seg, &rd);
+    }
+    at_stage();
+}
+static void rope_debris_step(int live)   /* 0x15ED30 */
+{
+    float st = d2s_time_step();
+    int i, k;
+    if (frozen(live)) return;
+    for (i = 0; i < 32; i++) {
+        AgRopeDeb *d = &s_rdeb[i];
+        if (!d->on) continue;
+        for (k = 0; k < 3; k++) { d->p[k] += d->v[k] * st; d->r[k] = (int16_t)(d->r[k] + (int16_t)(int)((float)d->dr[k] * st)); }
+        if (d->p[1] + 5.0f <= 0.0f || d2s_replay()) d->on = 0;
+        else d->v[1] += st * -0.00375f;
+    }
+}
+static void rope_debris_draw(void)   /* 0x15B4F0 (in the world: the pieces carry the + 1) */
+{
+    int i;
+    for (i = 0; i < 32; i++) {
+        const AgRopeDeb *d = &s_rdeb[i];
+        if (!d->on) continue;
+        d2s_w = d2s_world;
+        d2s_w_translate(d->p[0], d->p[1], d->p[2]);
+        d2s_w_rot_z((uint32_t)(int32_t)d->r[2] & 0xFFFFu);
+        d2s_w_rot_y((uint32_t)(int32_t)d->r[1] & 0xFFFFu);
+        d2s_w_rot_x((uint32_t)(int32_t)d->r[0] & 0xFFFFu);
+        op(0x2D);
+    }
+    at_stage();
+}
+
+/* ── the morphs (0x159F00 / 0x159FF0, from extra effect 0): 2 groups of 3
+ * objects (0x6E9A08) on sections 4-9's blocks, a sway on a cosine,
+ * stepped while their sphere is in view ───────────────────────────────── */
+static D2SFxMorph s_lmorph[6];
+static void lmorph_init(void)
+{
+    int g, i;
+    for (g = 0; g < 2; g++)
+        for (i = 0; i < 3; i++) {
+            uint32_t e = L_MORPH + (uint32_t)g * 0xC0u + (uint32_t)i * 0x40u, sec, blk = apv_block((unsigned)(4 + g * 3 + i), &sec);
+            D2SFxMorph *m = &s_lmorph[g * 3 + i];
+            I16(e + 0x14) = (int16_t)((I32(e + 0x10) / 6) * i);
+            I16(e + 0x16) = 0;
+            d2s_fx_morph_prepare(m, blk, d2s_obj_at(U16(L_MORPH_OBJS + (uint32_t)(g * 3 + i) * 2u)), 0, sec);
+            if (m->block) { m->key_a = d2s_fx_morph_key(m, 0); m->key_b = d2s_fx_morph_key(m, 1); m->key_0 = d2s_fx_morph_key(m, 2); }
+        }
+}
+static void lmorph_step(void)
+{
+    int g, i;
+    for (g = 0; g < 2; g++)
+        for (i = 0; i < 3; i++) {
+            uint32_t e = L_MORPH + (uint32_t)g * 0xC0u + (uint32_t)i * 0x40u;
+            D2SFxMorph *m = &s_lmorph[g * 3 + i];
+            int per = I32(e + 0x10), t;
+            float fr, v;
+            if (per <= 0 || !d2s_sphere_visible((const float *)P(e), F(e + 0xC))) continue;
+            t = (I16(e + 0x14) + 1) % per;
+            I16(e + 0x14) = (int16_t)t;
+            fr = (float)t / (float)per;
+            v = d2s_fx_cos16((int32_t)(fr * 720.0f * 182.04445f));
+            v = (fr < 0.25f || fr >= 0.75f) ? (v + 1.0f) * 0.5f : v * -0.5f - 0.5f;
+            t = (I16(e + 0x16) + 1) % 0xB4;
+            I16(e + 0x16) = (int16_t)t;
+            v = v * 0.9f + d2s_fx_cos16((int32_t)((float)t * 0.0055555557f * 360.0f * 182.04445f)) * 0.1f;
+            F(e + 0x18) = v;
+            if (!m->block) continue;
+            m->w_a = 1.0f - fabsf(v);
+            m->w_b = v < 0.0f ? -v : 0.0f;
+            m->w_0 = v > 0.0f ? v : 0.0f;
+            m->model = d2s_obj_at(U16(L_MORPH_OBJS + (uint32_t)(g * 3 + i) * 2u));
+            m->dirty = 1;
+            d2s_fx_morph_apply(m);
+        }
+}
+
+/* ── the extra effects' draws ─────────────────────────────────────────── */
+static void low_159930(int live)   /* the waterfalls' scrolls */
+{
+    static const uint8_t k_o[17] = { 0x30, 0x31, 0x36, 0x37, 0xB8, 0xB9, 0x33, 0x34, 0x35, 0x32, 0xB7, 0x18, 0x1A, 0x1C, 0x19, 0x1B, 0x1D };
+    static const float k_v[17] = { -0.0075f, -0.005f, -0.0075f, -0.005f, -0.0075f, -0.005f, -0.01f, -0.0075f, -0.03f, -0.01f, -0.01f,
+                                   -0.0175f, -0.015f, -0.015f, -0.0125f, -0.01f, -0.01f };
+    float st = d2s_time_step();
+    int i;
+    if (frozen(live)) return;
+    for (i = 0; i < 17; i++) d2s_fx_uv_scroll(d2s_obj_at(k_o[i]), 0.0f, st * k_v[i]);
+}
+static struct { float a, target; int t; } s_flk;   /* E13570 / E13574 / E13578 */
+static void flicker_init(void)   /* 0x15A450 */
+{
+    s_flk.a = d2s_rndf();
+    s_flk.target = d2s_rndf() * 0.05f + 0.15f;
+    (void)d2s_fx_rand();
+    s_flk.t = 0x3C;
+}
+static void low_15cd80(int live)   /* objects 0x14-0x17: a slow flicker */
+{
+    float f2 = F(L_FADE_A), fk = f2 * F(0x6E915Cu) * F(0x6E913Cu), k;
+    if (!frozen(live)) {
+        if (s_flk.t < 1) {
+            s_flk.a = s_flk.target;
+            s_flk.target = d2s_clampf((d2s_rndf() - 0.5f) * 0.1f + (1.0f - s_flk.target), 0.0f, 1.0f);
+            (void)d2s_fx_rand();
+            s_flk.t = 0x3C;
+        } else {
+            s_flk.a += (s_flk.target - s_flk.a) / (float)s_flk.t;
+            s_flk.t--;
+        }
+    }
+    at_stage();
+    zbias(0);
+    k = s_flk.a * 0.75f;
+    ex700(0x14, f2 < 1.0f ? f2 * k : k);
+    ex700(0x15, fk < 1.0f ? k * fk : k);
+    zbias(1);
+    k = (1.0f - s_flk.a) * 0.75f;
+    ex700(0x16, f2 < 1.0f ? f2 * k : k);
+    ex700(0x17, fk < 1.0f ? k * fk : k);
+    zbias(0);
+}
+static void low_15a2f0(int area)
+{
+    float a = F(0x6E913Cu) <= F(0x6E915Cu) ? F(0x6E913Cu) : F(0x6E915Cu);
+    at_stage();
+    opa(0x9A, a); opa(0x9B, a); opa(0x9C, a);
+    a = area != 0 ? F(0x6E90FCu) : F(0x6E910Cu);
+    opa(0x29, a); opa(0x2A, a); opa(0x2B, a);
+}
+static void low_15cb80(void)   /* the waterfalls */
+{
+    float a = fall_camera() ? 1.0f : F(0x6E916Cu);
+    at_stage();
+    d2s_set_blend(0x302, 0x303);
+    zbias(0);
+    ex700(0x38, 1.0f); ex700(0x19, 1.0f); ex700(0x1B, 1.0f); ex700(0x1D, 1.0f);
+    zbias(3);
+    ex700(0x18, 1.0f); ex700(0x1A, 1.0f); ex700(0x1C, 1.0f);
+    zbias(0);
+    if (!s_arr.ee1) { ex700(0x31, a); ex700(0x30, a); ex700(0x32, a); }
+    ex700(0xB9, a); ex700(0xB8, a); ex700(0xB7, a);
+}
+static void low_15ca40(void)
+{
+    float a = F(L_FADE_A);
+    at_stage();
+    d2s_set_blend(0x302, 0x303);
+    op(0x37);
+    zbias(1); op(0x36); zbias(0);
+    opa(0x34, a); opa(0x33, a);
+    d2s_set_blend(0x302, 1);
+    opa(0x35, a);
+    d2s_set_blend(0x302, 0x303);
+}
+
+/* the splash of a fall into the basin (DOA2U's 0x27F200, which DOA3's copy
+ * of the water module lacks): a fighter's line crossing the water (1.35)
+ * downward over a wet cell, the ground 0.05 under it, after a drop of 3 or
+ * more over the last second; SE 0x83 at the fighter */
+static uint8_t s_big_splash[2];
+static void big_splash(int live)
+{
+    float w = ag_water_height(0.0f, 0.0f);
+    int f;
+    if (frozen(live)) return;
+    for (f = 0; f < 2; f++) {
+        const float *b = s_bl_now[f][0], *p = s_bl_prev[f][0];
+        int hit;
+        if (!d2s_fighter_shown(f)) { s_big_splash[f] = 0; continue; }
+        hit = w <= p[1] - 0.2f && b[1] - 0.2f < w && wet(floor_up(b[0], b[2])) &&
+              d2s_ground_height(b[0], b[2]) + 0.05f < w && ring_max(f, 2) - w > 3.0f;
+        if (hit && !s_big_splash[f]) {
+            float q[4] = { MEMF(D2S_PLAYERS + (uint32_t)f * 0x68u + 4u), MEMF(D2S_PLAYERS + (uint32_t)f * 0x68u + 8u), MEMF(D2S_PLAYERS + (uint32_t)f * 0x68u + 0xCu), 0.0f };
+            d2s_se_trigger(0x83, q);
+        }
+        s_big_splash[f] = (uint8_t)hit;
+    }
+}
+
 static void low_load(int v)
 {
     uint32_t i;
@@ -1818,18 +2948,67 @@ static void low_load(int v)
     if (!s_wcb_h) s_wcb_h = d2s_guest_fn_f(ag_water_height);
     if (!s_wcb_low) s_wcb_low = d2s_guest_fn_i(ag_water_cell);
     d2s_fx_water_init(s_wcb_h, s_wcb_low, 0);
-    for (i = 0; i < 10; i++) F(0x6E9258u + i * 0x54u + 0x48u) = 1.0f;   /* 0x159630 */
+    d2s_fx_wind_reset(0x10);
+    camf_init(L_CAMB, 10);                                                    /* 0x159630 */
     rflags(0x7B, 1);
-    low_spin_init();
-    rflags(0x8D, 1);
-    rflags(0x14, 1); rflags(0x16, 1); rflags(0x15, 1); rflags(0x17, 1);   /* 0x15A450 */
+    low_spin_init();                                                          /* 0x159BA0 */
+    rflags(0x8D, 1);                                                          /* 0x15FA20 */
+    for (i = 0; i < 17; i++) {                                                /* 0x159800 */
+        static const uint8_t k_o[17] = { 0x30, 0x31, 0x36, 0x37, 0xB8, 0xB9, 0x33, 0x34, 0x35, 0x32, 0xB7, 0x18, 0x1A, 0x1C, 0x19, 0x1B, 0x1D };
+        rflags(k_o[i], 1);
+    }
+    rflags(0x38, 1);
+    lmorph_init();                                                            /* 0x159F00 */
+    flicker_init();
+    rflags(0x14, 1); rflags(0x16, 1); rflags(0x15, 1); rflags(0x17, 1);      /* 0x15A450 */
     for (i = 0; i < 4; i++) rflags(U16(0x6E90ACu + i * 2u), 1);
+    if (!s_pts_buf) s_pts_buf = xbox_HeapAllocHigh(2000u * 16u, 16u);
 }
 static void low_round(void)
 {
     uint32_t i;
+    int k;
     d2s_fx_water_reset();
     for (i = 0; i < 22; i++) F(L_FADES + 4u + i * 16u) = 1.0f;
+    for (i = 0; i < 10; i++) F(L_CAMB + i * 0x54u + 0x50u) = 1.0f;
+    pots_reset();
+    balc_reset();
+    ropes_reset();
+    memset(s_stone, 0, sizeof s_stone);                                       /* 0x15B970 */
+    s_stone_next = 0;
+    s_adeb_on = 0;
+    memset(&s_arr, 0, sizeof s_arr);
+    s_arr.tid = d2s_tid(D2S_AERIAL_DAY_LOWER);
+    s_rumble_t = -1;
+    splash_reset();
+    s_big_splash[0] = s_big_splash[1] = 0;
+    mist_reset(&s_mist_low);                                                  /* 0x153BD0: 120 steps ahead */
+    for (k = 0; k < 120; k++) { mist_spawn(&s_mist_low, 1); mist_move(&s_mist_low, 1); }
+}
+/* 0x15BB60's arrival and the transition's frames */
+static void low_arrival(int s, int live)
+{
+    int tid = d2s_tid(s), phase = MEM8(A_TIER_DONE) != 0;
+    s_arr.ee2 = 0;
+    if (tid != s_arr.tid) {
+        int o = s_arr.tid;
+        if (o == 4 || o == 5 || o == 6 || o == 8 || o == 9 || o == 10) { s_arr.ee1++; s_arr.ee2 = 1; }
+        s_arr.tid = tid;
+    }
+    if (phase && !s_arr.phase) {
+        s_arr.phase_t = 0;
+        s_arr.jump_se = 0;
+        s_arr.faller = (int)(MEM8(A_FALLER) & 1u);
+        arr_debris_start(tid);
+    }
+    s_arr.phase = phase;
+    if (phase && !frozen(live)) s_arr.phase_t++;
+    if (s_arr.ee2) {
+        balc_reset();       /* 0x15A8E0 */
+        ropes_shift();      /* 0x15ACD0, 0x15AFF0 */
+        pots_reset();       /* 0x15DAC0 */
+        mist_reset(&s_mist_low);
+    }
 }
 static void low_draw(int v, int live)
 {
@@ -1840,25 +3019,75 @@ static void low_draw(int v, int live)
     d2s_m_copy_from_guest(&d2s_w, A_WORLD_MATRIX);
     d2s_w_translate(0.0f, 1.0f, 0.0f);
     s_stage = s_m0 = d2s_w;
+    d2s_m_billboard(&s_bb);
+    s_spl.y = ag_water_height(0.0f, 0.0f); s_spl.stage = s; s_spl.ring_obj = 0xBD; s_spl.drop_objs = 0x6EB368u; s_spl.drop_tex = 0x6EB36Cu;
     lights_stage(s);
-    if (live) occ_fades(s, L_FADES, 22, area, cut);   /* 0x15BD70 */
+    bonelines_step();
+    low_arrival(s, live);
+    if (live) { rumble_frame(); d2s_fx_wind_step(0, 0); }
+    if (live) occ_fades(s, L_FADES, 22, area, cut, 3);   /* 0x15BD70 */
     low_15fb80(area);
-    low_15b5b0(area);
+    pots_hits(live);                                      /* 0x160240 */
+    if (area == 0) { pots_draw(area); low_15b5b0(area); }
+    else { low_15b5b0(area); pots_draw(area); }
+    pieces_move(live);                                    /* 0x15DE40 */
+    pieces_draw(area);                                    /* 0x15AB10 */
     at_stage();
     for (i = 0; i < 4; i++) op(U16(0x6E909Cu + i * 2u));
+    camf_update(L_CAMB, 10, area, cut);                   /* 0x15C1A0 */
     at_stage();
     op(U16(0x6E90A4u));
-    at_stage();
-    low_list_faded(0x6E9A14u, 4, 0);   /* 0x15FAC0: the balcony (its debris not ported) */
+    if (!s_arr.ee1) {                                     /* 0x15FAC0 */
+        at_stage();
+        low_list_faded(0x6E9A14u, 4, 0);
+        low_15a870();
+        low_15a4f0();
+        arr_debris_step(live);                            /* 0x15CFD0 */
+        arr_debris_draw();                                /* 0x15A7C0 */
+    } else {                                              /* 0x15D1E0 */
+        at_stage();
+        low_list_faded(0x6E9C94u, 3, 0);
+        low_15aa20();
+    }
     low_15ee70();
+    balc_step(live);                                      /* 0x160100 -> 0x15FCE0 */
+    balc_draw();                                          /* 0x15D7E0 -> 0x15D270 */
     low_15a9c0();
     low_159bf0(live);
     at_stage();
     for (i = 0; i < 2; i++) ex700(U16(0x6E90A8u + i * 2u), 1.0f);
+    arr_ses(live);                                        /* 0x15C610 */
+    stones_step(area, live);                              /* 0x15F200 */
+    stones_draw(area);                                    /* 0x15B9E0 */
+    ropes_wind(live);                                     /* 0x15E6F0 */
+    ropes_draw();                                         /* 0x15E960 */
+    rope_debris_step(live);                               /* 0x15ED30 */
+    rope_debris_draw();                                   /* 0x15B4F0 */
+    mist_spawn(&s_mist_low, live);                        /* 0x151D30(0x6E9600, 6) */
+    mist_move(&s_mist_low, live);
     low_15a1e0(area);
     at_stage();
     for (i = 0; i < 4; i++) op(U16(0x6E90ACu + i * 2u));
     if (live && MEM8(A_PAUSED) != 1) d2s_fx_water_update();
+    splash_update(live);                                  /* 0x154950 / 0x14ED90 */
+    big_splash(live);                                     /* 0x27F200 -> SE 0x83 */
+    low_15ca40();
+    /* extra effect 0 (0x15F8F0) */
+    lights_stage(s);
+    low_159930(live);
+    if (!frozen(live)) lmorph_step();                     /* 0x159FF0 */
+    low_15cd80(live);
+    low_15a2f0(area);
+    /* extra effect 1 (0x15F950): the distortion surface 0x8D (0x159750,
+     * between 0x26C980 / 0x26CFE0) is the StageFx distortion pass, not
+     * ported (as the upper's 0x95) */
+    lights_stage(s);
+    low_15cb80();
+    mist_draw(&s_mist_low, 1);
+    rings_draw();
+    drops_draw();
+    /* extra effect 3 (0x159520): the water module's draw */
+    lights_stage(s);
     d2s_fx_water_draw();
     lights_stage(s);
     pop_w();
@@ -1877,7 +3106,7 @@ static void draw_v(int v, int live)
     int s = k_stage_of[v], up = v == V_DAY_UP || v == V_NIGHT_UP;
     if (!xpr || !s_ready) return;
     s_live = live;
-    s_rp_break = 0xFF;
+    s_rp_break = s_rp_balc = s_rp_rope = s_rp_pot = 0xFF;
     if (d2s_take_load(s)) s_last_xpr[v] = 0;   /* rollback.490: loaded again at the same address */
     if (xpr != s_last_xpr[v]) {
         s_last_xpr[v] = xpr;
@@ -1909,15 +3138,17 @@ int ag2_surface(float x, float z) { return surface(D2S_AERIAL_DAY_LOWER, x, z, 0
 int agn_surface(float x, float z) { return surface(D2S_AERIAL_NIGHT, x, z, 1); }
 int agn2_surface(float x, float z) { return surface(D2S_AERIAL_NIGHT_LOWER, x, z, 0); }
 
-/* DOA2U's 0x14A380 events: any slam or splat rings the nearer lantern
- * (0x150EC0: its SE 0x73 next frame); a fall over the ring's railing
- * breaks it */
+/* DOA2U's 0x14A380 event rings the nearer gong (0x150EC0: its SE 0x73
+ * next frame) only where ProcessWallSplatAndSlamEffects 0x107B60 calls it
+ * for this stage (not in its 0x101B10 / 0x101C70 groups): a splat
+ * (WallSplatState 1) or a slam into a wall (GroundSlamType 2) on a wall of
+ * DOA2U's type 0x1F / 0x20, the gongs' own (rollback.497: it rang on every
+ * slam and splat before). A fall over the ring's railing breaks it. */
 void ag_event(int f, int kind, int wall2u)
 {
     int s = d2s_current(), v = var_of(s);
-    (void)wall2u;
     if (v != V_DAY_UP || f < 0 || f > 1) return;
-    hang_flag(f);
+    if ((kind == D2S_EV_SPLAT || kind == D2S_EV_SLAM_WALL) && (wall2u == 0x1F || wall2u == 0x20)) hang_flag(f);
     if (kind != D2S_EV_OVER_WALL || d2s_area(s) != 0) return;
     rail_break(f);
 }
@@ -1937,6 +3168,49 @@ void ag_replay(uint8_t *b, int play)
     }
     if (b[1] != 0xFF) rail_break_piece(b[1]);
     for (i = 0; i < 25; i++) U32(U_RAIL + (uint32_t)i * 0x24u + 0x1Cu) = b[0] == (uint8_t)i;
+}
+
+/* the lower's 0x15E010 / 0x15FCE0 events: in the basin (area 1) a splat
+ * sways the ropes near the fighter, a fall over them breaks the nearest;
+ * on the balcony (area 0) a fall over its edge breaks the nearest piece */
+void ag2_event(int f, int kind, int wall2u)
+{
+    int s = d2s_current(), v = var_of(s), area;
+    (void)wall2u;
+    if (v != V_DAY_LOW || f < 0 || f > 1 || !s_ready) return;
+    area = d2s_area(s);
+    if (kind == D2S_EV_SPLAT && area == 1) rope_event(f, 0);
+    else if (kind == D2S_EV_OVER_WALL) {
+        if (area == 1) rope_event(f, 1);
+        else if (area == 0 && s_balc_piece < 0) balc_break(f);
+    }
+}
+/* the lower's replay (DOA2U ReplayData +0x48 the balcony, +0x4C the ropes,
+ * +0x50 the pots): [0] the broken balcony piece, [1] its break this frame,
+ * [2-3] the broken ropes, [4] a rope's break, [5] a pot's break, [6-18]
+ * the broken pots (0xFF none) */
+void ag2_replay(uint8_t *b, int play)
+{
+    int i;
+    if (!s_ready || var_of(d2s_current()) != V_DAY_LOW) return;
+    if (!play) {
+        uint32_t m = 0;
+        memset(b, 0, 19);
+        b[0] = (uint8_t)(s_balc_piece < 0 ? 0xFF : s_balc_piece);
+        b[1] = s_rp_balc;
+        for (i = 0; i < 14; i++) if (U8(L_ROPE + (uint32_t)i * 0x30u + 0x1Eu)) m |= 1u << i;
+        b[2] = (uint8_t)m; b[3] = (uint8_t)(m >> 8);
+        b[4] = s_rp_rope;
+        b[5] = s_rp_pot;
+        for (i = 0; i < 100; i++) if (U8(L_POTS + (uint32_t)i * 0x18u + 0x15u)) b[6 + i / 8] |= (uint8_t)(1u << (i & 7));
+        return;
+    }
+    if (b[1] != 0xFF) balc_break_piece(b[1]);
+    else s_balc_piece = b[0] < 4 ? b[0] : -1;
+    if (b[4] != 0xFF) rope_break_piece(b[4]);
+    for (i = 0; i < 14; i++) U8(L_ROPE + (uint32_t)i * 0x30u + 0x1Eu) = (uint8_t)((((uint32_t)b[2] | (uint32_t)b[3] << 8) >> i) & 1u);
+    if (b[5] != 0xFF && b[5] < 100) pot_break(b[5]);
+    for (i = 0; i < 100; i++) U8(L_POTS + (uint32_t)i * 0x18u + 0x15u) = (uint8_t)((b[6 + i / 8] >> (i & 7)) & 1u);
 }
 
 /* ── boots ─────────────────────────────────────────────────────────────── */

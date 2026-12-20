@@ -1445,16 +1445,34 @@ static void late_fixture_parts(void)
         imm(q->id, &q->m);
     }
 }
-/* RayHouse_DrawFloorGlows 0x1CF210 (DOA2U's material colour is TFACTOR
- * here: the two objects are shared by the 24 glows) */
+/* MaterialAmbient: DOA2U's 0x286480 writes (r, g, b, a) at +0x30 of each of
+ * the object's materials, its D3DMATERIAL8 Ambient; DOA3's converted
+ * material keeps D3DMATERIAL8 at +0x24, Ambient at +0x34 (dangerzone.c's
+ * obj_ambient) */
+static void obj_ambient(uint32_t obj, float r, float g, float b, float a)
+{
+    uint32_t m;
+    if (!obj) return;
+    for (m = obj + 0x60u; MEM32(m) && MEM32(m + 4); m += MEM32(m + 4) * 4u) {
+        MEMF(m + 0x34) = r; MEMF(m + 0x38) = g; MEMF(m + 0x3C) = b; MEMF(m + 0x40) = a;
+    }
+}
+/* RayHouse_DrawFloorGlows 0x1CF210: each glow's colour goes into its
+ * object's material Ambient (0x286480, a = 1), then DrawObjectEx(obj,
+ * 0x700, alpha) under SetBlendFunc(0x302, 1), in the stage pass: the
+ * colour is lit, by the room's ambient light. Drawn there and then
+ * (d2s_draw_now: the two objects are shared by the 24 glows, so a queued
+ * draw would take the last glow's colour), before fx_begin turns lighting
+ * off. (2026-12-20: the port drew them as texture x TFACTOR, unlit: full
+ * palette colours, the floor blown out white where the glows overlap.) */
 static void late_floor_glows(void)
 {
+    D2SMat saved = d2s_w;
     int i;
     d2s_set_blend(0x302, 1);
     for (i = 0; i < N_GLOW; i++) {
         Glow *g = &s_glow[i];
         float a, c[3];
-        D2SMat m;
         if (g->from > 10) g->from = 10;
         if (g->to > 10) g->to = 10;
         if (0.0f < g->t) {
@@ -1462,15 +1480,14 @@ static void late_floor_glows(void)
             else { a = g->a1; memcpy(c, s_pal[g->to], 12); }
         } else { a = g->a0; memcpy(c, s_pal[g->from], 12); }
         if (!(0.0f < a) || !(0.0f < c[0] || 0.0f < c[1] || 0.0f < c[2])) continue;
+        obj_ambient(d2s_obj_at(g->obj), c[0], c[1], c[2], 1.0f);
         d2s_w = s_base;
         d2s_w_translate(0.0f, 0.12f, 0.0f);
         d2s_w_rot_y(g->ang);
-        m = d2s_w;
-        stage0(obj_tex(d2s_obj_at(g->obj)), 3, 4, 3, 1, 0);
-        g_tfactor((ftol8(clamp01(a) * 255.0f) << 24) | (ftol8(clamp01(c[0]) * 255.0f) << 16) | (ftol8(clamp01(c[1]) * 255.0f) << 8)
-                  | ftol8(clamp01(c[2]) * 255.0f));
-        imm(g->obj, &m);
+        d2s_draw_now(g->obj, a);
     }
+    d2s_set_blend(0x302, 0x303);
+    d2s_w = saved;
 }
 /* RayHouse_DrawMirrorBall 0x1CFA00 */
 static void late_mirror_ball(void)
@@ -1583,6 +1600,9 @@ static void late_beams(void)
     vs_vec(15, 0, 0, 0, 0);
     vs_vec(16, 1, 1, 1, 1);
     vs_rows(4, vp, 1);
+    /* the program's o[0].w is w (instruction 9; xyz-only epilogue at 14 / 16), not
+     * DOA3's 1/w: marker 0xAF bit 1 (nv2a_pgraph_state.h) */
+    d2s_set_rs(0x40100, 0xAF000002u);
     for (i = 0; i < N_SPOT; i++) {
         const Spot *s = &s_spot[i];
         float r0[3] = { 1, 0, 0 }, r1[3] = { 0, 1, 0 }, r2[3], inv;
@@ -1608,6 +1628,7 @@ static void late_beams(void)
         vs_rows(0, s_base.m, 1);
         imm(0x8A, &s_base);
     }
+    d2s_set_rs(0x40100, 0xAF000000u);
     g_vsh(0x112);
 }
 /* RayHouse_DrawGlareAndHalo 0x1CF400 (+ 0x1CB3D0 glare, 0x1CB5D0 halo) */
@@ -1903,18 +1924,32 @@ const uint32_t *rh_fighter_lights(int win)
     return d;
 }
 
-/* DOA3's wall events standing in for DOA2U's per-frame test of
- * WallSplatState 4 (a splat on a 0x14 wall), the wall-throw flag and
- * GroundSlamType 2 */
+/* DOA3's wall events standing in for DOA2U's per-frame test (0x1D0200) of
+ * WallSplatState 4, the wall-throw flag and GroundSlamType 2.
+ * 2026-12-20 (the user: some wall hits had no sound, some that should not
+ * had it): the ring walls (DOA2U 0x14) are DOA3's danger wall 0xC now (the
+ * converter's danger-group rule), so a triggered splat on them is DOA3's own
+ * state 4 (D2S_EV_OVER_WALL), as DOA2U's 0x103E30 gives it. Before, a plain
+ * splat counted when the DOA2U wall nearest the fighter within 1.5 was 0x14:
+ * a splat into a fixture wall beside a ring wall broke it, a splat whose
+ * nearest point was further did not. A slam into a wall counts only where
+ * DOA2U keeps it (0x105030: the nearest wall a fall-over one); the core's
+ * event is every wall's. */
 void rh_event(int f, int kind, int wall2u)
 {
+    uint8_t was;
     if (!s_ready || !s_inited || f < 0 || f > 1) return;
+    was = s_pend[f];
     switch (kind & 0xFF) {
-    case D2S_EV_SPLAT: if (wall2u == 0x14) s_pend[f] |= 1u; break;
     case D2S_EV_OVER_WALL:
     case D2S_EV_WALL_THROW: s_pend[f] |= 1u; break;
-    case D2S_EV_SLAM_WALL: s_pend[f] |= 2u; break;
+    case D2S_EV_SLAM_WALL: if (d2s_slam_wall_kept2u(f)) s_pend[f] |= 2u; break;
     default: break;
+    }
+    if (d2s_test() && (kind & 0xFF) != D2S_EV_SLAM_GROUND) {
+        fprintf(stderr, "[RAYHOUSE] wall event f%d kind %d (DOA2U wall %02X): %s\n", f, kind & 0xFF, wall2u & 0xFF,
+                s_pend[f] != was ? "break" : "no break");
+        fflush(stderr);
     }
 }
 
@@ -1924,14 +1959,16 @@ static int s_late_hooked;
 static void late_body(void)
 {
     D2SMat saved = d2s_w;
+    static int s_off = -1;   /* DOA3_RH_OFF (test, hex): leaves out 1 fixture parts, 2 floor glows, 4 mirror ball, 8 floor pools, 0x10 beams, 0x20 glare, 0x40 glare sets */
+    if (s_off < 0) { const char *v = getenv("DOA3_RH_OFF"); s_off = v && *v ? (int)strtol(v, NULL, 16) : 0; }
+    if (!(s_off & 2)) late_floor_glows();   /* lit, before fx_begin */
     fx_begin();
-    late_fixture_parts();
-    late_floor_glows();
-    late_mirror_ball();
-    late_floor_pools();
-    late_beams();
-    late_glare();
-    late_glare_sets();
+    if (!(s_off & 1)) late_fixture_parts();
+    if (!(s_off & 4)) late_mirror_ball();
+    if (!(s_off & 8)) late_floor_pools();
+    if (!(s_off & 0x10)) late_beams();
+    if (!(s_off & 0x20)) late_glare();
+    if (!(s_off & 0x40)) late_glare_sets();
     restore_states();
     d2s_w = saved;
     d2s_fx_glow(0.0f, 1.0f, 4u);   /* StageSlot_InitDownsampleTarget {4, 4, 0, 1.0} */

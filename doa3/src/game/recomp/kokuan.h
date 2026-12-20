@@ -13,7 +13,6 @@ int  nk_surface(float x, float z); /* StageSurfaceSE_KokuAn (0x1EE500) */
 const uint32_t *nk_fog(void);      /* the fog of the current area (UpdateAndDraw) */
 extern const D2SProps nk_props;     /* the snowman and two lantern posts */
 const uint32_t *nk_fighter_lights(int win);
-void nk_late(void);                 /* DrawKokuAnParticles (extra effect 3): after the fighters */   /* the fighters' lights of the current area */
 
 
 /* The fall from the walkway (kokuan.c; hooks in recomp_manual.c). */
