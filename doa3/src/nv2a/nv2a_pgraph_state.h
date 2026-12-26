@@ -99,6 +99,12 @@ typedef struct {
      * (2026-12-10). */
     int      t0_screen;
     int      pos_w_clip;
+    /* Marker 0xB6 (2026-12-20), bit 0: DOA2U's reflective water
+     * (d2s_fx_rwater.c, DOA2U 0x26C980): its program's draws go through
+     * nv_bump_draw (4 texture coordinates, the specular colour, the
+     * guest's combiners with the BUMPENVMAP stages). Its program writes
+     * o[0].w = w, as pos_w_clip. */
+    int      bump_draw;
 
     /* Viewport */
     float vp_offset[4];

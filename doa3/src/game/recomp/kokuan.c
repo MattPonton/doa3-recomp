@@ -73,6 +73,7 @@ static struct {                 /* 0x74F068 */
     int8_t area;
     uint8_t trans;
 } s_fade[N_FADES];
+static int s_trans_id;      /* DOA2U's TransitionID (0x87D570): the side fallen from, 1-3 */
 static int s_ready;             /* nk_boot read the tables */
 static int s_first;             /* the first frame on the stage */
 static float s_last_eye[3], s_last_tgt[3];
@@ -271,24 +272,25 @@ static int camera_cut(void)
  * (1 on a camera cut), never under its minimum. A fade of the other area
  * stays 1. DOA2U leaves out a fighter outside the ground (floor type over
  * 14) behind a wall (0x146230); here outside the ground is enough.
- * Transition cutscenes (camera state 0x1B, the fall) pick fades by their
- * transition mask instead: with the fall (docs/KOKUAN_PORT.md). */
+ * In the fall's shot (camera state 0x1B) the fades of the transition's mask
+ * stay 1 and the rest are tested, whatever their area. */
 static void update_fades(int cut, int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), dat = MEM32(A_SLOT_DAT + slot * 12u), sec, n;
     float rate = cut || s_first ? 1.0f : 0.1f, fp[2][3];
-    int use[2], p, i;
+    int use[2], p, i, shot = d2s_fall_shot();
     if (!live) return;
     if (!dat || memcmp((const void *)XBOX_PTR(dat), "LNK", 4) || MEM32(dat + 8) < 3) return;
     sec = dat + MEM32(dat + 0x10 + 2 * 4);
     n = MEM32(sec + 0x10);
     for (p = 0; p < 2; p++) {
-        memcpy(fp[p], (const void *)XBOX_PTR(D2S_PLAYERS + (uint32_t)p * 0x68u + 4u), 12);
+        d2s_bone_pos(p, 0, fp[p]);   /* the hips (DOA2U's bone 0), as 0x1EAD20 */
         use[p] = d2s_fighter_shown(p) && doa2u_stage_floor_type(D2S_KOKUAN, s_area, fp[p][0], fp[p][2]) <= 14;
     }
     for (i = 0; i < N_FADES; i++) {
         float a;
-        if ((s_fade[i].area >= 0 && s_fade[i].area != s_area) || (d2s_dbg() & DBG_NOFADES) ||
+        /* in a fall's shot the transition mask says which stay whole, not the area */
+        if ((shot ? (s_fade[i].trans >> (s_trans_id & 7)) & 1 : s_fade[i].area >= 0 && s_fade[i].area != s_area) || (d2s_dbg() & DBG_NOFADES) ||
             s_fade[i].occ < 0 || (uint32_t)s_fade[i].occ >= n) {
             s_fade[i].a = 1.0f;
             continue;
@@ -929,6 +931,10 @@ static Cyl s_prop_cyl;          /* 0xE37DAC */
 static float s_prop[4];         /* 0x752614 */
 static int s_broken;            /* g_dwKokuAnPropBroken 0xE374C0 */
 static int s_hit = 2;           /* 0xE37D04 byte 0: the fighter that hit it; >= 2 none */
+static uint32_t s_prop_seed;    /* the random state at the break (the replay rebuilds the pieces from it) */
+static unsigned s_prop_age;     /* the pieces' steps since the break */
+static float s_prop_push[2];    /* the break's push (x, z); a replay's rebuild takes the recorded one */
+static int s_prop_push_rec;     /* 1: prop_break takes s_prop_push instead of the fighters' */
 static uint32_t s_rng = 0x2F6B1A3u;
 static int rnd(void) { s_rng = s_rng * 1103515245u + 12345u; return (int)((s_rng >> 16) & 0x7FFFu); }   /* Core::Math::Random */
 static float rndf(void) { return (float)rnd() * (1.0f / 32768.0f); }
@@ -992,12 +998,16 @@ static void prop_break(int f)
     int i, k;
     if (s_broken || !pc || !bo || f < 0 || f > 1) return;
     s_broken = 1;
+    s_prop_seed = s_rng;
+    s_prop_age = 0;
     /* StageMath_GetFighterSeparationDir, flattened and normalised */
     memcpy(a, (const void *)XBOX_PTR(D2S_PLAYERS + (uint32_t)f * 0x68u + 4u), 12);
     memcpy(b, (const void *)XBOX_PTR(D2S_PLAYERS + (uint32_t)(f ^ 1) * 0x68u + 4u), 12);
     d[0] = a[0] - b[0]; d[1] = 0.0f; d[2] = a[2] - b[2];
     l = sqrtf(d[0] * d[0] + d[2] * d[2]);
     if (l > 0.0f) { d[0] /= l; d[2] /= l; }
+    if (s_prop_push_rec) { d[0] = s_prop_push[0]; d[2] = s_prop_push[1]; }
+    s_prop_push[0] = d[0]; s_prop_push[1] = d[2];
     for (i = 0; i < N_PIECES; i++) {
         Piece *q = &s_pc[i];
         float o[3];
@@ -1109,6 +1119,7 @@ static void prop_update(void)
     }
     for (i = 0; i < N_PIECES; i++) if (s_pc[i].shown && s_pc[i].moving) piece_step(&s_pc[i], i);
     for (i = 0; i < N_BITS; i++) if (s_bit[i].shown && s_bit[i].moving) piece_step(&s_bit[i], N_BITS - i);
+    if (s_prop_age < 0xFFFFu) s_prop_age++;
 }
 
 static void at_piece(const Piece *q)
@@ -1188,7 +1199,9 @@ static void nk_prop_impact(unsigned i, unsigned f)
 const D2SProps nk_props = { nk_prop_count, nk_prop_collider, nk_prop_disabled, nk_prop_impact, 1u };   /* the snowman (prop 0) takes Lost World's prop reaction (user, 2026-12-08) */
 
 /* ── the core's entry points ─────────────────────────────────────────── */
+uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 static void refl_alloc(void);   /* the floor's reflection, below */
+static uint32_t s_snow_buf, s_spray_buf;
 int nk_boot(void)
 {
     if (!tables_load()) {
@@ -1197,6 +1210,8 @@ int nk_boot(void)
         return 0;
     }
     refl_alloc();   /* the floor's reflection (floor_reflect): without it the walkway has none */
+    s_snow_buf = xbox_HeapAllocHigh(405u * 24u * 16u, 16);
+    s_spray_buf = xbox_HeapAllocHigh(60u * 7u * 16u, 16);
     s_ready = 1;
     return 1;
 }
@@ -1235,8 +1250,9 @@ const uint32_t *nk_fog(void)
  * angle turns groups 0 and 2. An area change (0x1ED0A0) swaps types
  * (courtyard: 5 -> 3, 4 -> 2; back: 3 -> 5, 2 -> 4), and a camera cut
  * (target 5 or eye 12.5 in a frame, 0x356D0) moves the type-3 flakes with
- * the target (0x1ECFD0). Replays use 0x1E9920 / 0x1ECAF0 (DOA3 re-runs the
- * fight instead). */
+ * the target (0x1ECFD0). DOA2U's replays use 0x1E9920 / 0x1ECAF0; DOA3's KO
+ * replay plays recorded frames too (it does not re-run the fight), but the
+ * flakes are ambient: here they keep falling through it (not ported). */
 #define N_FLAKES 405
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 #define N_SNOW   0x25F8      /* 0x750C50: points */
@@ -1244,7 +1260,6 @@ uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 typedef struct { float p[4], v[3], home[4]; int32_t ang; int16_t age; int8_t type; } Flake;
 static Flake s_fl[N_FLAKES];
 static float s_snow_rand[1024];
-static uint32_t s_snow_buf;          /* guest: the points */
 static uint32_t s_snow_n;            /* 0xE37D98: points written */
 static float s_cam_t[3], s_cam_e[3];
 static int s_cam_ok;
@@ -1327,11 +1342,12 @@ static void snow_respawn(Flake *f)
     }
 }
 /* 0x1EC380 */
+static int s_snow_state = 3;
 static void snow_init(void)
 {
     int i;
-    if (!s_snow_buf) s_snow_buf = xbox_HeapAllocHigh(N_SNOW * 16u, 16);
     if (s_snow_buf) memset((void *)XBOX_PTR(s_snow_buf), 0xFF, N_SNOW * 16u);
+    s_snow_state = 3;
     for (i = 0; i < 1024; i++) s_snow_rand[i] = rndf();
     for (i = 0; i < N_FLAKES; i++) {
         Flake *f = &s_fl[i];
@@ -1357,11 +1373,12 @@ static void snow_init(void)
 /* 0x1ED0A0: an area change swaps the flakes' types */
 static void snow_area_change(void)
 {
-    int a4 = 0, a3 = 0, a2 = 0, a5 = 0, i;
-    if (s_state == s_state_prev) return;
+    int a4 = 0, a3 = 0, a2 = 0, a5 = 0, i, prev = s_snow_state;
+    if (s_state == prev) return;
+    s_snow_state = s_state;
     if (s_state == 2) { a2 = 1; a5 = 1; }
-    else if (s_state == 0 && s_state_prev == 1) a4 = 1;
-    else if ((s_state == 0 || s_state == 1) && s_state_prev == 2) { a3 = 1; a4 = 1; }
+    else if (s_state == 0 && prev == 1) a4 = 1;
+    else if ((s_state == 0 || s_state == 1) && prev == 2) { a3 = 1; a4 = 1; }
     else return;
     for (i = 0; i < N_FLAKES; i++) {
         Flake *f = &s_fl[i];
@@ -1532,7 +1549,6 @@ static float s_spray_t294[2][3], s_spray_t27c[2][3];
 static float s_sb_now[2][15][3], s_sb_prev[2][15][3];
 static uint8_t s_sp_state[2], s_sp_mount[2], s_sp_splat[2];
 static int s_spray_bones_ok;
-static uint32_t s_spray_buf;
 static float s_spray_w = 1.0f;   /* object 0x188's width */
 static unsigned s_spray_emits;
 
@@ -1722,6 +1738,7 @@ static void spray_triggers(void)
                         else if (splat == 1 && s_sp_splat[f] != 1) spray_emit(11, e, v, 2, 1.0f);
                     } else {   /* sliding low, stunned: a trail */
                         float cntf = floorf(l * 50.0f), t;
+                        if (cntf > 16.0f) cntf = 16.0f;
                         v[0] *= 0.025f; v[2] *= 0.025f; v[1] = 0.035f;
                         for (t = 0.0f; t < cntf; t += 1.0f) {
                             float k = t / cntf;
@@ -1817,7 +1834,6 @@ static void spray_draw(void)
     float fov = MEMF(0x598B1Cu), per;
     D2SPoints pt;
     int pass, gi, i, n = 0;
-    if (!s_spray_buf) s_spray_buf = xbox_HeapAllocHigh(N_SPRAY_G * 7u * 16u, 16);
     if (!s_spray_buf || s_area == 0) return;
     for (gi = 0; gi < s_spray_count; gi++)
         for (i = 0; i < s_spray[gi].n; i++) if (s_spray[gi].q[i].a > 0.0f && s_spray[gi].q[i].type > 2) n++;
@@ -2010,11 +2026,13 @@ static void floor_reflect(void)
             PUSH32(esp, 0); sub_00180730_gen();
             esp += 4;
         }
+        d2s_mirror_end(&s_mir);
+        d2s_mirror_floor_begin(&s_mir, s_refl_vsh, &s_stage, 0.275f);
+        for (i = 0; i < 13; i++) d2s_mirror_object(d2s_obj_at(k_floor[i]), &s_stage);
+        d2s_mirror_floor_end();
+    } else {
+        d2s_mirror_end(&s_mir);
     }
-    d2s_mirror_end(&s_mir);
-    d2s_mirror_floor_begin(&s_mir, s_refl_vsh, &s_stage, 0.275f);
-    for (i = 0; i < 13; i++) d2s_mirror_object(d2s_obj_at(k_floor[i]), &s_stage);
-    d2s_mirror_floor_end();
     if (d2s_test()) {
         static unsigned s_n;
         if ((s_n++ % 600u) == 0) { fprintf(stderr, TAG " floor reflection: mirror at %.3f\n", h); fflush(stderr); }
@@ -2086,8 +2104,8 @@ typedef struct { float p[3], v[3]; int32_t r[3]; float spin[3]; uint32_t obj; in
 static Debris s_deb[2][14];
 static int s_pend_f = 2, s_pend_k;   /* 0xE37D04 bytes 2 / 3 */
 static int s_edge_f = -1;   /* the fall edges' fighter (fall_edges) */
-static int s_trans_id;      /* DOA2U's TransitionID (0x87D570): the side fallen from, 1-3 */
-static uint32_t s_wall_mod[8]; static uint8_t s_wall_was[8]; static int s_nwall_mod;
+static struct { uint32_t addr, slot, epoch; uint8_t was; } s_wall_mod[24];
+static int s_nwall_mod;
 
 /* The break's rumble: BreakKokuAnPanel 0x1EEF6F calls
  * StartRumbleNoSource(f, 0x2B6, 6, 0, 0) for fighters 0 and 1; the shared
@@ -2109,8 +2127,10 @@ static void panels_reset(void)
     s_pend_f = 2;
     s_edge_f = -1;
     s_trans_id = 0;
-    /* the walls a break retyped: the converted dat is kept for the load */
-    for (i = 0; i < s_nwall_mod; i++) MEM8(s_wall_mod[i] + 6) = s_wall_was[i];
+    /* the walls a break retyped: only restore if the same slot & load epoch is still resident */
+    for (i = 0; i < s_nwall_mod; i++)
+        if (s_wall_mod[i].epoch == d2s_slot_epoch(s_wall_mod[i].slot))
+            MEM8(s_wall_mod[i].addr + 6) = s_wall_mod[i].was;
     s_nwall_mod = 0;
 }
 static void panel_debris(Debris *d, int k, const float *push)
@@ -2151,7 +2171,17 @@ static void panel_wall(const float *pp)
         if (dot < lo) { lo = dot; best = d; if (dot <= -1.0f) break; }
     }
     if (!best) return;
-    if (s_nwall_mod < 8) { s_wall_mod[s_nwall_mod] = best; s_wall_was[s_nwall_mod++] = MEM8(best + 6); }
+    /* 2026-12-22: already open (a replay breaks a panel again after a
+     * rewind): not kept a second time, or panels_reset would put 0x0E back */
+    if (MEM8(best + 6) == 0x0E) return;
+    if (s_nwall_mod < 24) {
+        uint32_t slot = MEM8(A_STAGE_BANK_INDEX);
+        s_wall_mod[s_nwall_mod].addr = best;
+        s_wall_mod[s_nwall_mod].slot = slot;
+        s_wall_mod[s_nwall_mod].epoch = d2s_slot_epoch(slot);
+        s_wall_mod[s_nwall_mod].was = MEM8(best + 6);
+        s_nwall_mod++;
+    }
     MEM8(best + 6) = 0x0E;
 }
 /* BreakKokuAnPanel 0x1EECD0 */
@@ -2197,7 +2227,9 @@ static void panels_frame(int live)
             if (d->v[1] < 0.0f && d->p[1] < -2.0f) d->on = 0;
             if (--d->life < 0) d->on = 0;
         }
-    if (s_area != 0) return;
+    /* a new break is picked in live fights only (0x1EF1A0's battle-state
+     * test); a replay's come from its records (nk_replay) */
+    if (s_area != 0 || d2s_replay()) return;
     for (f = 0; f < 2; f++) {
         uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
         const uint8_t *e = xb(X_PANELS, 24u * 0x1Cu);
@@ -2293,6 +2325,9 @@ static int trans_side(float x, float z)
 static void fall_frame(int live)
 {
     int f;
+    /* 2026-12-22: not in the KO replay: the fighters are the records', and
+     * the edges would write into the played positions */
+    if (d2s_replay()) { s_edge_f = -1; return; }
     fall_edges(live);
     if (!live || MEM8(A_PAUSED) == 1 || s_area != 0 || MEM8(A_TIER_DONE)) return;
     for (f = 0; f < 2 && s_edge_f < 0; f++)
@@ -2315,7 +2350,6 @@ static void fall_frame(int live)
  * transition phase 2 predicts the landing (0xA1F00, DOA2U 0xF63F0) and the
  * cameras ask for their state 6 at the tier change (0x244C0, DOA2U
  * StageTransitionPhase 1). 1 = done here. */
-static unsigned s_fall_no;   /* falls so far: a fall camera shot belongs to one */
 int nk_tier_switch(void)
 {
     uint32_t f, p;
@@ -2325,7 +2359,7 @@ int nk_tier_switch(void)
     p = D2S_PLAYERS + f * 0x68u;
     x = MEMF(p + 4); z = MEMF(p + 0xC);
     s_trans_id = trans_side(x, z);   /* GetNextTransitionID 0x1441B0 */
-    s_fall_no++;
+    d2s_tiers_switched();
     MEM8(0x9B273Au) = 0; MEM32(0x9B25ACu) = 0;   /* as 0xA8510 */
     d2s_set_area(D2S_KOKUAN, 1);
     s_area = 1;
@@ -2346,14 +2380,14 @@ int nk_transition_active(void)
  * the fall's start (0x9B26C4, FUN_000AB3D0); 0x9B2832 set has DOA3's
  * 0xA6F80 put the jumper there (and its ground, 0x5CE7F0). DOA2U skips it
  * in cutscenes 0xF / 0x11, which DOA3 does not play. */
-void nk_jump_anchor(void)
+void nk_jump_anchor(uint32_t j)
 {
     static const uint32_t tab[3] = { 0x750528u, 0x7505A8u, 0x750618u };
     static const int cnt[3] = { 8, 7, 7 };
     const float *a;
     float x, z, best = 1e6f;
     int t = s_trans_id - 1, i, k = 0;
-    if (t < 0 || t > 2 || (a = (const float *)xb(tab[t], (uint32_t)cnt[t] * 16u)) == NULL) { MEM8(0x9B2832u) = 0xFFu; return; }
+    if (t < 0 || t > 2 || (a = (const float *)xb(tab[t], (uint32_t)cnt[t] * 16u)) == NULL) return;
     if (MEM8(0x9B2832u) != 0xFFu) { x = MEMF(0x9B26C4u); z = MEMF(0x9B26CCu); }
     else { uint32_t p = D2S_PLAYERS + (uint32_t)MEM8(0x59301Cu) % 2u * 0x68u; x = MEMF(p + 4); z = MEMF(p + 0xC); }
     for (i = 0; i < cnt[t]; i++) {
@@ -2361,7 +2395,7 @@ void nk_jump_anchor(void)
         if (d < best) { best = d; k = i; }
     }
     for (i = 0; i < 4; i++) MEMF(0x9B26C4u + (uint32_t)i * 4u) = a[k * 4 + i];
-    MEM8(0x9B2832u) = 0;
+    MEM8(0x9B2832u) = (uint8_t)j;
 }
 /* The fall's camera. At the tier switch DOA2U asks for camera state 0x1B
  * (SelectCameraStateForBattlePhase 0x3C8D0, when StageTransitionPhase turns 1,
@@ -2378,200 +2412,14 @@ void nk_jump_anchor(void)
  * fighter jumps down (end condition 5) and the camera returns to its state.
  * The shots write the camera itself (a cut), and the way back is smoothed.
  * DOA3's tier switch puts its camera in its own transition state 6 (0x244C0:
- * 0x23430 and 0x234C0 say no), FUN_00021DD0, whose shots are DOA3's; on Koku
- * An 0x21DD0 runs this instead, with DOA2U's shots read from DOA2.xbe.
- * Keyframe {u8 channel A[4] (kind 0 look-at / 1 position / 2 angles, source,
- * offset mode, every frame), f32 a[3], da[3], u8 B[4], b[3], db[3], u8 mode
- * (UpdatePositionAndRotation 0x34510), u8 roll[4], roll, droll, u8 fov[4],
- * fov, dfov, u8 end[4] (+1 smooth off on leaving), f32 end value}. */
-#define X_SHOTS  0x64A560u
-#define CAM_SIZE 0xC80u
-static struct {
-    uint32_t cam;
-    int on, kf, n, f;
-    uint8_t script[3 * 0x5C];
-    float v[2][3], roll, fov, dist;
-    int rx, ry;                   /* PositionalData RotationX / Y, CameraDistance */
-    unsigned no;                  /* the fall (s_fall_no) */
-    uint8_t mode0;                /* the camera's update mode (+0xABD) before the shot */
-} s_fc;
-static float cam_kf(int i) { float r; memcpy(&r, s_fc.script + s_fc.kf * 0x5C + i * 4, 4); return r; }
-static const uint8_t *cam_b(int i) { return s_fc.script + s_fc.kf * 0x5C + i * 4; }
-static void cam_load(void)
+ * 0x23430 and 0x234C0 say no), FUN_00021DD0, whose shots are DOA3's; there the
+ * camera of all the imported stages' falls runs instead, DOA2U's own routine
+ * with its shots from DOA2.xbe (d2s_tiers.c d2s_fall_camera). This is Koku
+ * An's TransitionID for it, f the faller. */
+int nk_fall_tid(int f)
 {
-    int i;
-    for (i = 0; i < 3; i++) { s_fc.v[0][i] = cam_kf(1 + i); s_fc.v[1][i] = cam_kf(8 + i); }
-    s_fc.roll = cam_kf(0x10); s_fc.fov = cam_kf(0x13);
-}
-static float hip_y(int f) { float b[3]; d2s_bone_pos(f, 0, b); return b[1]; }   /* DOA2U BoneWorldPositions[f][0].y */
-/* DOA2U's InStageFall (Fighter +0x54; DOA3 Player +0x50), the flag alone:
- * DetectStageFall sets it on the faller, and on the jumper when its jump
- * takes it over the edge. FallingState (0x9B26BC) is no test: the tier
- * switch sets it on both fighters, and the jump starts only while the
- * jumper's flag is clear (DOA2U 0x1027B0). */
-static int in_stage_fall(int f)
-{
-    return MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x50u) != 0;
-}
-static int cam_point(int src, float *o)
-{
-    int f = s_fc.f, g = f ^ 1;
-    uint32_t pf = D2S_PLAYERS + (uint32_t)f * 0x68u, pg = D2S_PLAYERS + (uint32_t)g * 0x68u;
-    switch (src) {
-    case 2: o[0] = o[1] = o[2] = 0.0f; return 1;
-    case 3: o[0] = MEMF(0x5CE8CCu + (uint32_t)f * 0x10u); o[2] = MEMF(0x5CE8D4u + (uint32_t)f * 0x10u);
-            o[1] = d2s_ground_height(o[0], o[2]); return 1;   /* AirTargetPositions[faller] (DOA3 0x5CE8CC, 0xA1F00), SampleHeightSimple */
-    case 4: o[0] = MEMF(pf + 4); o[1] = hip_y(f); o[2] = MEMF(pf + 0xC); return 1;
-    case 5: o[0] = MEMF(pg + 4); o[1] = hip_y(g); o[2] = MEMF(pg + 0xC); return 1;
-    case 6: o[0] = (MEMF(pf + 4) + MEMF(pg + 4)) * 0.5f; o[1] = (hip_y(f) + hip_y(g)) * 0.5f;
-            o[2] = (MEMF(pf + 0xC) + MEMF(pg + 0xC)) * 0.5f; return 1;
-    }
-    return 0;
-}
-static float ang(int a) { return (float)a * (6.2831853f / 65536.0f); }
-/* 0x21DD0 (EAX the camera): 1 = this was Koku An's fall camera */
-int nk_fall_camera(uint32_t cam)
-{
-    float pos[3], look[3], o[3], dist;
-    int rx, ry, ch, i, first = 0, adv = 0;
-    uint8_t mode;
-    if (d2s_current() != D2S_KOKUAN) return 0;
-    if (s_fc.cam == cam && s_fc.no == s_fall_no && !s_fc.on) {
-        /* this fall's shot is over: its way back is pending */
-        if (MEM8(cam + 0xAC2u)) {
-            uint32_t r[6] = { eax, ecx, edx, ebx, esi, edi };
-            ecx = cam; PUSH32(esp, 0); sub_000232F0();
-            eax = r[0]; ecx = r[1]; edx = r[2]; ebx = r[3]; esi = r[4]; edi = r[5];
-        }
-        return 1;
-    }
-    if (MEM8(cam + 0xAC2u) && s_fc.cam == cam && s_fc.no == s_fall_no && s_fc.on) {
-        /* asked again during the shot: it goes on */
-        MEM8(cam + 0xABEu) = 0; MEM8(cam + 0xAC4u) = 0;
-    } else if (MEM8(cam + 0xAC2u) || s_fc.cam != cam) {   /* ResetCamera: the state's first frame */
-        const uint8_t *t = xb(X_SHOTS, 0xA8u * 20u);
-        uint32_t pick[3];
-        int side, n = 0;
-        s_fc.cam = 0; s_fc.on = 0;
-        if (!t) return 0;
-        s_fc.f = MEM8(0x59301Cu) & 1;   /* the transition's faller (DOA2U TransitionState) */
-        side = s_trans_id ? s_trans_id : trans_side(MEMF(D2S_PLAYERS + (uint32_t)s_fc.f * 0x68u + 4),
-                                                    MEMF(D2S_PLAYERS + (uint32_t)s_fc.f * 0x68u + 0xC));
-        for (i = 0; i < 0xA8 && n < 3; i++) {   /* the first group of matches, as 0x32A90 */
-            int32_t e[5], g[5];
-            memcpy(e, t + i * 20, 20);
-            if (!((e[2] < 0 || e[2] == 0x13) && (e[3] < 0 || e[3] == side) && e[4] < 0)) continue;
-            if (n) { memcpy(g, t + pick[0] * 20, 20); if (g[2] != e[2] || g[3] != e[3] || g[4] != e[4]) break; }
-            if (e[1] > 0 && e[1] <= 3) pick[n++] = (uint32_t)i;
-        }
-        if (!n) return 0;
-        {
-            int32_t e[5];
-            const uint8_t *s;
-            memcpy(e, t + pick[d2s_live_frames % (unsigned)n] * 20, 20);   /* DOA2U: FUN_000D93F0() % n */
-            if (!(s = xb((uint32_t)e[0], (uint32_t)e[1] * 0x5Cu))) return 0;
-            memcpy(s_fc.script, s, (size_t)e[1] * 0x5Cu);
-            s_fc.n = e[1];
-            if (d2s_test()) {
-                fprintf(stderr, TAG " fall camera: side %d, faller %d, shot %08X (%d of %d)\n", side, s_fc.f, (unsigned)e[0],
-                        (int)(d2s_live_frames % (unsigned)n) + 1, n);
-                fflush(stderr);
-            }
-        }
-        s_fc.cam = cam; s_fc.on = 1; s_fc.kf = 0; s_fc.no = s_fall_no;
-        s_fc.rx = s_fc.ry = 0; s_fc.dist = 0.0f;
-        if (d2s_test()) {
-            uint32_t t = 0x5CE8CCu + (uint32_t)s_fc.f * 0x10u;
-            fprintf(stderr, TAG " fall camera: the faller's landing %.2f %.2f %.2f (0x5CE8CC)\n", MEMF(t), MEMF(t + 4u), MEMF(t + 8u));
-            fflush(stderr);
-        }
-        cam_load();
-        {   /* FUN_00029570 (DOA2U ResetDefaultCamParams), then no smoothing: the shot is the camera */
-            uint32_t r[6] = { eax, ecx, edx, ebx, esi, edi };
-            eax = cam; PUSH32(esp, 0); sub_00029570();
-            eax = r[0]; ecx = r[1]; edx = r[2]; ebx = r[3]; esi = r[4]; edi = r[5];
-        }
-        s_fc.mode0 = MEM8(cam + 0xABDu);
-        MEM8(cam + 0xABEu) = 0; MEM8(cam + 0xAC4u) = 0;   /* InterpolateCamera, IsLocked: the shot is the camera */
-        first = 1;
-    }
-    for (i = 0; i < 3; i++) { pos[i] = MEMF(cam + (uint32_t)i * 4u); look[i] = MEMF(cam + 0x10u + (uint32_t)i * 4u); }
-    for (ch = 0; ch < 2; ch++) {
-        const uint8_t *c = cam_b(ch * 7);
-        float *v = s_fc.v[ch];
-        if (c[3] != 1 && !first) continue;
-        if (c[0] == 0 || c[0] == 1) {
-            float *dst = c[0] == 0 ? look : pos;
-            if (!cam_point(c[1], o)) continue;
-            if (c[2] == 1) { o[0] += v[0]; o[1] += v[1]; o[2] += v[2]; }   /* 0x2F7F0 mode 1: as it is (Koku An's only mode) */
-            dst[0] = o[0]; dst[1] = o[1]; dst[2] = o[2];
-        } else if (c[0] == 2) {   /* angles: source 2 as they are, 8 / 9 from P2's or P1's facing */
-            int base;
-            if (c[1] == 2) base = 0;
-            else if (c[1] == 8) base = (int)MEM32(D2S_PLAYERS + ((s_fc.f & 1) ? 0u : 0x68u) + 0x14u);
-            else if (c[1] == 9) base = (int)MEM32(D2S_PLAYERS + ((s_fc.f & 1) ? 0x68u : 0u) + 0x14u);
-            else continue;        /* 7, the angle between the fighters: not in Koku An's shots */
-            s_fc.rx = (int)(v[0] * 182.04445f); s_fc.ry = (int)(v[1] * 182.04445f) + base; s_fc.dist = v[2];
-        }
-    }
-    rx = s_fc.rx; ry = s_fc.ry; dist = s_fc.dist;
-    {   /* roll and field of view (kind 2: set) */
-        const uint8_t *r = cam_b(0xF), *fv = cam_b(0x12);
-        if ((r[1] == 1 || first) && r[0] > 1) MEMF(cam + 0x34u) = s_fc.roll * 0.017453292f;
-        if ((fv[1] == 1 || first) && fv[0] > 1) MEMF(cam + 0x30u) = s_fc.fov * 0.017453292f;
-    }
-    for (i = 0; i < 3; i++) { s_fc.v[0][i] += cam_kf(4 + i); s_fc.v[1][i] += cam_kf(0xB + i); }
-    s_fc.fov += cam_kf(0x14); s_fc.roll += cam_kf(0x11);
-    mode = cam_b(0xE)[0];
-    if (mode == 0) {           /* UpdatePositionAndRotation 0: from the look-at, the angles and the distance */
-        float h = cosf(ang(rx)) * dist;
-        pos[0] = look[0] + sinf(ang(ry)) * h; pos[1] = look[1] + sinf(ang(rx)) * dist; pos[2] = look[2] + cosf(ang(ry)) * h;
-    } else if (mode == 2) {    /* 2: the look-at from the position */
-        float h = cosf(ang(rx)) * dist;
-        look[1] = pos[1] - sinf(ang(rx)) * dist; look[0] = pos[0] - sinf(ang(ry)) * h; look[2] = pos[2] - cosf(ang(ry)) * h;
-    }
-    for (i = 0; i < 3; i++) { MEMF(cam + (uint32_t)i * 4u) = pos[i]; MEMF(cam + 0x10u + (uint32_t)i * 4u) = look[i]; }
-    {   /* after the state DOA3 runs 0x268D0 (smoothing toward the Desired fields when IsLocked),
-         * 0x27100 (update mode 1: the eye kept 3.5 from the target) and 0x26DD0, which calls
-         * UpdatePositionAndRotation 0x28170 (EAX the update mode +0xABD, ESI the camera: 0 eye from
-         * the angles +0x20 / +0x24 and distance +0x2C, 1 those from eye and target, 2 target from
-         * them), as DOA2U's 0x34510: so the shot's mode and angles go into the camera, as DOA2U's
-         * state writes them, and the game builds the same pose */
-        MEM8(cam + 0xABEu) = 0; MEM8(cam + 0xAC4u) = 0;
-        MEM8(cam + 0xABDu) = mode <= 2 ? mode : 1;
-        if (mode != 0 && mode != 2) {   /* as 0x28170 mode 1: the angles and distance of eye and target */
-            float dx = pos[0] - look[0], dy = pos[1] - look[1], dz = pos[2] - look[2], h = sqrtf(dx * dx + dz * dz);
-            ry = (int)(atan2f(dx, dz) * 10430.378f);
-            rx = (int)(atan2f(dy, h > 0.0f ? h : 1.0f) * 10430.378f);
-            dist = sqrtf(dx * dx + dy * dy + dz * dz);
-        }
-        MEM32(cam + 0x20u) = (uint32_t)rx; MEM32(cam + 0x24u) = (uint32_t)ry; MEMF(cam + 0x2Cu) = dist;
-    }
-    {   /* the end condition */
-        const uint8_t *e = cam_b(0x15);
-        float val = cam_kf(0x16), y;
-        switch (e[0]) {
-        case 1: case 2: case 3:
-            y = e[0] == 1 ? hip_y(s_fc.f) : e[0] == 2 ? hip_y(s_fc.f ^ 1) : (hip_y(0) + hip_y(1)) * 0.5f;
-            adv = val > y; break;
-        case 4: adv = in_stage_fall(s_fc.f); break;
-        case 5: adv = in_stage_fall(s_fc.f ^ 1); break;
-        case 6: { uint32_t p = D2S_PLAYERS + (uint32_t)(s_fc.f ^ 1) * 0x68u; adv = MEM8(p + 0x33) == 1 && MEM16(p + 0x2E) == 0x39u; } break;
-        }
-        if (adv) {
-            if (++s_fc.kf < s_fc.n) cam_load();
-            else {   /* back to the camera's own state (FUN_000232F0, ECX the camera), smoothed unless the keyframe says */
-                uint32_t r[6] = { eax, ecx, edx, ebx, esi, edi };
-                s_fc.on = 0;
-                MEM8(cam + 0xABEu) = e[1] ? 0 : 1;
-                MEM8(cam + 0xABDu) = s_fc.mode0;
-                ecx = cam; PUSH32(esp, 0); sub_000232F0();
-                eax = r[0]; ecx = r[1]; edx = r[2]; ebx = r[3]; esi = r[4]; edi = r[5];
-                if (d2s_test()) { fprintf(stderr, TAG " fall camera: done\n"); fflush(stderr); }
-            }
-        }
-    }
-    return 1;
+    uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
+    return s_trans_id ? s_trans_id : trans_side(MEMF(p + 4), MEMF(p + 0xC));
 }
 int nk_fall_allowed(void)
 {
@@ -2800,6 +2648,101 @@ static void fall_probe(void)
  * and 0xF5-0xFC, 0x13-0x19, 0x10-0x12; the load hook (0x1EAB80) objects 0
  * and 0x188. Until 2026-12-20 none of them was set: each drew with its
  * file's depth writes. */
+/* ── the KO replay (D2S_REPLAY_BYTES) ──────────────────────────────────
+ * DOA2U keeps Koku An's state in its replay records: the area (+0x44, Process-
+ * KokuAnAreaState 0x1EE850; here DOA3's tier byte, which ReplayApplyStage-
+ * State 0x9A250 restores, d2s_after_floor), the panels' broken bits and the
+ * pending break (0xE37D04 bytes 2 / 3; +0x46 / +0x47.., SyncKokuAnPanelStates
+ * 0x1EB0D0) and the snowman's hit and broken flag (bytes 0 / 1, +0x45,
+ * SyncKokuAnPropState 0x1EF8D0). The replay's start resets the stage first
+ * (DOA2U's +0x87: d2s.c replay_start), then each played record gives them
+ * back: a panel or the snowman that the record has whole again is reset
+ * (FUN_001E9170 clears the debris; ResetKokuAnSnowman), the pending break
+ * breaks its panel again (BreakKokuAnPanel from ProcessKokuAnPanelBreaks,
+ * whose own pick runs in live fights only: panels_frame) and the snowman's
+ * recorded hit breaks it again (ProcessKokuAnPropPieces: prop_update). A
+ * break passed by a seek sets the bit alone, as DOA2U. Here the random
+ * state goes with them (DOA2U's does not), so a replayed break throws its
+ * pieces as the fight's did. The record is written after the stage's
+ * update, so a hit and its break share one record: the break's random state
+ * and the pieces' steps since are kept too, and a record that has the
+ * snowman broken rebuilds its pieces to that step (broken before the replay's
+ * first frame: lying where they fell, not thrown again). Bytes: 0-4 the
+ * panels' bits, 5 / 6 the pending break's fighter / panel, 7 the snowman
+ * (hit | broken << 7), 8-11 the random state, 12 the transition id, 13
+ * 1 = written, 14-15 the pieces' steps, 16-19 the break's random state,
+ * 20-27 its push (x, z). */
+static struct { uint8_t b[D2S_REPLAY_BYTES]; int fresh, any; } s_rp;
+void nk_replay(uint8_t *b, int play)
+{
+    int i;
+    if (!s_ready) return;
+    if (!play) {
+        memset(b, 0, D2S_REPLAY_BYTES);
+        for (i = 0; i < N_PANELS; i++) if (s_pbroken[i] == 1) b[i >> 3] |= (uint8_t)(1u << (i & 7));
+        b[5] = (uint8_t)s_pend_f;
+        b[6] = (uint8_t)s_pend_k;
+        b[7] = (uint8_t)((s_hit & 0xF) | (s_broken ? 0x80 : 0));
+        memcpy(b + 8, &s_rng, 4);
+        b[12] = (uint8_t)s_trans_id;
+        b[13] = 1;
+        b[14] = (uint8_t)s_prop_age; b[15] = (uint8_t)(s_prop_age >> 8);
+        memcpy(b + 16, &s_prop_seed, 4);
+        memcpy(b + 20, s_prop_push, 8);
+        return;
+    }
+    if (!b[13]) return;
+    /* the slowed replay plays a record twice: once is enough (a pending
+     * break would break the panel again) */
+    if (s_rp.any && !memcmp(s_rp.b, b, D2S_REPLAY_BYTES)) return;
+    memcpy(s_rp.b, b, D2S_REPLAY_BYTES);
+    s_rp.fresh = s_rp.any = 1;
+}
+static void replay_apply(void)
+{
+    const uint8_t *b = s_rp.b;
+    int i, unbroke = 0, hit = b[7] & 0xF, broken = b[7] >> 7;
+    if (!d2s_replay()) { s_rp.fresh = s_rp.any = 0; return; }
+    if (!s_rp.fresh) return;
+    s_rp.fresh = 0;
+    if (d2s_test()) {   /* testing: the record's snowman and panels, on a change */
+        static uint8_t s_last[8];
+        if (memcmp(s_last, b, 8)) {
+            fprintf(stderr, TAG " replay record: panels %02X%02X%02X%02X%02X pending %u/%u snowman hit %u broken %u (here: hit %d broken %d)\n",
+                    b[4], b[3], b[2], b[1], b[0], b[5], b[6], hit, broken, s_hit, s_broken);
+            fflush(stderr);
+            memcpy(s_last, b, 8);
+        }
+    }
+    for (i = 0; i < N_PANELS; i++) {
+        int rec = b[i >> 3] >> (i & 7) & 1;
+        if (s_pbroken[i] > 1) continue;   /* never a panel (DOA2U's 2) */
+        if (s_pbroken[i] == 1 && !rec) { s_pbroken[i] = 0; unbroke = 1; }
+        else if (!s_pbroken[i] && rec) s_pbroken[i] = 1;
+    }
+    if (unbroke) memset(s_deb, 0, sizeof s_deb);   /* FUN_001E9170 */
+    s_pend_f = b[5] < 2 ? b[5] : 2;
+    s_pend_k = b[6] < N_PANELS ? b[6] : 0;
+    if (s_broken && !broken) prop_reset();   /* ResetKokuAnSnowman */
+    s_hit = hit;
+    if (broken) {
+        uint32_t seed;
+        unsigned age = (unsigned)b[14] | (unsigned)b[15] << 8;
+        memcpy(&seed, b + 16, 4);
+        if (s_broken && (s_prop_seed != seed || s_prop_age > age)) prop_reset();   /* another break, or back before this step */
+        if (!s_broken) {   /* the break from its random state; prop_update steps on from here */
+            s_rng = seed;
+            memcpy(s_prop_push, b + 20, 8);
+            s_prop_push_rec = 1;
+            prop_break(hit < 2 ? hit : 0);
+            s_prop_push_rec = 0;
+        }
+        { unsigned cap = 0; while (s_broken && s_prop_age < age && cap++ < 480u) prop_update(); }   /* on to the record's step */
+        s_hit = hit;
+    }
+    memcpy(&s_rng, b + 8, 4);
+    s_trans_id = b[12];
+}
 static void render_flags_init(void)
 {
     static const uint16_t k_init[] = { 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC,
@@ -2840,9 +2783,18 @@ void nk_draw(int live)
     if (d2s_take_load(D2S_KOKUAN)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
     /* the load hook 0x1EAB80 (0x272FB0); rollback.491: again once another stage took the shared ground */
     if (xpr != s_last_xpr || !d2s_deform_mine(X_DEFORM)) d2s_deform_setup(X_DEFORM);
-    if (d2s_take_reset(D2S_KOKUAN) || xpr != s_last_xpr) { s_last_xpr = xpr; stage_init(); }
+    if (xpr != s_last_xpr) { s_last_xpr = xpr; d2s_take_reset(D2S_KOKUAN); stage_init(); }
+    else if (d2s_take_reset(D2S_KOKUAN)) {
+        /* the KO replay's start (d2s.c replay_start) is DOA2U's +0x87, not
+         * Init: KokuAn_UpdateAndDraw clears the panels' debris (FUN_001E90D0)
+         * and the snowman (ResetKokuAnPropPieces), in a replay the spray too
+         * (ClearSnowSprayPool); the panels' bits come from the records, the
+         * snow, its deformation, breath and fades carry on */
+        if (d2s_replay()) { memset(s_deb, 0, sizeof s_deb); prop_reset(); spray_reset(); }
+        else stage_init();
+    }
+    replay_apply();   /* the KO replay: the played record's panels and snowman */
     s_area = d2s_area(D2S_KOKUAN);
-    { void yoz_test_camera(void); yoz_test_camera(); }   /* DOA3_YOZTEST_CAM (testing) */
     d2s_camera_update();
     d2s_push_matrix();
     d2s_m_copy_from_guest(&d2s_world, A_WORLD_MATRIX);
@@ -2871,7 +2823,7 @@ void nk_draw(int live)
         draw_1e8730();
         draw_1e8900();
         draw_1e7be0();
-        if (live && MEM8(A_PAUSED) != 1) prop_update();
+        if (live && MEM8(A_PAUSED) != 1 && !d2s_replay()) prop_update();   /* a replay's steps come with its records (replay_apply) */
         draw_prop();
         draw_1e7b10();
         draw_1ebb70();

@@ -19,6 +19,8 @@ extern uint8_t doa3_stage_initial_cursor(uint8_t cur);
 extern int g_stage_cursor_keep;
 extern uint8_t doa3_ein_grid_gate(uint8_t ein_unlocked);
 extern void doa3_ein_grid_restore(void);
+uint32_t d2s_select_name_pos(uint32_t sprite, uint32_t pos);   /* 2026-12-23: d2s.c */
+uint32_t d2s_select_map(uint32_t row);
 void d2s_stage_list(void);   /* rollback.486: d2s.c, the imported stages in the Tag list too */
 extern uint32_t g_stage_rows;   /* rollback.480: the Stage Select table (0x29C960), relocated with a 16th row */
 extern uint32_t g_stage_cams;   /* rollback.480: the Stage Select cameras of stages 0x32+ (0x3EC910), relocated with Yozakura's (yozakura.c) */
@@ -89921,7 +89923,7 @@ loc_000D1F75: ;
     PUSH32(esp, 0); sub_000D22F0(); /* call 0x000D22F0 */
 
 loc_000D1F97: ;
-    eax = 0x29BB2C;
+    eax = d2s_select_map(edi); /* 2026-12-23: 0x29BB2C, or DOA2U's logo on an imported stage */
     PUSH32(esp, 0); sub_0006E1A0(); /* call 0x0006E1A0 */
 
 loc_000D1FA1: ;
@@ -89945,6 +89947,7 @@ loc_000D1FC0: ;
 
 loc_000D1FC8: ;
     if (CMP_NE(MEM8(edi), 0)) goto loc_000D2049; /* jne: not equal / not zero */
+    if (d2s_select_map(edi) != 0x29BB2Cu) goto loc_000D2049; /* 2026-12-23: no map, no marker */
 
 loc_000D1FCD: ;
     ecx = MEM32(esi + 0x214);
@@ -89988,7 +89991,7 @@ loc_000D2049: ;
     PUSH32(esp, 0);
     eax = esp + 0xC;
     MEM32(esp + 0xC) = edx;
-    MEM32(esp + 0x10) = 0x312C1F6;
+    MEM32(esp + 0x10) = d2s_select_name_pos(edx, 0x312C1F6u); /* 2026-12-23: DOA2U's names are wider */
     _fs4 = (uint32_t)(esp); /* flag operand kept for a later jcc */
     PUSH32(esp, 0); sub_0006DF00(); /* call 0x0006DF00 */
 

@@ -539,3 +539,11 @@ names, `CrimsonLower_GetPropCollider` / `CrimsonLower_OnPropImpact` and
 
 No shared function was renamed or re-commented. That covers 0x105380, 0x143B10,
 0x1441B0, 0x101EC0, 0x14AF60, HandleStageFallThrowMoves and the DOA3 functions above.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None ported.
+* **Bloom**: the lower stage only: DOA2U's {div 4, threshold 0.25, TFACTOR 0.25} (Init 0x263020), run by 0x25F280 after the lens flare in slot 5 (0x1BDE00). **Not ported yet** (the lower stage's code is not started).

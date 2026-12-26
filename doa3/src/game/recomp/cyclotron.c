@@ -26,13 +26,15 @@
  *   (0x239E30); the orbiters' arc bolts (0x23EAA0 / 0x23B7F0 / 0x23E8C0 /
  *   0x23B580); the barriers and the force field (0x2383E0); the event's
  *   sounds (0x23A580); extra effect 1 (0x23A800: objects 0x3B, 0x3D, 0x3E
- *   after the fighters, no depth writes).
+ *   before the fighters' hair, no depth writes).
  * Extra effect 5, after the fighters (cy_late): the wall lightning
  * (0x23EDE0: 16 Catmull-Rom arcs as strips), the sparks (0x23EF30: 20
  * arcs as quads), the three screen flashes (0x23E1B0 / 0x23CAB0 /
  * 0x23D780), the glow {5, 5, 0.1, ramp} and the gate shimmer (0x23DB30).
  * The danger-KO flag DOA2U sets while the event's light is up (0x87D22C
  * = 2) is DOA3's 0x5A25DC = 2 (X-Octagon's electrified walls set it).
+ * The KO replay: DOA2U's record (0x23A930) and what it holds beside it, so
+ * each record shows the fight's frame (cy_replay).
  * Left out: the network state (0x23A930's second half). The transition-jump test (0x23A700) is always 0 here (no
  * move 0x35 across areas: Cyclotron has one area). */
 #define RECOMP_GENERATED_CODE
@@ -131,8 +133,17 @@ static uint32_t s_group;             /* 0xE454EC: the sound group to play */
 static uint32_t s_draw_ok;           /* 0xE45514 */
 static uint16_t s_e510;              /* 0xE45510 (packed, never set) */
 static float s_pos1[4], s_pos2[4], s_pos3[4];   /* 0xE45198 / 0xE45188 / 0xE42B9C */
-static uint8_t s_rp[7];              /* the replay's bytes for the frame */
-static int s_rp_have;                /* cy_replay gave this replay's frame */
+static uint32_t s_n_pack;            /* s_n where DOA2U packs it (before the live frame's decrement) */
+/* the KO replay (cy_replay, D2S_REPLAY_BYTES): the record played this
+ * frame, whether one was given in this replay, and its record (0x5CD558) */
+static uint8_t s_rp[D2S_REPLAY_BYTES];
+static int s_rp_have, s_was_replay;
+static uint32_t s_rp_rec, s_flick_rec, s_se_rec;
+#define A_REC_PLAY 0x5CD558u
+/* each slot's event: a seed for its lightning or sparks and where its
+ * fighter was (bone 0 x, z) when it began; set by the detector, recorded */
+static uint16_t s_seed[2];
+static float s_bx[2], s_bz[2];
 static int s_fogged;                 /* the fog flash is applied */
 /* the occluder fades */
 static struct { int16_t occ; float a, min; int8_t area; uint8_t always; } s_fade[N_FADES];
@@ -159,6 +170,12 @@ static int16_t s_bolt_tab[N_BOLT_TAB];   /* 0xE45788: by (set, orbiter, template
 static union { float f[LT_N * LT_DW]; uint32_t u[LT_N * LT_DW]; } s_lt;
 static union { float f[SP_N * SP_DW]; uint32_t u[SP_N * SP_DW]; } s_sp;
 static float s_sp_base[5][4];        /* 0xE45488 */
+/* what the arcs were last built from (slot's seed, start, wall), the
+ * lightning's angles at its build and its steps since */
+typedef struct { int on; uint16_t seed; float bx, bz; uint32_t wall; } BuildId;
+static BuildId s_lt_id, s_sp_id;
+static uint32_t s_lt_a0[LT_N][2];
+static uint32_t s_lt_steps;
 /* the gate shimmer */
 static D2SFxShimmer s_sh;
 static D2SFxShimmerItem s_sh_item;
@@ -173,6 +190,11 @@ static uint32_t s_g;
 
 /* ── small helpers ────────────────────────────────────────────────────── */
 static float rnd(void) { return (float)(int)d2s_fx_rand() * 3.0517578e-05f; }   /* Random() / 32768 */
+/* the arcs' builds draw from their slot's seed (the same LCG as Random), so
+ * a replayed record builds them again as the fight did */
+static uint32_t s_lrng;
+static unsigned lrand(void) { s_lrng = s_lrng * 0x343FDu + 0x269EC3u; return (s_lrng >> 16) & 0x7FFFu; }
+static float lrnd(void) { return (float)(int)lrand() * 3.0517578e-05f; }
 static float fmod_turn(float a)       /* fmod(a, 2 pi), + 2 pi when negative (DOA2U's pattern) */
 {
     float r = (float)fmod((double)a, 6.2831854820251465);
@@ -216,9 +238,15 @@ static void w_dir(const float *v, float *o)   /* 0x284370 / TransformDir4: w 0 *
     o[3] = 0.0f;
 }
 static void opq(uint32_t id) { d2s_draw_opaque(id); }
-/* DrawObjectEx(.., a < 1 ? 0x400 : 0x700, min(a, 1)) and DrawObjectIfVisible:
- * the frame's last list (DOA3 culls it) */
+/* the UV scrolls' direction: back when the replay plays backwards (0x8A7ED4) */
+static float uv_dir(void) { return s_step < 0.0f ? -1.0f : 1.0f; }
+/* DrawObjectIfVisible: the frame's last list (DOA3 culls it) */
 static void fx(uint32_t id, float a) { d2s_draw_alpha(id, a < 1.0f ? a : 1.0f); }
+/* DrawObjectEx(.., a < 1 ? 0x400 : 0x700, min(a, 1)): there and then unless
+ * faded; fx7 0x700 always. All of them went to the last list until
+ * 2026-12-23, after the fighters' hair, whose outline was left in them */
+static void fx7(uint32_t id, float a) { d2s_draw_ex(id, 0x700, a); }
+static void fxo(uint32_t id, float a) { d2s_draw_ex(id, a < 1.0f ? 0x400u : 0x700u, a); }
 static float fade(int i) { return s_reel ? 1.0f : s_fade[i].a; }
 static void bone4(int f, int b, float *o) { d2s_bone_pos(f, b, o); o[3] = 1.0f; }
 static float player_x(int f) { return MEMF(D2S_PLAYERS + (uint32_t)f * 0x68u + 4u); }
@@ -226,14 +254,13 @@ static float player_z(int f) { return MEMF(D2S_PLAYERS + (uint32_t)f * 0x68u + 0
 /* FixedAtan2 (y, x): a 16-bit angle */
 static int32_t fixed_atan2(float y, float x)
 {
-    double v = atan((double)y / (double)x);
-    if (x < 0.0f) v += y < 0.0f ? -3.141592653589793 : 3.141592653589793;
-    return (int32_t)(v * 10430.378);
+    if (x == 0.0f && y == 0.0f) return 0;
+    return (int32_t)(atan2((double)y, (double)x) * 10430.378);
 }
-/* 0x2839F0: a direction's pitch and yaw (DOA2U's: x and y under the root) */
+/* 0x2839F0: a direction's pitch and yaw */
 static void dir_angles(const float *d, int32_t *pitch, int32_t *yaw)
 {
-    float s = d[0] * d[0] + d[1] * d[1];
+    float s = d[0] * d[0] + d[2] * d[2];
     if (s <= 1e-15f) { *pitch = d[1] <= 0.0f ? 0x4000 : -0x4000; *yaw = 0; return; }
     *pitch = fixed_atan2(0.0f - d[1], sqrtf(s));
     *yaw = fixed_atan2(d[0], d[2]);
@@ -331,7 +358,8 @@ static void decode(const uint8_t *b)
     s_e510 = (uint16_t)(b[4] | b[5] << 8);
     s_n = b[6];
 }
-/* the bytes UpdateAndDraw packs into ReplayData +0x44..+0x4A */
+/* the bytes UpdateAndDraw packs into ReplayData +0x44..+0x4A (before the
+ * event SE and the live frame's decrement: s_n_pack) */
 static void encode(uint8_t *b)
 {
     b[0] = (uint8_t)s_tim[0];
@@ -339,13 +367,60 @@ static void encode(uint8_t *b)
     b[2] = (uint8_t)s_tim[1];
     b[3] = (uint8_t)(((s_act[1] & 1u) << 5) | (s_wall[1] & 0x1Fu) | ((s_who[1] & 1u) << 6) | (s_draw_ok << 7));
     b[4] = (uint8_t)s_e510; b[5] = (uint8_t)(s_e510 >> 8);
-    b[6] = (uint8_t)s_n;
+    b[6] = (uint8_t)s_n_pack;
+}
+/* The KO replay (STAGE_IMPORT_GUIDE rule 10). DOA2U records only the event
+ * state above; in its replay Cyclotron_ApplyReplayOrNetState 0x23A930
+ * decodes the played record (DAT_008a7edc +0x44) and the detector does not
+ * run (0xE45518 = 1), so the effects follow the records. The rest of the
+ * stage (orbiters, rings, rotations, elevators, UV scrolls) runs on its
+ * time step (GetStageTimeStep, the UV scrolls reversed with the replay,
+ * 0x8A7ED4), as here. What DOA2U holds across frames beside the record is
+ * kept with it here, so a record shows the fight's frame even after a seek,
+ * a rewind or for an event that began before the replay's first record:
+ * the event clocks 0xE45184 / 0xE45480 / 0xE42B78 (they hold their last
+ * value), the lightning's steps, and each slot's seed and start, from which
+ * the lightning and the sparks are built again (DOA2U builds them from
+ * Random and the fighter's bone 0 at the event's first frame).
+ * The save runs after cy_draw but before cy_late (DOA3's flush hooks), so a
+ * record has the clocks 0xE45480 / 0xE42B78 and the steps as cy_late finds
+ * them in that frame: what it needs to go on as the fight did.
+ * Bytes: 0-6 DOA2U's pack, 7 0xE45184, 8 0xE45480, 9 0xE42B78, 10 the
+ * lightning's steps, 11 1 = written, 12-15 the slots' seeds, 16-23 slot 0's
+ * start (x, z), 24-31 slot 1's. */
+static void encode_rec(uint8_t *b)
+{
+    uint32_t st = s_lt_steps > 0xFFu ? 0xFFu : s_lt_steps;
+    memset(b, 0, D2S_REPLAY_BYTES);
+    encode(b);
+    b[7] = (uint8_t)(s_e184 > 0xFFu ? 0xFFu : s_e184);
+    b[8] = (uint8_t)(s_e480 > 0xFFu ? 0xFFu : s_e480);
+    b[9] = (uint8_t)(s_e2b78 > 0xFFu ? 0xFFu : s_e2b78);
+    b[10] = (uint8_t)st;
+    b[11] = 1;
+    b[12] = (uint8_t)s_seed[0]; b[13] = (uint8_t)(s_seed[0] >> 8);
+    b[14] = (uint8_t)s_seed[1]; b[15] = (uint8_t)(s_seed[1] >> 8);
+    memcpy(b + 16, &s_bx[0], 4); memcpy(b + 20, &s_bz[0], 4);
+    memcpy(b + 24, &s_bx[1], 4); memcpy(b + 28, &s_bz[1], 4);
+}
+static void decode_rec(const uint8_t *b)
+{
+    decode(b);   /* Cyclotron_DecodeEventState */
+    s_e184 = b[7]; s_e480 = b[8]; s_e2b78 = b[9];
+    s_lt_steps = b[10];
+    s_seed[0] = (uint16_t)(b[12] | b[13] << 8);
+    s_seed[1] = (uint16_t)(b[14] | b[15] << 8);
+    memcpy(&s_bx[0], b + 16, 4); memcpy(&s_bz[0], b + 20, 4);
+    memcpy(&s_bx[1], b + 24, 4); memcpy(&s_bz[1], b + 28, 4);
 }
 void cy_replay(uint8_t *bytes, int play)
 {
     if (!s_ready) return;
-    if (!play) encode(bytes);
-    else { memcpy(s_rp, bytes, sizeof s_rp); s_rp_have = 1; }
+    if (!play) { encode_rec(bytes); return; }
+    if (!bytes[11]) return;   /* a record written before the stage was ready */
+    memcpy(s_rp, bytes, sizeof s_rp);
+    s_rp_have = 1;
+    s_rp_rec = MEM32(A_REC_PLAY);   /* the sparks' flicker goes with the records */
 }
 
 /* the case table 0x23759C: the |x| refinement around the corners */
@@ -398,9 +473,17 @@ static void detect(int replaying)
                 if (best_t <= s_tim[i]) { best_t = s_tim[i]; slot = i; }
             }
             s_act[slot] = 1; s_wall[slot] = w; s_tim[slot] = 0; s_who[slot] = (uint32_t)f;
+            /* the replay's: the seed its lightning or sparks are built from,
+             * and where the fighter is (the arcs' far end, DOA2U's bone 0
+             * at their build in the extra effect, the same frame) */
+            s_seed[slot] = (uint16_t)((d2s_fx_rand() << 1) ^ d2s_fx_rand());
+            s_bx[slot] = b[0]; s_bz[slot] = b[2];
         }
     }
-    for (i = 0; i < 2; i++) {   /* a new event: its sound group and where */
+    /* a new event: its sound group and where (not played backwards, 0x8A7ED4;
+     * in a replay once a record, which the slowed replay plays twice. The
+     * core keeps stage SEs off in replays; DOA2U plays them, 0x23A580) */
+    for (i = 0; i < 2 && !(replaying && (s_step < 0.0f || s_rp_rec == s_se_rec)); i++) {
         uint32_t w = s_wall[i];
         float *dst;
         if (!s_act[i] || s_tim[i] != 0) continue;
@@ -413,6 +496,7 @@ static void detect(int replaying)
         else { s_group = 1; dst = s_pos1; }
         bone4((int)(s_who[i] & 1u), 0, dst);
     }
+    s_se_rec = replaying ? s_rp_rec : 0;
     {
         int u = -1;
         if (s_act[0] == 1) u = s_act[1] == 1 ? (s_tim[1] <= s_tim[0]) : 0;
@@ -525,12 +609,12 @@ static void fades_update(void)
 static void barrier_frames(void)
 {
     float a;
-    at_stage(); a = fade(0); fx(0x61, a); if (a >= 1.0f) opq(0x62);
-    at_stage(); d2s_w_rot_y(0x8000); a = fade(1); fx(0x61, a); if (a >= 1.0f) opq(0x62);
-    at_stage(); d2s_w_scale3(-1.0f, 1.0f, 1.0f); a = fade(4); fx(0x63, a); fx(0x65, a);
-    at_stage(); d2s_w_scale3(-1.0f, 1.0f, -1.0f); a = fade(5); fx(0x63, a); fx(0x65, a);
-    at_stage(); d2s_w_scale3(1.0f, 1.0f, -1.0f); a = fade(6); fx(0x63, a); fx(0x65, a);
-    at_stage(); a = fade(7); fx(0x51, a); fx(0x63, a); fx(0x65, a);
+    at_stage(); a = fade(0); fxo(0x61, a); if (a >= 1.0f) opq(0x62);
+    at_stage(); d2s_w_rot_y(0x8000); a = fade(1); fxo(0x61, a); if (a >= 1.0f) opq(0x62);
+    at_stage(); d2s_w_scale3(-1.0f, 1.0f, 1.0f); a = fade(4); fxo(0x63, a); fxo(0x65, a);
+    at_stage(); d2s_w_scale3(-1.0f, 1.0f, -1.0f); a = fade(5); fxo(0x63, a); fxo(0x65, a);
+    at_stage(); d2s_w_scale3(1.0f, 1.0f, -1.0f); a = fade(6); fxo(0x63, a); fxo(0x65, a);
+    at_stage(); a = fade(7); fxo(0x51, a); fxo(0x63, a); fxo(0x65, a);
 }
 /* Cyclotron_DrawRotatingParts 0x237F30 */
 static void rotating_parts(void)
@@ -538,8 +622,8 @@ static void rotating_parts(void)
     static const float k_at[4][3] = { { -36.04f, 10.33f, 2.57f }, { -65.0f, -8.0f, -10.0f }, { 41.99f, 2.4f, 7.14f }, { 61.81f, -4.99f, 5.77f } };
     int i;
     if (!s_frozen) s_rot = fmod_turn(s_rot + s_step * s_rot_spd);
-    at_stage(); d2s_w_translate(0.0f, 2.4f, 0.0f); rz(s_rot); fx(0x2D, fade(0));
-    at_stage(); d2s_w_translate(0.0f, 2.4f, 0.0f); d2s_w_rot_y(0x8000); rz(s_rot); fx(0x2D, fade(1));
+    at_stage(); d2s_w_translate(0.0f, 2.4f, 0.0f); rz(s_rot); fxo(0x2D, fade(0));
+    at_stage(); d2s_w_translate(0.0f, 2.4f, 0.0f); d2s_w_rot_y(0x8000); rz(s_rot); fxo(0x2D, fade(1));
     at_stage(); d2s_w_translate(0.0f, -1.15f, 0.0f); rz(s_rot * 2.0f); opq(0x3A);
     for (i = 0; i < 4; i++) {
         at_stage(); d2s_w_translate(k_at[i][0], k_at[i][1], k_at[i][2]);
@@ -625,20 +709,20 @@ static void orbiters_a(void)
     float a = fade(2);
     int i;
     if (!s_frozen) for (i = 0; i < 8; i++) if (s_oa[i].on) { orb_push(&s_oa[i]); orb_step(&s_oa[i]); }
-    at_stage(); fx(0x56, a); fx(0x26, a);
+    at_stage(); fxo(0x56, a); fxo(0x26, a);
     for (i = 0; i < 8; i++) {
         const Orb *e = &s_oa[i];
         D2SMat m;
         if (!e->on) continue;
         orb_matrix(e); m = d2s_w;
-        ry(e->c); fx(0x59, a); fx(0x5C, a);
+        ry(e->c); fxo(0x59, a); fx(0x5C, a);
         d2s_set_blend(0x302, 1);
-        if (!s_frozen) d2s_fx_uv_scroll(d2s_obj_at(6), -0.01f, 0.01f);
+        if (!s_frozen) d2s_fx_uv_scroll(d2s_obj_at(6), uv_dir() * -0.01f, uv_dir() * 0.01f);
         d2s_w = m; d2s_w_rot_y(d2s_yaw); fx(6, a); fx(5, a * 0.8f);
         d2s_set_blend(0x302, 0x303);
-        d2s_w = m; ry(e->c); fx(0x59, a); fx(0x5B, a); fx(0x5A, a);
-        d2s_w = m; ry(e->a); fx(0x5F, a);
-        d2s_w = m; ry(e->b); fx(0x5D, a);
+        d2s_w = m; ry(e->c); fxo(0x59, a); fx(0x5B, a); fxo(0x5A, a);
+        d2s_w = m; ry(e->a); fxo(0x5F, a);
+        d2s_w = m; ry(e->b); fxo(0x5D, a);
     }
 }
 /* Cyclotron_UpdateDrawOrbitersB 0x23B220 */
@@ -652,20 +736,20 @@ static void orbiters_b(void)
         D2SMat m;
         if (!e->on) continue;
         orb_matrix(e); m = d2s_w;
-        ry(e->c); fx(0x59, a); fx(0x5C, a);
+        ry(e->c); fxo(0x59, a); fx(0x5C, a);
         d2s_set_blend(0x302, 1);
         if (!s_frozen) {
-            d2s_fx_uv_scroll(d2s_obj_at(0xE), -0.002f, 0.005f);
-            d2s_fx_uv_scroll(d2s_obj_at(0xD), -0.003f, -0.0005f);
-            d2s_fx_uv_scroll(d2s_obj_at(0xC), -0.007f, 0.001f);
+            d2s_fx_uv_scroll(d2s_obj_at(0xE), uv_dir() * -0.002f, uv_dir() * 0.005f);
+            d2s_fx_uv_scroll(d2s_obj_at(0xD), uv_dir() * -0.003f, uv_dir() * -0.0005f);
+            d2s_fx_uv_scroll(d2s_obj_at(0xC), uv_dir() * -0.007f, uv_dir() * 0.001f);
         }
         d2s_w = m; d2s_w_rot_y(i < 2 ? 0x4000u - d2s_pitch : d2s_pitch + 0xC000u);
         fx(0xE, a); fx(0xC, a); fx(0xD, a);
         d2s_set_blend(0x302, 0x303);
-        d2s_w = m; ry(e->c); fx(0x59, a); fx(0x5B, a); fx(0x5A, a);
-        d2s_w = m; ry(e->a); fx(0x5F, a);
+        d2s_w = m; ry(e->c); fxo(0x59, a); fx(0x5B, a); fxo(0x5A, a);
+        d2s_w = m; ry(e->a); fxo(0x5F, a);
     }
-    at_stage(); fx(0x5E, a);
+    at_stage(); fxo(0x5E, a);
 }
 
 /* ── the arc bolts between the orbiters ───────────────────────────────── */
@@ -913,9 +997,9 @@ static void ring_glows(void)
         d2s_w = m110; rz(s_ring[3] * sg); opq(0x49);
         d2s_w = m110; rz(s_ring[4] * sg); opq(0x4C);
         d2s_set_blend(0x302, 1);
-        for (i = 4; i >= 2; i--) { d2s_w = md0; rz(s_ring[i] * sg); fx(k_add[i][0], f4); fx(k_add[i][1], f3); }
-        d2s_w = m90; d2s_w_translate(0.0f, -2.4f, 0.0f); rz(s_ring[1] * sg); fx(k_add[1][0], f4); fx(k_add[1][1], f3);
-        if (!side) { d2s_w = m90; rz(s_ring[0]); fx(k_add[0][0], f4); fx(k_add[0][1], f3); }
+        for (i = 4; i >= 2; i--) { d2s_w = md0; rz(s_ring[i] * sg); fx7(k_add[i][0], f4); fx7(k_add[i][1], f3); }
+        d2s_w = m90; d2s_w_translate(0.0f, -2.4f, 0.0f); rz(s_ring[1] * sg); fx7(k_add[1][0], f4); fx7(k_add[1][1], f3);
+        if (!side) { d2s_w = m90; rz(s_ring[0]); fx7(k_add[0][0], f4); fx7(k_add[0][1], f3); }
         d2s_set_blend(0x302, 0x303);
     }
 }
@@ -928,11 +1012,11 @@ static void spinners(void)
     a = 1.0f - (float)s_n * 0.016666668f;
     if (!s_frozen) xset(X_SPIN_A, fmod_turn(xf(X_SPIN_A) + s_step * xf(X_SPIN_DA)));
     ang = xf(X_SPIN_A) * 4.0f;
-    d2s_w = d2s_world; rz(ang); fx(0x57, a);
-    d2s_w = d2s_world; ry(3.1415927f); rz(ang); fx(0x57, a);
+    d2s_w = d2s_world; rz(ang); fx7(0x57, a);
+    d2s_w = d2s_world; ry(3.1415927f); rz(ang); fx7(0x57, a);
     if (!s_paused) d2s_fx_uv_scroll(d2s_obj_at(0x58), 0.0f, 0.001f);
-    d2s_w = d2s_world; d2s_w_translate(0.0f, 1.0f, 0.0f); fx(0x58, a);
-    ry(3.1415927f); fx(0x58, a);
+    d2s_w = d2s_world; d2s_w_translate(0.0f, 1.0f, 0.0f); fx7(0x58, a);
+    ry(3.1415927f); fx7(0x58, a);
 }
 
 /* ── the barriers and the force field: 0x2383E0 (+ 0x238220) ─────────── */
@@ -994,7 +1078,7 @@ static void barriers(void)
         { 0x01, 0.015f, 0.01f }, { 0x02, -0.015f, 0.01f } };
     float v[3], az, ba, va, f;
     int i, side;
-    if (!s_frozen) for (i = 0; i < 14; i++) d2s_fx_uv_scroll(d2s_obj_at(k_scroll[i].id), k_scroll[i].du, k_scroll[i].dv);
+    if (!s_frozen) for (i = 0; i < 14; i++) d2s_fx_uv_scroll(d2s_obj_at(k_scroll[i].id), uv_dir() * k_scroll[i].du, uv_dir() * k_scroll[i].dv);
     for (i = 0; i < 3; i++) v[i] = d2s_target[i] - d2s_eye[i];
     norm3(v);
     az = fabsf(v[2]);
@@ -1004,7 +1088,7 @@ static void barriers(void)
     for (side = 0; side < 2; side++) {
         f = fade(side);
         at_stage(); if (side) d2s_w_rot_y(0x8000); d2s_w_translate(0.0f, 2.4f, -6.4f);
-        fx(0x20, f * va); fx(0x21, f * va); fx(0x19, f); fx(0x1A, f * ba); fx(0x1B, f * ba);
+        fxo(0x20, f * va); fxo(0x21, f * va); fxo(0x19, f); fxo(0x1A, f * ba); fxo(0x1B, f * ba);
     }
     if (s_n != 0) {   /* the force field of a group-3 event (walls 0-3 / 0xF-0x12) */
         int b0 = 0, b1 = 0, l_a2c = 0;
@@ -1038,10 +1122,10 @@ static void barriers(void)
             fx(0x0F, l84);
         }
     }
-    at_stage(); d2s_w_scale3(-1.0f, 1.0f, 1.0f); fx(0x64, fade(4));
-    at_stage(); d2s_w_scale3(-1.0f, 1.0f, -1.0f); fx(0x64, fade(5));
-    at_stage(); d2s_w_scale3(1.0f, 1.0f, -1.0f); fx(0x64, fade(6));
-    at_stage(); fx(0x64, fade(7));
+    at_stage(); d2s_w_scale3(-1.0f, 1.0f, 1.0f); fxo(0x64, fade(4));
+    at_stage(); d2s_w_scale3(-1.0f, 1.0f, -1.0f); fxo(0x64, fade(5));
+    at_stage(); d2s_w_scale3(1.0f, 1.0f, -1.0f); fxo(0x64, fade(6));
+    at_stage(); fxo(0x64, fade(7));
     d2s_set_blend(0x302, 0x303);
 }
 
@@ -1059,27 +1143,56 @@ static int pick_slot(int a0, int a1, uint32_t *clock)
     return u;
 }
 static int lightning_group(uint32_t w) { return (w >= 4 && w < 7) || (w >= 0xC && w < 0xF) || (w >= 0x13 && w < 0x16) || w > 0x1A; }
-/* Cyclotron_BuildWallLightning 0x23BED0 */
-static void lightning_build(uint32_t wall, int f)
+/* the arcs were built from slot n's event */
+static int built_from(const BuildId *id, int n)
 {
+    return id->on && id->seed == s_seed[n] && id->bx == s_bx[n] && id->bz == s_bz[n] && id->wall == s_wall[n];
+}
+static void set_built(BuildId *id, int n)
+{
+    id->on = 1; id->seed = s_seed[n]; id->bx = s_bx[n]; id->bz = s_bz[n]; id->wall = s_wall[n];
+}
+/* Cyclotron_BuildWallLightning 0x23BED0, for slot n's event. DOA2U builds
+ * the arcs at the event's first frame (0xE45480 == 0x46) from Random and
+ * the fighter's bone 0, and steps their angles each unpaused draw (back
+ * when the replay plays backwards). Here they are built from the slot's
+ * seed and start, again whenever they are not that event's (a replay's
+ * first record in the middle of an event, a seek, a rewind: the fight
+ * always has its newest lightning event's arcs, which is this slot's), and
+ * a replay takes the angles from the record's steps instead of stepping. */
+static void lightning_build(int n, int replaying)
+{
+    uint32_t wall = s_wall[n];
+    int f = (int)(s_who[n] & 1u);
     float sx, sz, b0[4];
     int k, u, i;
     if (wall < 7) { sx = 1.0f; sz = 1.0f; }
     else if (wall < 0xF) { sx = 1.0f; sz = -1.0f; }
     else { sx = -1.0f; sz = wall > 0x15 ? 1.0f : -1.0f; }
     bone4(f, 0, b0);
-    if (s_e480 == 0x46u) {
+    if (s_e480 == 0x46u || !built_from(&s_lt_id, n)) {
+        s_lrng = s_seed[n];
         for (k = 0; k < LT_N; k++) {
             float *a = &s_lt.f[(uint32_t)k * LT_DW];
             const float *pt = xp(X_LT_PTS + (uint32_t)(k & 15) * 16u);
             a[0] = pt[0] * sx; a[1] = pt[1]; a[2] = pt[2] * sz;
-            a[4] = (rnd() - 0.5f) * 0.5f + b0[0];
+            a[4] = (lrnd() - 0.5f) * 0.5f + s_bx[n];
             a[5] = b0[1];
-            a[6] = (rnd() - 0.5f) * 0.5f + b0[2];
-            s_lt.u[(uint32_t)k * LT_DW + 0x98u] = (d2s_fx_rand() & 0x7FFFu) << 1;
-            s_lt.u[(uint32_t)k * LT_DW + 0x99u] = (d2s_fx_rand() & 0x7FFFu) << 1;
-            a[0x9A] = (rnd() + 1.0f) * 0.3f;
-            a[0x9B] = (rnd() + 1.0f) * 0.3f;
+            a[6] = (lrnd() - 0.5f) * 0.5f + s_bz[n];
+            s_lt_a0[k][0] = s_lt.u[(uint32_t)k * LT_DW + 0x98u] = (lrand() & 0x7FFFu) << 1;
+            s_lt_a0[k][1] = s_lt.u[(uint32_t)k * LT_DW + 0x99u] = (lrand() & 0x7FFFu) << 1;
+            a[0x9A] = (lrnd() + 1.0f) * 0.3f;
+            a[0x9B] = (lrnd() + 1.0f) * 0.3f;
+        }
+        set_built(&s_lt_id, n);
+        if (!replaying) s_lt_steps = 0;
+    }
+    if (replaying) {   /* the angles at the record's steps (0 at the event's first frame) */
+        uint32_t st = s_e480 == 0x46u ? 0u : s_lt_steps;
+        for (k = 0; k < LT_N; k++) {
+            uint32_t s = (k & 1) ? 0x888u : (uint32_t)-0x888;
+            s_lt.u[(uint32_t)k * LT_DW + 0x98u] = (s_lt_a0[k][0] + st * s) & 0xFFFFu;
+            s_lt.u[(uint32_t)k * LT_DW + 0x99u] = (s_lt_a0[k][1] + st * s) & 0xFFFFu;
         }
     }
     for (k = 0; k < LT_N; k++) {
@@ -1102,12 +1215,13 @@ static void lightning_build(uint32_t wall, int f)
             for (i = 1; i <= 9; i++) catmull(&a[8u + (uint32_t)u * 36u + (uint32_t)(i - 1) * 4u], q0, q1, q2, q3, (float)i * 0.11111111f);
         }
         a[5] = b0[1];
-        if (!s_paused) {
+        if (!s_paused && !replaying) {
             uint32_t s = (k & 1) ? 0x888u : (uint32_t)-0x888;
             au[0x98] = (au[0x98] + s) & 0xFFFFu;
             au[0x99] = (au[0x99] + s) & 0xFFFFu;
         }
     }
+    if (!s_paused && !replaying) s_lt_steps++;
 }
 /* the immediate draws' states (Cyclotron_SetLightningStates 0x23A130 /
  * SetSparkStates 0x23A390): additive, no depth writes, no cull, no fog or
@@ -1236,7 +1350,7 @@ static void lightning(void)
     a1 = s_act[1] == 1 && lightning_group(s_wall[1]);
     if (!a0 && !a1) return;
     u = pick_slot(a0, a1, &s_e480);
-    lightning_build(s_wall[u], (int)(s_who[u] & 1u));
+    lightning_build(u, d2s_replay());
     if (s_e480 > 0x1Eu) d2s_danger_ko();   /* Cyclotron_SetLightningStates 0x23A230 */
     if (s_e480 < 0x19u) return;
     if (s_e480 < 0x1Fu) k = (float)(s_e480 - 0x18u) * 0.16666667f;
@@ -1248,29 +1362,38 @@ static void lightning(void)
     restore_states();
 }
 
-/* Cyclotron_BuildWallSparks 0x23CE60 */
-static void sparks_build(uint32_t wall, int f)
+/* Cyclotron_BuildWallSparks 0x23CE60, for slot n's event: built as the
+ * lightning (from the slot's seed and start; DOA2U draws the 5 bases from
+ * Random at each call and uses them at the build). The texture rows'
+ * flicker is drawn again each unpaused draw, in a replay at each record. */
+static void sparks_build(int n, int replaying)
 {
+    uint32_t wall = s_wall[n];
+    int f = (int)(s_who[n] & 1u), flick = replaying ? s_rp_rec != s_flick_rec : !s_paused;
     float sg = wall > 0xE ? -1.0f : 1.0f, b0[4];
     const float *W = xp(X_WALLPTS + (wall % N_WALLPTS) * 16u);
     int k, u, i;
-    for (k = 0; k < 5; k++) {
-        s_sp_base[k][0] = rnd() * sg * 2.0f + W[0];
-        s_sp_base[k][1] = W[1] + 2.0f;
-        s_sp_base[k][2] = (rnd() - 0.5f) * 4.0f + W[2];
-    }
     bone4(f, 0, b0);
-    if (s_e2b78 == 0x46u) {
+    if (s_e2b78 == 0x46u || !built_from(&s_sp_id, n)) {
+        s_lrng = s_seed[n];
+        for (k = 0; k < 5; k++) {
+            s_sp_base[k][0] = lrnd() * sg * 2.0f + W[0];
+            s_sp_base[k][1] = W[1] + 2.0f;
+            s_sp_base[k][2] = (lrnd() - 0.5f) * 4.0f + W[2];
+        }
         for (k = 0; k < SP_N; k++) {
             float *a = &s_sp.f[(uint32_t)k * SP_DW];
             memcpy(a, s_sp_base[k % 5], 12);
-            a[4] = (rnd() - 0.5f) * 0.5f + b0[0];
+            a[4] = (lrnd() - 0.5f) * 0.5f + s_bx[n];
             a[5] = b0[1];
-            a[6] = (rnd() - 0.5f) * 0.5f + b0[2];
-            s_sp.u[(uint32_t)k * SP_DW + 0x20u] = (d2s_fx_rand() & 0x7FFFu) << 1;
+            a[6] = (lrnd() - 0.5f) * 0.5f + s_bz[n];
+            s_sp.u[(uint32_t)k * SP_DW + 0x20u] = (lrand() & 0x7FFFu) << 1;
             a[0x21] = 1.0f;
         }
+        set_built(&s_sp_id, n);
+        flick = 1;   /* the rows of a fresh build */
     }
+    s_flick_rec = s_rp_rec;
     for (k = 0; k < SP_N; k++) {
         float *a = &s_sp.f[(uint32_t)k * SP_DW];
         uint32_t ang = s_sp.u[(uint32_t)k * SP_DW + 0x20u];
@@ -1285,7 +1408,7 @@ static void sparks_build(uint32_t wall, int f)
         for (u = 0; u < 3; u++) {
             const float *q0 = P[u == 2 ? 1 : 0], *q1 = P[u], *q2 = P[u + 1], *q3 = P[u == 0 ? 2 : 3];
             for (i = 1; i <= 2; i++) catmull(&a[8u + (uint32_t)u * 8u + (uint32_t)(i - 1) * 4u], q0, q1, q2, q3, (float)i * 0.5f);
-            if (!s_paused) { a[8u + u * 8u + 3u] = rnd() * 3.96f; a[8u + u * 8u + 7u] = rnd() * 3.96f; }
+            if (flick) { a[8u + u * 8u + 3u] = rnd() * 3.96f; a[8u + u * 8u + 7u] = rnd() * 3.96f; }
         }
         a[5] = b0[1];
     }
@@ -1341,20 +1464,21 @@ static void sparks_quads(int side)
 /* Cyclotron_DrawWallSparks 0x23EF30 */
 static void sparks(void)
 {
-    int a0 = 0, a1 = 0, side = 0, u;
+    int a0 = 0, a1 = 0, s0 = 0, s1 = 0, side = 0, u;
     float k;
     if (s_n == 0) return;
     if (s_act[0] == 1 && s_wall[0] > 6) {
-        if (s_wall[0] < 0xC) { a0 = 1; side = 0; }
-        else if (s_wall[0] >= 0x16 && s_wall[0] <= 0x1A) { a0 = 1; side = 1; }
+        if (s_wall[0] < 0xC) { a0 = 1; s0 = 0; }
+        else if (s_wall[0] >= 0x16 && s_wall[0] <= 0x1A) { a0 = 1; s0 = 1; }
     }
     if (s_act[1] == 1 && s_wall[1] >= 7) {
-        if (s_wall[1] < 0xC) { a1 = 1; side = 0; }
-        else if (s_wall[1] >= 0x16 && s_wall[1] <= 0x1A) { a1 = 1; side = 1; }
+        if (s_wall[1] < 0xC) { a1 = 1; s1 = 0; }
+        else if (s_wall[1] >= 0x16 && s_wall[1] <= 0x1A) { a1 = 1; s1 = 1; }
     }
     if (!a0 && !a1) return;
     u = pick_slot(a0, a1, &s_e2b78);
-    sparks_build(s_wall[u], (int)(s_who[u] & 1u));
+    side = u == 0 ? s0 : s1;
+    sparks_build(u, d2s_replay());
     if (s_e2b78 > 0x1Eu) d2s_danger_ko();   /* Cyclotron_SetSparkStates 0x23A480 */
     if (s_e2b78 < 0x15u) return;
     if (s_e2b78 < 0x1Fu) k = (float)(s_e2b78 - 0x14u) * 0.1f;
@@ -1508,9 +1632,10 @@ static void stage_init(void)
     static const uint8_t k_main[18] = { 0x64, 0x19, 0x20, 0x21, 0, 3, 0xF, 0x10, 1, 2, 4, 0x11, 0x13, 0x12, 0x14, 0x3B, 0x3D, 0x3E };
     int i;
     memset(s_act, 0, sizeof s_act); memset(s_wall, 0, sizeof s_wall); memset(s_tim, 0, sizeof s_tim); memset(s_who, 0, sizeof s_who);
+    memset(s_seed, 0, sizeof s_seed); memset(s_bx, 0, sizeof s_bx); memset(s_bz, 0, sizeof s_bz);
     for (i = 0; i < N_FADES; i++) s_fade[i].a = 1.0f;
     s_e510 = 0; s_e524 = s_e528 = 0.0f; s_rot = 0.0f;
-    s_draw_ok = 0; s_n = 0;
+    s_draw_ok = 0; s_n = s_n_pack = 0;
     s_rot_spd = d2s_u2f(0x3C2B92A6u);
     /* Cyclotron_InitRingObjects 0x239480 */
     memset(s_ring, 0, sizeof s_ring);
@@ -1552,6 +1677,7 @@ static void stage_load(void)
     }
     memset(&s_lt, 0, sizeof s_lt);
     memset(&s_sp, 0, sizeof s_sp);
+    s_lt_id.on = s_sp_id.on = 0;
 }
 
 static int tables_load(void)
@@ -1610,14 +1736,21 @@ void cy_draw(int live)
     d2s_w_translate(0.0f, 1.0f, 0.0f);
     s_stage = d2s_w;
     if (d2s_take_load(D2S_CYCLOTRON)) s_loaded_xpr = 0;   /* rollback.490: loaded again at the same address */
-    if (d2s_take_fight_start(D2S_CYCLOTRON)) { memset(&s_lt, 0, sizeof s_lt); memset(&s_sp, 0, sizeof s_sp); }   /* rollback.491: a load's (stage_load), a fight's here */
+    if (d2s_take_fight_start(D2S_CYCLOTRON)) { memset(&s_lt, 0, sizeof s_lt); memset(&s_sp, 0, sizeof s_sp); s_lt_id.on = s_sp_id.on = 0; }   /* rollback.491: a load's (stage_load), a fight's here */
     if (needs_load(xpr)) {
         s_loaded_xpr = xpr;
         stage_load();
         stage_init();
         d2s_take_reset(D2S_CYCLOTRON);
         if (d2s_test()) { fprintf(stderr, TAG " loaded\n"); fflush(stderr); }
-    } else if (d2s_take_reset(D2S_CYCLOTRON)) stage_init();
+    } else if (d2s_take_reset(D2S_CYCLOTRON)) {
+        /* the KO replay's start (d2s.c replay_start, DOA2U's +0x87): DOA2U's
+         * UpdateAndDraw clears only the event clocks there (its Init runs at
+         * a stage load, StageWorkReset); the event comes from the records
+         * and the rest goes on with its time step */
+        if (replaying) { s_n = s_n_pack = 0; s_e184 = s_e480 = s_e2b78 = 0; }
+        else stage_init();
+    }
     s_reel = MEM8(A_GAME_MODE) == 1;
     s_fight = d2s_live_fight() || replaying;
     s_paused = MEM8(A_PAUSED) == 1;
@@ -1625,9 +1758,17 @@ void cy_draw(int live)
     s_frozen = !live || (replaying && s_step == 0.0f);
     /* Cyclotron_ApplyReplayOrNetState 0x23A930: the replay's own events */
     if (replaying) {
-        if (s_rp_have) decode(s_rp);
+        if (s_rp_have) decode_rec(s_rp);
         else { memset(s_act, 0, sizeof s_act); s_n = 0; s_draw_ok = 0; }
-    } else s_rp_have = 0;
+    } else {
+        if (s_was_replay) {   /* the replay is over: no event of its records goes on into what follows */
+            memset(s_act, 0, sizeof s_act);
+            s_n = s_n_pack = 0; s_draw_ok = 0; s_group = 0;
+            s_e184 = s_e480 = s_e2b78 = 0;
+        }
+        s_rp_have = 0;
+    }
+    s_was_replay = replaying;
     detect(replaying);
     fog_flash();
     at_stage();
@@ -1645,12 +1786,13 @@ void cy_draw(int live)
     spinners();
     orbiter_arcs();
     barriers();
+    s_n_pack = s_n;   /* DOA2U packs the record here */
     event_se();
     if (live && !replaying && !s_paused && s_n != 0) s_n--;
     /* extra effect 1 (Cyclotron_DrawNoZWriteObjects 0x23A800): after the
-     * fighters, no depth writes (their render flags) */
+     * fighters, before their hair, no depth writes (their render flags) */
     at_stage();
-    fx(0x3B, 1.0f); fx(0x3D, 1.0f); fx(0x3E, 1.0f);
+    d2s_draw_ex(0x3B, 0x100, 1.0f); d2s_draw_ex(0x3D, 0x100, 1.0f); d2s_draw_ex(0x3E, 0x100, 1.0f);
     if (d2s_test()) {
         static unsigned s_t;
         if (s_t++ % 600u == 0) {

@@ -22,7 +22,7 @@ The guide's steps first, then one row per effect from the inventory below.
 
 | Step | State | Where |
 |---|---|---|
-| 0 Shared core: d2s stage table row (k_g) | row there (boot, draw, surface); **core change asked**: `event = dt_event`, `replay = dt_replay`, `height = dt_height` (downtown.h). Until then the slams / splats are read by downtown.c's own copy of events_frame (`events_poll`, off once the core calls dt_event); the panel heights and the replay need the row | d2s.c |
+| 0 Shared core: d2s stage table row (k_g) | done: boot, draw, surface, `event = dt_event`, `replay = dt_replay`, `height = dt_height` (downtown.h). `events_poll` (downtown.c's own copy of events_frame) is off once the core has called dt_event | d2s.c |
 | 1 Files, T: names, DOA3 id, file row (guide 5, 6) | done (rollback.486): DOA3 id 0x53, select row 0x16 (singles and Tag), dmy.bin bank 36, dip switch Downtown2U; `dt_boot` returns 1 once DOA2.xbe's tables read | d2s.c, doa2u_stage.c |
 | 2 Ground: main ground from dat **section 3**; carry sections 0, 1, 2, 4, 5 (converter) | done (rollback.486): 163 x 163, 19 walls; sections 0-5 kept in place | doa2u_stage.c |
 | 3 Stage Select row, art, flyby (3 scripts); reverb; lights, fog | the core's (k_g row, its tables: lights 0x6CE0B8, fog 0x6C99F8, reverb 84 / 158) | d2s.c |
@@ -42,7 +42,7 @@ The guide's steps first, then one row per effect from the inventory below.
 | E5 | Shop windows: state, break, replay bits | 0x191B70, 0x192010, 0x191890, 0x18ECD0; table 0x6F95F0 | fight | `window_*`; triggered from the event (wall type 0x1F / 0x20) | done |
 | E6 | Shop windows: draw (whole / broken, 7 shards) | `Downtown_DrawShopWindows` 0x18ED40 | fight + reel | `windows_draw` from the StageFx list (fx_call); LH multiply ported as DOA2U's (rotation rows only) | done |
 | E7 | Window debris (20 per break) | 0x18EED0, 0x18F1A0, 0x18DBC0, 0x18DB60 | fight | host particles, slot 0 (last list) | done |
-| E8 | Window smoke (30 per break, near / far split) | 0x18F360, 0x18F560, 0x18DD00, 0x18DC90 | fight | simulated; **draws nothing** until the core gives DOA2U's effect objects (0xEB31A0, efc0.xpr; `efc_obj` in downtown.c) | partly (core) |
+| E8 | Window smoke (30 per break, near / far split) | 0x18F360, 0x18F560, 0x18DD00, 0x18DC90 | fight | simulated; draws with DOA2U's effect objects (0xEB31A0) from the core's efc0.xpr loader `d2s_efc_obj` (2026-12-20; built, not yet seen in a fight) | partly |
 | E9 | Floor panels: state, break, replay bits, persistence across rounds | 0x192520, 0x192130, 0x1921A0, 0x18F740 | fight | `panel_*`; whole again when both win counts (Player +0x60) are 0. The break needs GroundSlamType 1 / 4: throws give 1 on DOA3 too, strikes' 4 comes from `d2s_slam_type` (DOA3's reactions lost DOA2U's AnimDef op 0x88; until 2026-12-20 only throws broke the floor) | done |
 | E10 | Floor panels: ground height | `Downtown_PatchPanelHeight` 0x1466D0, `Downtown_BlendPanelSeams` 0x146BF0 (+ FUN_00146890) | fight | `dt_height`: the panel grounds' parameters from replaying 0x143590 / 0x143650, grids from LNK 4 / 5 | done; needs the k_g `height` (core) |
 | E11 | Floor panels: draw | `Downtown_DrawFloorPanels` 0x18F7B0 | fight + reel | `panels_draw` | done |
@@ -76,7 +76,8 @@ Not ported, with reasons: E31 (cutscene only), E36 (online), Init's training-mod
 (StopStageSE of 19 SE ids and FUN_0026A6E0 on the vehicle / train records: DOA3's training
 mode runs the stage's SE scripts as a fight does), UpdateFloorPanels / UpdateShopWindows /
 UpdateFences' intro reset of the particle pools and StopStageSE(1, 0x374..0x376) (DOA2U
-StageWork +0x87; the pools reset with every StageWorkReset here).
+StageWork +0x87; the pools reset with every StageWorkReset here; at the replay's start the
++0x87 branches are ported: `replay_reset`, section 6).
 
 That is 33 effects to port (E31 and E36 not needed, E1 is support). There are **no
 reflections**: no Downtown code reaches ComputeStageMirrorCamera 0x279D60. There are no
@@ -382,24 +383,78 @@ A grep of DOA2U's code for compares with 0x37, each case checked in Ghidra:
 
 ## 6. Replays (rule 10)
 
-DOA2U records the stage state in the replay record's word at ReplayDataPtr + 0x44
-(playback reads DAT_008A7EDC + 0x44):
+Status (2026-12-22): reworked. Until today the core's per-record save was hooked on DOA3
+0x104090, Lorelei's own replay writer, so `dt_replay` never got a record; the core now saves
+once a live frame after the stage's draw (`d2s_replay_save`) and plays after ReplayPlayFrame
+0x99D00 (`d2s_replay_load`), and raises the stage's reset at the replay's first played
+frame. Compile-checked only; not yet seen in game.
 
-* bits 0-16: the 17 floor panels' broken bits;
-* bits 17-18: the breaker;
-* bits 19-22: the 4 shop windows;
-* bits 23-24: fence / fighter state.
+**DOA2U (DOA2.xbe, Ghidra).** One word in each record, ReplayDataPtr + 0x44, written in
+INTRO / FIGHT / KO (the played record: DAT_008A7EDC + 0x44):
 
-In playback, `Downtown_UpdateFloorPanels` and `Downtown_UpdateShopWindows` re-break or
-un-break from the record, so a replay shows panels whole until the replayed hit.
+* bits 0-16: the 17 floor panels' broken bits; bits 17-18: the breaker (0xE23D50);
+* bits 19-22: the 4 shop windows (0x6F9600 + 0x14 w);
+* bits 23-24: the fence wobble's fighter (0xE238E8), 2 = none; named while
+  `10 / speed + 0.5 - cooldown 0xE238E9 < 4` (the wobble's first 3 frames).
 
-Port (`dt_replay`, GuestStage.replay, D2S_REPLAY_BYTES a frame): the word as DOA2U
-builds it (`word_now`), the trains' positions and countdowns, the vehicles' track frames
-and countdowns, the frame counter and the trains' active bits. A played record breaks or
-un-breaks the panels and windows from the word as DOA2U's playback does (debris, shards
-and smoke respawn), wobbles the fence when its bits name a fighter, and puts the trains
-and vehicles where they were; that frame does not move them on again. The stage SEs stay
-off in the replay (d2s_se_trigger), as DOA2U's. Needs the k_g row's `replay` (core).
+In REPLAY played forwards (`Stage_IsReplayPlayback` 0x18E360 is 0: 0x8A7ED4 clear),
+`Downtown_UpdateFloorPanels` 0x1921A0 breaks a whole panel whose bit is set
+(BreakFloorPanel 0x192130: fresh debris and dust, SE 0x1B1), `Downtown_UpdateShopWindows`
+0x191B70 a window (BreakShopWindow 0x191890), `Downtown_UpdateFences` 0x1904E0 calls
+TryWobbleFence 0x1902D0 for the named fighter once the cooldown is past 3. In either
+direction a broken panel or window whose bit is clear is whole again. StageWork +0x87 (set
+at the replay's start by ResetStageFrameFlags 0x14C280) or a backwards frame (0x8A7ED4)
+clears the panels' debris and dust pools (0x18DDB0 / 0x18FD30) and resets the broken
+windows' pieces (ResetShopWindows 0x18ECD0) with the windows kept broken, and stops SEs
+0x374-0x376. Downtown's Init / ResetStageState 0x192900 do not run then: UpdateAndDraw
+0x1929A0 resets only for the menu backdrop (0xE23AF0). The trains, vehicles and frame
+counter are not in the record: DOA2U runs them on from the KO by the replay's time step
+(g_flStageFrameStep, negative when rewinding). The replay's pieces are thrown with fresh
+random values (Core::Math::Random), so they differ from the fight's.
+
+**Port.** Each record gives its frame's state outright (rule 10 asks the fight's frame, also
+for the trains, vehicles and pieces); nothing is detected again in the replay (`on_event`
+returns in replays; the core's events are live-only). `dt_replay` layout (32 bytes):
+
+| Bytes | What |
+|---|---|
+| 0-3 | u32: DOA2U's word (bits 0-24), 25-26 the trains' active bits, 27 the variant prop (Init's random pick, E29), 28-29 the last window break's window, 30 its smoke fighter, 31 = written |
+| 4-7 | s16 x 2: the trains' positions (1/64) |
+| 8-11 | u16 x 2: the vehicles' track frames (whole frames in a fight; the 5 tracks of a vehicle move together) |
+| 12-13 | u16: the frame counter (the sign's and the vehicle lights' blink) |
+| 14-19 | u16 x 3: wobbling fences, index &#124; timer << 6 &#124; frame << 11 (0xFFFF none) |
+| 20-22 | the last panel break: u16 seed, u8 updates since (0 none, 255 long gone) |
+| 23-25 | the last window break: u8 updates since, u16 seed |
+| 26-31 | s16 x 3: the panel breaker's position at the break (1/256) |
+
+* Downtown has its own random stream (Core::Math::Random's LCG, `irnd`; mixed from the
+  shared stream at Init). A break draws a 16-bit seed, seeds the stream with it and throws
+  its pieces from it (the panel's at the breaker's position, rounded to 1/256 in the fight
+  too), so the replay throws exactly the fight's pieces.
+* The record is written after the update, so a break's record already has its pieces one
+  update on. A played record whose break is not the one shown (another seed or position,
+  or fewer updates: rewinding) clears the pool, throws the pieces again from the seed and
+  steps them on (step 1, as the fight) to the record's count. A break from before the
+  replay's first frame shows its pieces where they lie; 255 = gone, nothing thrown. Each
+  break overwrites its whole pool, so the last break alone gives the pool.
+* The pieces, fences, trains, vehicles and counter move with the records, not with the
+  draws (`s_anim` 0 in a replay with records): the slowed replay plays a record on two
+  frames and the second changes nothing (`replay_apply` compares the bytes).
+* The replay's start: the core's reset (`d2s_take_reset`) runs DOA2U's +0x87 branches
+  (`replay_reset`: the pools), not Init, so the first record (it comes in before that draw)
+  is kept, and the variant, trains and vehicles are not drawn again at random. The record is
+  put in at the draw after the reset (`replay_apply`); the panel bits already in
+  `dt_replay`, since DOA3's fighter code samples the floor (`dt_height`) before the draw.
+* The replay's end: the fight's end state of the panels, breaker and windows (kept at the
+  first played record) is put back (`replay_end`), so a skipped replay does not leave the
+  next round's lasting panels short.
+* Stage SEs stay off in the replay (the core). No records (an old fight in a highlight
+  reel): the stage runs on as before.
+
+Left out: DOA2U's jump to the newest record (0x8A7BE1 with 0x8A7C92; DOA3 has none); the
+fences' cooldown and wobbling fighter (fight-only gates); fences beyond 3 wobbling at once
+(3 kept); the trains' countdowns / gaps and the vehicles' countdowns (they only start the
+next run, which the record gives); the train and vehicle SE triggered bits (SEs off).
 
 ## 7. Risks, open questions, plan, effort
 
@@ -553,8 +608,14 @@ adds `[DOWNTOWN] init:` and `[DOWNTOWN] event` lines.
    -1..6, z 8.2): glass breaks into 7 shards and 20 debris pieces, SE 0x1B2. Windows are
    whole again next round. (Smoke draws only once the effect objects exist.)
 9. Fences: a wall hit against a fence panel makes it wobble for 25 frames, SE 0x1B5.
-10. KO replay (with the k_g `replay` wired): panels and windows are whole until the
-    replayed hit and break on it; the trains and vehicles are where they were.
+10. KO replay: panels and windows are whole until the replayed hit and break on it, the
+    pieces flying as in the fight; a panel broken earlier (before the replay's start, or
+    in an earlier round) is broken from the first frame with no new pieces; a fence
+    wobbles at the replayed wall hit; the trains, vehicles and the sign's blink are where
+    they were; rewinding (hold the button) undoes breaks and rebuilds the pieces; after
+    the replay, the next round has the panels broken in the fight, also when the replay is
+    skipped. Test log (d2s_test, DOA3_YOZAKURA_STORY=1): `[DOWNTOWN] replay record: panels ...`
+    on each change, and the core's `the KO replay starts`.
 11. Stage Select reel: the stage animates (first train after about 3 s), no fades.
 12. Pause: everything holds; the budget: no missing fighter parts with many particles
     alive (panel debris + window debris at once).
@@ -566,3 +627,11 @@ DOA2U's Tag jump-in row for this stage (`g_abTagJumpInRows` 0x6AD790, stage 0x37
 DOA3's aim. The core copies the row into DOA3's table under the stage's DOA3 id
 (`tag_jumpins`, d2s.c; STAGE_IMPORT_GUIDE.md 27.1). Before this the jump-in used DOA3's
 wall fallback: 0.6 outside the nearest wall, at floor + 3.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None.
+* **Bloom**: none in DOA2U.

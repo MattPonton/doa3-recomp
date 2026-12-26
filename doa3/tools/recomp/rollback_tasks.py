@@ -213,7 +213,7 @@ def generate(directory):
               'extern uint32_t g_tier_partner, g_tier_partner_last, g_trans_defs;\n'
               'extern float g_d2s_hscale;\n'
               'int d2s_head_hit(int f); int d2s_tier_next(uint32_t f); int d2s_trans_index(int tier);\n'
-              'int d2s_fall_damage(uint32_t f); int d2s_immediate_switch(void); int d2s_stage_fall_throw_off(void);\n'
+              'int d2s_fall_damage(uint32_t f); int d2s_immediate_switch(void); int d2s_switch_waits(void); int d2s_stage_fall_throw_off(void); void d2s_jump_anchor_for(uint32_t j);\n'
               'uint32_t d2s_water_stage(uint32_t doa3_id); float d2s_water_crown_k(void); int d2s_variant(int s);\n'
               'void d2s_before_load(uint32_t id);\n'
               '/* rollback.488: the relocated stage file table (d2s.c) */\n'

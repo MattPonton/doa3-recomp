@@ -199,7 +199,7 @@ void d2s_fx_flare_draw(D2SFxFlare *f, float strength)
         if (!(0.0f < s)) s = 0.0f;
         else if (1.0f <= s) s = 1.0f;
         if (!f->xbe_elems) continue;
-        for (e = f->xbe_elems; doa2u_xbe_u32(e) != 0xFFFFFFFFu; e += 24u) {
+        for (e = f->xbe_elems, k = 0; k < 64 && doa2u_xbe_at(e, 24) && doa2u_xbe_u32(e) != 0xFFFFFFFFu; e += 24u, k++) {
             float el[6], r, q[3];
             uint32_t c, obj;
             doa2u_xbe_read(e, el, sizeof el);   /* {u32 object, fade, random, offset, sx, sy} */

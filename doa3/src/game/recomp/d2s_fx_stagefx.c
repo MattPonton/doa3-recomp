@@ -427,11 +427,19 @@ int d2s_fx_list_create(D2SFxList *l, unsigned objects)
     l->base = xbox_HeapAllocHigh(l->size, 16);
     if (!l->base) { l->size = 0; return 0; }
     l->end = l->base;
+    l->frame = ~0u;
     return 1;
+}
+void d2s_fx_list_reset(D2SFxList *l)
+{
+    if (!l || !l->base || l->open) return;
+    l->end = l->base;
+    l->frame = ~0u;
 }
 void d2s_fx_list_begin(D2SFxList *l)
 {
     if (!l->base || l->open) return;
+    if (l->frame != d2s_live_frames) { l->end = l->base; l->frame = d2s_live_frames; }
     l->saved = MEM32(A_LIST_END);
     MEM32(A_LIST_END) = l->end;
     l->open = 1;
@@ -445,12 +453,13 @@ void d2s_fx_list_end(D2SFxList *l)
 }
 int d2s_fx_list_room(const D2SFxList *l)
 {
-    uint32_t at = l->open ? MEM32(A_LIST_END) : l->end;
+    uint32_t at = l->open ? MEM32(A_LIST_END) : (l->frame == d2s_live_frames ? l->end : l->base);
     return l->base && at + LIST_OBJ <= l->base + l->size;
 }
 void d2s_fx_list_run(D2SFxList *l)
 {
     if (!l->base || l->open || l->end == l->base) return;
+    if (l->frame != d2s_live_frames) { l->end = l->base; return; }
     PUSH32(esp, l->end);
     eax = l->base;
     PUSH32(esp, 0); sub_00180730_gen();
@@ -459,11 +468,11 @@ void d2s_fx_list_run(D2SFxList *l)
 }
 
 /* ── draws ───────────────────────────────────────────────────────────── */
-static void ex700(uint32_t id, float a) { if (a >= 1.0f) d2s_draw_opaque(id); else d2s_draw_alpha(id, a); }
+static void ex700(uint32_t id, float a) { d2s_draw_ex(id, 0x700, a); }   /* before the fighters' hair (d2s.c) */
 static void additive(uint32_t id, float a)
 {
     d2s_set_blend(0x302, 1);
-    d2s_draw_alpha(id, a);
+    d2s_draw_ex(id, 0x700, a);
     d2s_set_blend(0x302, 0x303);
 }
 
@@ -582,15 +591,17 @@ void d2s_fx_sfx_draw(D2SFx *s, int pass)
 }
 
 /* ── locators: BuildStageObjectMatrices 0x2657C0 ───────────────────────── */
-static uint32_t s_loc[4];   /* 0xE57074 + k * 0x10: the groups (guest) */
+static struct { uint32_t ptr; int owner, ngroups; unsigned slot, epoch; } s_loc[4];   /* 0xE57074 + k * 0x10 */
 void d2s_fx_locators_build(uint32_t list, int k)
 {
     uint32_t g, rec;
     int n, i, j;
+    unsigned slot;
     D2SMat w = d2s_w;
     if (!list || k < 0 || k > 3) return;
+    n = (int)MEM32(list);
+    if (n < 0 || n > 4096) return;
     if (MEM32(list + 4) == 0) {
-        n = (int)MEM32(list);
         g = list + 0x10;
         rec = ((uint32_t)n * 12u + 0xFu & ~0xFu) + g;
         MEM32(list + 4) = 1;
@@ -612,13 +623,36 @@ void d2s_fx_locators_build(uint32_t list, int k)
             }
         }
     }
-    s_loc[k] = MEM32(list + 0xC);
+    slot = MEM8(0xC59865u) & 1u;
+    s_loc[k].ptr = MEM32(list + 0xC);
+    s_loc[k].owner = d2s_current();
+    s_loc[k].ngroups = n;
+    s_loc[k].slot = slot;
+    s_loc[k].epoch = d2s_slot_epoch(slot);
     d2s_w = w;
 }
-uint32_t d2s_fx_locator(int group, int i, int k) { return s_loc[k & 3] ? (uint32_t)i * 0x40u + MEM32(s_loc[k & 3] + (uint32_t)group * 12u) : 0; }
+static int loc_valid(int group, int k)
+{
+    int idx = k & 3;
+    unsigned slot = MEM8(0xC59865u) & 1u;
+    return s_loc[idx].ptr != 0 && s_loc[idx].owner == d2s_current() &&
+           s_loc[idx].slot == slot && s_loc[idx].epoch == d2s_slot_epoch(slot) &&
+           group >= 0 && group < s_loc[idx].ngroups;
+}
+int d2s_fx_locator_count(int group, int k)
+{
+    return loc_valid(group, k) ? (int)MEM32(s_loc[k & 3].ptr + (uint32_t)group * 12u + 4u) : 0;
+}
+uint32_t d2s_fx_locator(int group, int i, int k)
+{
+    int n;
+    if (!loc_valid(group, k)) return 0;
+    n = (int)MEM32(s_loc[k & 3].ptr + (uint32_t)group * 12u + 4u);
+    if (i < 0 || i >= n) return 0;
+    return (uint32_t)i * 0x40u + MEM32(s_loc[k & 3].ptr + (uint32_t)group * 12u);
+}
 uint32_t d2s_fx_locator_rot(int group, int i, int k) { uint32_t r = d2s_fx_locator(group, i, k); return r ? r + 0xC : 0; }
 uint32_t d2s_fx_locator_scale(int group, int i, int k) { uint32_t r = d2s_fx_locator(group, i, k); return r ? r + 0x18 : 0; }
-int d2s_fx_locator_count(int group, int k) { return s_loc[k & 3] ? (int)MEM32(s_loc[k & 3] + (uint32_t)group * 12u + 4u) : 0; }
 
 /* FUN_00267590 (+ 0x266990, 0x2650F0: the batch is the same draws) */
 void d2s_fx_sfx_draw_at_group(D2SFx *s, const D2SFxInstDraw *d)
@@ -642,6 +676,7 @@ void d2s_fx_sfx_draw_at_group(D2SFx *s, const D2SFxInstDraw *d)
     base = d->base ? *d->base : d2s_w;
     for (j = 0; j < n; j++) {
         uint32_t m = d2s_fx_locator((int)grp, j, d->k);
+        if (!m) continue;
         d2s_w = base;
         if (d->mode == 0) {
             d2s_w_translate(MEMF(m + 0x30), MEMF(m + 0x34), MEMF(m + 0x38));

@@ -1073,20 +1073,81 @@ static void stage_reset(int id)
     s_trig_rec = 0;
     s_ntfq = 0;
 }
+/* The frame logic's state (all that logic_step changes but the particles,
+ * the texture swaps and their UV scroll): the seek's checkpoint, and the
+ * live state kept aside while the KO replay plays (2026-12-22). */
+typedef struct {
+    Spot spot[N_SPOT];
+    LFade lf[4];
+    Sparkle spk[4];
+    Fix fix[N_FIX];
+    Glow glow[N_GLOW];
+    FMode fm[N_FMODE];
+    Thr thr[N_THR];
+    Hinge hinge[2];
+    Child child[N_CHILD];
+    uint8_t fogb[sizeof s_fogb], lift[sizeof s_lift];
+    int script_id;
+    unsigned sframe;
+    float glare_v;
+    uint32_t rng;
+} Snap;
+static void snap_take(Snap *n)
+{
+    memcpy(n->spot, s_spot, sizeof s_spot); memcpy(n->lf, s_lf, sizeof s_lf); memcpy(n->spk, s_spk, sizeof s_spk);
+    memcpy(n->fix, s_fix, sizeof s_fix); memcpy(n->glow, s_glow, sizeof s_glow); memcpy(n->fm, s_fm, sizeof s_fm);
+    memcpy(n->thr, s_thr, sizeof s_thr); memcpy(n->hinge, s_hinge, sizeof s_hinge); memcpy(n->child, s_child, sizeof s_child);
+    memcpy(n->fogb, &s_fogb, sizeof s_fogb); memcpy(n->lift, &s_lift, sizeof s_lift);
+    n->script_id = s_script_id; n->sframe = s_sframe; n->glare_v = s_glare_v; n->rng = s_rng;
+}
+static void snap_put(const Snap *n)
+{
+    memcpy(s_spot, n->spot, sizeof s_spot); memcpy(s_lf, n->lf, sizeof s_lf); memcpy(s_spk, n->spk, sizeof s_spk);
+    memcpy(s_fix, n->fix, sizeof s_fix); memcpy(s_glow, n->glow, sizeof s_glow); memcpy(s_fm, n->fm, sizeof s_fm);
+    memcpy(s_thr, n->thr, sizeof s_thr); memcpy(s_hinge, n->hinge, sizeof s_hinge); memcpy(s_child, n->child, sizeof s_child);
+    memcpy(&s_fogb, n->fogb, sizeof s_fogb); memcpy(&s_lift, n->lift, sizeof s_lift);
+    s_script_id = n->script_id; s_sframe = n->sframe; s_glare_v = n->glare_v; s_rng = n->rng;
+    s_pend[0] = s_pend[1] = 0;
+    s_trig_rec = 0;
+}
+/* the seek's checkpoint: the light show CK_BACK frames before the last
+ * seek's target, so a rewind (a seek every played frame) fast-forwards
+ * from there, not from the round's start. Valid for one round (round_reset). */
+#define CK_BACK 600u
+static Snap s_ck;
+static int s_ck_ok;
+static void round_reset(int id) { stage_reset(id); s_ck_ok = 0; }
+
 /* SeekScripts 0x1D1BB0 replaces the threads' state with frame `fr`'s by
  * replaying the script with each op's elapsed frames; here the logic runs
- * from the round's start to `fr` (no particles, sounds or random swaps). */
+ * from the round's start (or the checkpoint) to `fr` (no particles,
+ * sounds or random swaps). The light show is deterministic (no Random
+ * outside the sparkles, swaps and break effects, which a seek leaves out). */
 static void script_seek(int id, unsigned fr)
 {
-    unsigned i;
+    unsigned i, from = 0, at;
     int32_t ang = s_lift.ang;
     uint8_t st[N_FIX], cnt[N_CHILD];
     for (i = 0; i < N_FIX; i++) st[i] = (uint8_t)s_fix[i].state;
     for (i = 0; i < N_CHILD; i++) cnt[i] = s_child[i].count;
-    stage_reset(id);
     if (fr > 30000u) fr = 30000u;
+    at = fr > CK_BACK ? fr - CK_BACK : 0u;
+    if (s_ck_ok && s_ck.script_id == id && s_ck.sframe <= fr) {
+        snap_put(&s_ck);
+        from = s_ck.sframe;
+        particles_reset();
+        for (i = 0; i < 4; i++) s_spk[i].n = -1;
+        if (at > from + CK_BACK) s_ck_ok = 0;   /* far ahead: a nearer checkpoint */
+    } else {
+        stage_reset(id);
+        s_ck_ok = 0;
+    }
     s_ff = 1;
-    for (i = 0; i < fr; i++) logic_step();
+    for (i = from; ; i++) {
+        if (!s_ck_ok && i == at) { snap_take(&s_ck); s_ck_ok = 1; }
+        if (i >= fr) break;
+        logic_step();
+    }
     s_ff = 0;
     for (i = 0; i < N_FIX; i++) s_fix[i].state = (int8_t)st[i];
     for (i = 0; i < N_CHILD; i++) s_child[i].count = cnt[i];
@@ -1101,16 +1162,30 @@ static void scale_spheres(uint32_t obj, float s)   /* object 1's spheres x20 */
     MEMF(obj + 0x5Cu) = MEMF(obj + 0x5Cu) * s;
     for (m = obj + 0x60u; MEM32(m) != 0 && MEM32(m + 4u); m = m + MEM32(m + 4u) * 4u) MEMF(m + 0x1Cu) = MEMF(m + 0x1Cu) * s;
 }
+static void fight_state(void);
+static unsigned s_scaled_epoch[2];
 static void stage_load(void)
 {
     static const uint8_t k_a0[] = { 0x85, 0x86, 0x87, 0x88, 0x89, 3, 0x8A, 0x22, 0x92, 1, 8, 9, 4, 5 };
     static const uint8_t k_a1[] = { 0x98, 0x9B, 0x96, 0x97 };
-    unsigned i;
+    unsigned i, sl = MEM8(A_STAGE_BANK_INDEX) & 1u, ep = d2s_slot_epoch(sl);
     for (i = 0; i < sizeof k_a0; i++) d2s_fx_render_flags(d2s_obj_at(k_a0[i]), 1, 0);
     for (i = 0; i < sizeof k_a1; i++) d2s_fx_render_flags(d2s_obj_at(k_a1[i]), 1, 1);
-    scale_spheres(d2s_obj_at(1), 20.0f);
+    if (s_scaled_epoch[sl] != ep) {
+        s_scaled_epoch[sl] = ep;
+        scale_spheres(d2s_obj_at(1), 20.0f);
+    }
     /* RayHouse_LoadDatCurves 0x1CE110: sections 1 (floats), 2-6 (u16) */
     for (i = 1; i <= 6; i++) s_curve[i] = d2s_fx_dat_section(i);
+    fight_state();
+}
+/* the state DOA2U gives at a stage's load, so once a fight: the swapping
+ * panels and the scenery's fades. DOA3 starts a fight on the copy its Stage
+ * Select or its last fight loaded (d2s_take_fight_start), and they went on
+ * from there until 2026-12-23 */
+static void fight_state(void)
+{
+    unsigned i;
     for (i = 0; i < N_SWAP; i++) {
         Swap *w = &s_swap[i];
         const uint8_t *e = s_swap_t[i];
@@ -1129,7 +1204,8 @@ static void put(uint32_t id, float a)   /* DrawObjectEx(0x400, a) below 1, DrawO
     if (id >= 0x280u) return;
     if (a < 1.0f) d2s_draw_alpha(id, a); else d2s_draw_opaque(id);
 }
-static void put_ex(uint32_t id, float a) { if (id < 0x280u) d2s_draw_alpha(id, a); }   /* DrawObjectEx(0x700 / 0x100, a) */
+static void put_ex(uint32_t id, float a) { if (id < 0x280u) d2s_draw_alpha(id, a); }   /* DrawObjectEx(0x400, a), DrawObjectIfVisible */
+static void put_first(uint32_t id, float a) { if (id < 0x280u) d2s_draw_ex(id, 0x100, a); }   /* DrawObjectEx(0x100, a): before the fighters' hair */
 /* alpha +-= the camera rate as the eye is in front of (fp, n) */
 static float cam_fade(float a, const float *fp, const float *n, int force_up)
 {
@@ -1212,11 +1288,11 @@ static void draw_swaps(void)
         const Swap *w = &s_swap[i];
         d2s_w = s_base;
         d2s_w_translate(w->pos[0], w->pos[1], w->pos[2]);
-        if (0.0f < 1.0f - w->t) put_ex(w->a, 1.0f - w->t);
-        if (0.0f < w->t) put_ex(w->b, w->t);
+        if (0.0f < 1.0f - w->t) put_first(w->a, 1.0f - w->t);
+        if (0.0f < w->t) put_first(w->b, w->t);
     }
-    d2s_w = s_base; put_ex(0x20, 1.0f);
-    d2s_w = s_base; put_ex(0x29, 0.5f);
+    d2s_w = s_base; put_first(0x20, 1.0f);
+    d2s_w = s_base; put_first(0x29, 0.5f);
 }
 /* the hinge's swing about its pivot */
 static void swing_matrix(const Hinge *h, D2SMat *o)
@@ -1309,7 +1385,7 @@ static void draw_fixtures(void)
             d2s_set_blend(0x302, RU8(e, 0x12) == 1 ? 1u : 0x303u);
             if (f->a < 1.0f) d2s_draw_alpha(id, f->a);
             else if (RU8(e, 0x12) != 2) d2s_draw_opaque(id);
-            else d2s_draw_alpha(id, 1.0f);
+            else d2s_draw_ex(id, 0x700, 1.0f);
         }
     }
     d2s_set_blend(0x302, 0x303);
@@ -1751,12 +1827,19 @@ void rh_replay(uint8_t *b, int play)
     memcpy(&s_rp.ang, b + 22, 4);
     s_rp.fed = s_rp.id < (uint8_t)s_nscripts;
 }
-/* a played frame: the light show to the recorded frame (a seek on a jump),
- * the recorded breaks set off, then the recorded state */
+/* a played frame (RayHouse_ReplaySyncStageState 0x1D2B60's playback half):
+ * the light show to the recorded frame, the recorded breaks set off on the
+ * step that reaches it, then the recorded state. Records repeat in the
+ * replay's slow motion (no step: nothing set off twice); a jump of more
+ * than 8 frames, or back, seeks (DOA2U: SeekScripts on 0x8A7ED5 / 0x8A7ED4 /
+ * 0x8A7BE1, and its pool reset 0x1D0BC0 when playing backwards) and leaves
+ * the record's breaks out: their effects started before the frame shown.
+ * The record's RNG is the state after its frame, so it is put back after
+ * the step: the next record's sparkles, swaps and break sparks draw the
+ * fight's numbers (the particles' flicker, drawn last, may differ). */
 static void replay_frame(void)
 {
     int i, steps = 0;
-    s_rng = s_rp.rng;
     if ((int)s_rp.id != s_script_id || s_rp.sframe < s_sframe || s_rp.sframe > s_sframe + 8u) {
         script_seek(s_rp.id, s_rp.sframe);
         particles_reset();
@@ -1772,6 +1855,8 @@ static void replay_frame(void)
     for (i = 0; i < N_CHILD; i++) s_child[i].count = s_rp.cnt[i];
     s_hinge[0].frame = s_rp.hf[0]; s_hinge[1].frame = s_rp.hf[1];
     s_lift.ang = s_rp.ang;
+    s_rng = s_rp.rng;
+    s_pend[0] = s_pend[1] = 0;
     s_trig_rec = 0;
 }
 
@@ -1881,7 +1966,7 @@ int rh_boot(void)
 }
 
 /* the fog with the blend's colour (k_g fog) */
-const uint32_t *rh_fog(void) { return s_ready && s_inited ? s_fog : NULL; }
+const uint32_t *rh_fog(void) { return s_ready && s_inited && s_fog[0] ? s_fog : NULL; }
 
 /* RayHouse_FighterLightHook 0x1D2EF0: DOA2U lights each fighter (lights 1
  * and 2) from its two nearest wall points. The core's proxy table serves
@@ -1938,7 +2023,8 @@ const uint32_t *rh_fighter_lights(int win)
 void rh_event(int f, int kind, int wall2u)
 {
     uint8_t was;
-    if (!s_ready || !s_inited || f < 0 || f > 1) return;
+    /* the replay's breaks come from its records (replay_frame), never from the replayed fighters */
+    if (!s_ready || !s_inited || f < 0 || f > 1 || d2s_replay()) return;
     was = s_pend[f];
     switch (kind & 0xFF) {
     case D2S_EV_OVER_WALL:
@@ -1953,31 +2039,45 @@ void rh_event(int f, int kind, int wall2u)
     }
 }
 
-/* extra effects 1, 3 and 5 after the scene (the fixtures' TFACTOR parts
- * and the floor glows, drawn by DOA2U in the stage pass, come first) */
-static int s_late_hooked;
-static void late_body(void)
+/* extra effects 1 (the mirror ball, the floor pools, the beams: before the
+ * fighters' hair), 3 (the glare) and 5 (the post glow, rh_late), in DOA3's
+ * flush (d2s_extra_effect). The fixtures' TFACTOR parts, drawn by DOA2U in
+ * the stage pass, open slot 1; the floor glows are in the stage pass
+ * (rh_draw). 2026-12-23: all of it ran after the last list, so the beams and
+ * pools were missing round the hair */
+static unsigned rh_off(void)
 {
-    D2SMat saved = d2s_w;
     static int s_off = -1;   /* DOA3_RH_OFF (test, hex): leaves out 1 fixture parts, 2 floor glows, 4 mirror ball, 8 floor pools, 0x10 beams, 0x20 glare, 0x40 glare sets */
     if (s_off < 0) { const char *v = getenv("DOA3_RH_OFF"); s_off = v && *v ? (int)strtol(v, NULL, 16) : 0; }
-    if (!(s_off & 2)) late_floor_glows();   /* lit, before fx_begin */
+    return (unsigned)s_off;
+}
+static void rh_fx1(void)
+{
+    d2s_push_matrix();
     fx_begin();
-    if (!(s_off & 1)) late_fixture_parts();
-    if (!(s_off & 4)) late_mirror_ball();
-    if (!(s_off & 8)) late_floor_pools();
-    if (!(s_off & 0x10)) late_beams();
-    if (!(s_off & 0x20)) late_glare();
-    if (!(s_off & 0x40)) late_glare_sets();
+    if (!(rh_off() & 1)) late_fixture_parts();
+    if (!(rh_off() & 4)) late_mirror_ball();
+    if (!(rh_off() & 8)) late_floor_pools();
+    if (!(rh_off() & 0x10)) late_beams();
     restore_states();
-    d2s_w = saved;
-    d2s_fx_glow(0.0f, 1.0f, 4u);   /* StageSlot_InitDownsampleTarget {4, 4, 0, 1.0} */
+    d2s_w = s_base;
+    d2s_draw_now(0x27, 1.0f);   /* the floor pools' second half (0x1CDC10) */
+    d2s_draw_now(7, 1.0f);
+    d2s_pop_matrix();
+}
+static void rh_fx3(void)
+{
+    d2s_push_matrix();
+    fx_begin();
+    if (!(rh_off() & 0x20)) late_glare();
+    if (!(rh_off() & 0x40)) late_glare_sets();
+    restore_states();
+    d2s_pop_matrix();
 }
 void rh_late(void)
 {
     if (!s_ready || !s_inited || d2s_drawn != D2S_RAYHOUSE + 1) return;
-    s_late_hooked = 1;
-    late_body();
+    d2s_fx_glow(0.0f, 1.0f, 4u);   /* StageSlot_InitDownsampleTarget {4, 4, 0, 1.0} */
 }
 
 /* RayHouse_UpdateAndDraw 0x1D3A60 */
@@ -1985,17 +2085,40 @@ void rh_draw(int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
     static uint32_t s_last_xpr;
+    static int s_was_rep, s_end_ok, s_vsh_tried;
+    static Snap s_end;   /* the fight's last frame, while the KO replay plays */
     int rep = d2s_replay(), play = rep && s_rp.fed, ci;
     if (!xpr || !s_ready) return;
     if (d2s_take_load(D2S_RAYHOUSE)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
     if (xpr != s_last_xpr) {
         s_last_xpr = xpr;
         d2s_take_reset(D2S_RAYHOUSE);
-        if (!s_vsh) s_vsh = vsh_create();
+        d2s_take_fight_start(D2S_RAYHOUSE);
+        if (!s_vsh && !s_vsh_tried) { s_vsh_tried = 1; s_vsh = vsh_create(); }
         stage_load();
-        stage_reset(script_choice());
+        round_reset(script_choice());
         s_inited = 1;
-    } else if (d2s_take_reset(D2S_RAYHOUSE)) stage_reset(script_choice());
+        s_end_ok = 0;
+    } else {
+        /* 2026-12-22: the replay's start raises the round reset (DOA2U's
+         * +0x87 at REPLAY, ResetStageFrameFlags 0x14C280) and its records
+         * then give each frame's state; the fight's last frame is kept
+         * aside first and put back when the replay ends, so the result /
+         * win pose goes on from the fight's end whatever the replay showed
+         * (skipped, rewound, records missing). The hinged rigs' frames are
+         * the fight's then: the deciding win pose rises them once (0x864,
+         * SE 0x14F), a round's result does not bring them down again (SE
+         * 0x14E, shake 4 and 0x863 at 0x11E). */
+        if (rep && !s_was_rep && s_inited) { snap_take(&s_end); s_end_ok = 1; }
+        if (!rep && s_was_rep && s_end_ok) {
+            snap_put(&s_end);
+            s_end_ok = 0;
+            if (d2s_test()) { fprintf(stderr, TAG " the replay ended: the fight's end state back (script %d at %u, rigs %u %u)\n", s_script_id, s_sframe, s_hinge[0].frame, s_hinge[1].frame); fflush(stderr); }
+        }
+        if (d2s_take_fight_start(D2S_RAYHOUSE)) fight_state();
+        if (d2s_take_reset(D2S_RAYHOUSE)) round_reset(script_choice());
+    }
+    s_was_rep = rep;
     d2s_camera_update();
     s_camrate = d2s_camera_cut() ? 1.0f : 0.1f;
     ci = d2s_camera_index();
@@ -2008,9 +2131,11 @@ void rh_draw(int live)
     d2s_w = d2s_world; d2s_w_translate(0.0f, 1.0f, 0.0f); s_base = d2s_w;
     s_frozen = !live || MEM8(A_PAUSED) == 1;
     if (rep) {
-        if (play && !s_frozen) replay_frame();
-    } else if (!s_frozen) logic_step();
-    s_rp.fed = 0;
+        if (play && !s_frozen) { replay_frame(); s_rp.fed = 0; }
+    } else {
+        s_rp.fed = 0;
+        if (!s_frozen) logic_step();
+    }
     /* the callbacks (RayHouse_RegisterCallbacks 0x1D39D0) */
     fog_colour();
     d2s_fog_override(s_fog);
@@ -2023,10 +2148,9 @@ void rh_draw(int live)
     draw_fixtures();
     draw_ring();
     particles_draw();
-    d2s_w = s_base;
-    d2s_set_blend(0x302, 0x303);
-    put_ex(0x27, 1.0f);   /* the floor pools' second half (0x1CDC10) */
-    put_ex(7, 1.0f);
+    if (!(rh_off() & 2)) late_floor_glows();
+    d2s_extra_effect(1, rh_fx1);
+    d2s_extra_effect(3, rh_fx3);
     d2s_pop_matrix();
     if (d2s_test()) {
         static unsigned s_n;
@@ -2036,7 +2160,7 @@ void rh_draw(int live)
                     s_fix[0].state, s_fix[1].state, s_fix[2].state, s_fix[3].state, s_fix[4].state,
                     s_fix[5].state, s_fix[6].state, s_fix[7].state, s_fix[8].state, s_fix[9].state);
             for (ci = 0; ci < N_SPOT; ci++) fprintf(stderr, " %u:%.2f", s_spot[ci].mode, s_spot[ci].k);
-            fprintf(stderr, ", late %d\n", s_late_hooked);
+            fputc('\n', stderr);
             fflush(stderr);
         }
     }

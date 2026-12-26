@@ -517,6 +517,7 @@ static int nv_texture_format(uint32_t nvfmt, D3DFORMAT *out_fmt,
     case 0x1D: f = D3DFMT_LIN_A4R4G4B4; bpp = 2; break;
     case 0x1E: f = D3DFMT_LIN_X8R8G8B8; bpp = 4; break;
     case 0x1F: f = D3DFMT_A8;           bpp = 1; break;  /* LIN_A8      */
+    case 0x28: f = D3DFMT_V8U8;         bpp = 2; break;  /* SZ_V8U8: DOA2U's water bump maps (2026-12-20) */
     default: return 0;
     }
     *out_fmt = f;
@@ -2070,7 +2071,8 @@ static int nv_use_vertex_diffuse(int all_zero)
 static void nv_apply_polygon_offset(void)
 {
     unsigned gh = (g_pg.surface_clip_v >> 16) & 0xFFFF;
-    unsigned bh = d3d8_GetBackbufferHeight();
+    extern UINT d3d8_GetTargetHeight(void);
+    unsigned bh = d3d8_GetTargetHeight();   /* the target drawn into: an offscreen one has its own size */
     /* The supported polygon path uses solid fill. Polygon offset does not
      * apply to independent point/line primitives (modes 1..4), even when
      * points are expanded to host triangles. Debug wireframe keeps the
@@ -2276,7 +2278,15 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
              * the last draw's texture. Pure-alpha only: the fade quad also
              * disables the stage but colours from the diffuse. */
             uint32_t tf = g_pg.comb_factor0[0];
-            if (!g_pg.tex[0].enabled && (tf & 0x00FFFFFFu) == 0 &&
+            uint32_t icw = NVREG(0x0AC0), k;
+            int uses_factor = 0;
+            /* 2026-12-23: only when the guest's combiner reads the factor
+             * (constant 0, register 1, in any of stage 0's colour inputs).
+             * The shadows' black factor stays set, and an untextured draw
+             * after them that colours from the diffuse (Burai Zenin's rain)
+             * came out solid black. */
+            for (k = 0; k < 32u; k += 8u) uses_factor |= ((icw >> k) & 0xFu) == 1u;
+            if (!g_pg.tex[0].enabled && (tf & 0x00FFFFFFu) == 0 && uses_factor &&
                 tf != 0xFFFFFFFFu) {
                 dev->lpVtbl->SetTexture(dev, 0, NULL);
                 dev->lpVtbl->SetRenderState(dev, D3DRS_TEXTUREFACTOR, tf);
@@ -3005,35 +3015,10 @@ static int nv_fit_to_backbuffer(OutputVertex *out, uint32_t n, int screen_space)
     return hud;
 }
 
-/* rollback.480: guest render targets the Reflection resolution setting
- * scales whatever their width: the DOA2U stages' mirrors (d2s_mirror.c),
- * DOA2U's floor target being 512 x 256, which the width rule below would
- * take for a full-size one. Keyed by the colour surface's offset. */
-/* rollback.490: the mirrors are bound per load in a stage slot's xpr tail
- * (d2s_slot_scratch), so their offsets come and go: more room, the oldest
- * replaced when full. */
-static uint32_t s_scaled_rt[32];
-static int s_scaled_rt_n, s_scaled_rt_next;
-void nv2a_scaled_target(uint32_t coff)
-{
-    int k;
-    coff &= 0x07FFFFFFu;
-    for (k = 0; k < s_scaled_rt_n; k++) if (s_scaled_rt[k] == coff) return;
-    if (s_scaled_rt_n < (int)(sizeof s_scaled_rt / sizeof s_scaled_rt[0])) { s_scaled_rt[s_scaled_rt_n++] = coff; return; }
-    s_scaled_rt[s_scaled_rt_next] = coff;
-    s_scaled_rt_next = (s_scaled_rt_next + 1) % (int)(sizeof s_scaled_rt / sizeof s_scaled_rt[0]);
-}
-static int nv_scaled_target(uint32_t coff)
-{
-    int k;
-    coff &= 0x07FFFFFFu;
-    for (k = 0; k < s_scaled_rt_n; k++) if (s_scaled_rt[k] == coff) return 1;
-    return 0;
-}
-
 static void nv_sync_render_target(void)
 {
     extern int  d3d8_SetOffscreenTarget(uint32_t key, unsigned w, unsigned h);
+    extern void d3d8_OffscreenScaledSize(unsigned *w, unsigned *h);
     extern void d3d8_RestoreDefaultTarget(void);
     /* Frame buffers are 720 px wide (pitch 0xC00); the reflection texture is
      * 256. A learned "widest seen" bound was poisoned once by a wider
@@ -3059,8 +3044,6 @@ static void nv_sync_render_target(void)
             nv_rtpass_end();
             if (d3d8_OffscreenTargetActive()) d3d8_RestoreDefaultTarget();
         } else {
-            /* Full-size targets take the host back-buffer size so the
-             * viewport (which stays the host's) covers the whole texture. */
             unsigned w = (g_pg.surface_clip_h >> 16) & 0xFFFF;
             if (w < 16 || w > 2048) w = pw;
             if (h < 16 || h > 2048) h = w;
@@ -3085,21 +3068,13 @@ static void nv_sync_render_target(void)
                     s_bound_key = g_pg_surf_coff;
                 }
             }
-            if (w >= 512 && !nv_scaled_target(g_pg_surf_coff)) { w = d3d8_GetBackbufferWidth(); h = d3d8_GetBackbufferHeight(); }
-            else {
-                /* rollback.188: Reflection resolution (Display menu). The
-                 * smaller render-to-texture passes (the 256x256 stage
-                 * reflections and shadows) render at a multiple of their
-                 * Xbox size. Every draw into a target maps the guest
-                 * surface onto -1..1 through a viewport of the target's own
-                 * size, and the textures are sampled with normalised
-                 * coordinates, so only the sharpness changes. */
-                unsigned sc = (unsigned)video_get_reflection_scale();
-                if (sc > 1) {
-                    while (sc > 1 && (w * sc > 4096 || h * sc > 4096)) sc >>= 1;
-                    w *= sc; h *= sc;
-                }
-            }
+            /* rollback.188, 2026-12-23: Reflection resolution (Display menu):
+             * every render-to-texture pass, whatever its width, renders at a
+             * multiple of its Xbox size. Every draw into a target maps the
+             * guest surface onto -1..1 through a viewport of the target's
+             * own size, and the textures are sampled with normalised
+             * coordinates, so only the sharpness changes. */
+            d3d8_OffscreenScaledSize(&w, &h);
             d3d8_SetOffscreenTarget(g_pg_surf_coff, w, h);
         }
         return;
@@ -3108,6 +3083,7 @@ static void nv_sync_render_target(void)
         if (d3d8_OffscreenTargetActive()) d3d8_RestoreDefaultTarget();
     } else {
         if (h < 16 || h > 2048) h = pw;
+        d3d8_OffscreenScaledSize(&pw, &h);
         d3d8_SetOffscreenTarget(g_pg_surf_coff, pw, h);
     }
 }
@@ -3632,6 +3608,8 @@ static void nv_comb_output(uint32_t w, NV2ACombinerOutput *o, int alpha)
     o->ab_dot  = alpha ? 0 : (int)((w >> 13) & 1u);
     o->mux_sum = (int)((w >> 14) & 1u);
     o->output_map = (op == 6u) ? NV2A_OUT_SHIFTRIGHT_1 : (op <= 4u ? (NV2AOutputMapping)op : NV2A_OUT_IDENTITY);
+    o->cd_blue_alpha = alpha ? 0 : (int)((w >> 18) & 1u);   /* 2026-12-20: CD / AB_BLUE_TO_ALPHA (xemu psh.c) */
+    o->ab_blue_alpha = alpha ? 0 : (int)((w >> 19) & 1u);
 }
 static void nv_build_combiner_state(NV2ACombinerState *cs)
 {
@@ -4298,6 +4276,191 @@ static void nv_gpu_draw_line(FILE *f, uint32_t n, int lit)
 /* Array-draw outcomes, reported every 5 s by pgraph_d3d11_flush's caller:
  * [0] batches dropped for a non-finite vertex, [1] batches clipped away
  * entirely, [2] batches drawn, [3] vertices in the NaN-dropped batches. */
+/* 2026-12-20: DOA2U's reflective water (marker 0xB6; d2s_fx_rwater.c, DOA2U
+ * 0x26C980 / 0x26CFE0, used by Aerial Gardens, Great Wall and Safari). Its
+ * program (DOA2.xbe 0x7ADD80) writes T0 (the bump map's uv), T1 (the
+ * frame position, where the reflection is sampled), T3 (from the view
+ * direction, the environment map's uv), D0 (the light vector as a colour),
+ * D1 (the specular) and o[0].w = w; its pixel shader (0x26BD20) bump-maps
+ * stages 1 and 3 by stage 0 (BUMPENVMAP, V8U8) and combines in 7 stages.
+ * The array path carries two texture coordinates and no specular, so these
+ * draws have their own: the program per vertex, the near-plane clip on every
+ * attribute, and the guest's combiners with the BUMPENV stages. */
+typedef struct { float x, y, z, rhw; uint32_t color, spec; float t[4][2]; } NvBumpVert;   /* XYZRHW | DIFFUSE | SPECULAR | TEX4 */
+#define NVB_NF 20   /* clip space: X Y Z W, D0 rgba, D1 rgba, T0-T3 uv */
+static int nvb_clip_plane(const float (*in)[NVB_NF], int n_in, int sel, float eps, float (*out)[NVB_NF])
+{
+    int n = 0, i, k;
+    for (i = 0; i < n_in; i++) {
+        const float *a = in[i], *b = in[(i + 1) % n_in];
+        double da = (double)(sel ? a[2] : a[3]) - eps, db = (double)(sel ? b[2] : b[3]) - eps;
+        int ina = da >= 0.0, inb = db >= 0.0;
+        if (ina) memcpy(out[n++], a, sizeof(float) * NVB_NF);
+        if (ina != inb) {
+            double wa = -db / (da - db), wb = da / (da - db);
+            float *o = out[n++];
+            for (k = 0; k < NVB_NF; k++) o[k] = (float)(wa * a[k] + wb * b[k]);
+            if (sel) o[2] = eps; else o[3] = eps;
+        }
+    }
+    return n;
+}
+static uint32_t nvb_pack(const float *c)
+{
+    uint32_t r = 0; int k;
+    static const int sh[4] = { 16, 8, 0, 24 };   /* r g b a -> ARGB */
+    for (k = 0; k < 4; k++) {
+        float v = c[k] * 255.0f + 0.5f;
+        int q = v != v ? 0 : v < 0.0f ? 0 : v > 255.0f ? 255 : (int)v;
+        r |= (uint32_t)q << sh[k];
+    }
+    return r;
+}
+static void nvb_out(const float *c, NvBumpVert *v)
+{
+    float inv = c[3] != 0.0f ? 1.0f / c[3] : 1.0f;
+    int k;
+    v->x = c[0] * inv; v->y = c[1] * inv; v->z = c[2] * inv; v->rhw = inv;
+    v->color = nvb_pack(c + 4); v->spec = nvb_pack(c + 8);
+    for (k = 0; k < 4; k++) { v->t[k][0] = c[12 + 2 * k]; v->t[k][1] = c[13 + 2 * k]; }
+}
+static void nvb_vertex(uint32_t index, float *c)
+{
+    float in[NV2A_VP_NUM_INPUT][4], out[NV2A_VP_NUM_OUTPUT][4];
+    float W, z;
+    int k;
+    memset(out, 0, sizeof out);
+    nv_vp_fetch_inputs(index, in, nv2a_vp_input_mask(&g_pg.vp));
+    if (!nv2a_vp_execute(&g_pg.vp, (const float (*)[4])in, out)) { memset(c, 0, sizeof(float) * NVB_NF); return; }
+    W = out[NV2A_VP_OUT_POS][3];   /* o[0].w = w (DOA2U's epilogue divides only xyz) */
+    z = g_pg.vp_scale[2] != 0.0f ? out[NV2A_VP_OUT_POS][2] / g_pg.vp_scale[2] : out[NV2A_VP_OUT_POS][2];
+    c[0] = out[NV2A_VP_OUT_POS][0] * W; c[1] = out[NV2A_VP_OUT_POS][1] * W; c[2] = z * W; c[3] = W;
+    for (k = 0; k < 4; k++) { c[4 + k] = out[NV2A_VP_OUT_D0][k]; c[8 + k] = out[NV2A_VP_OUT_D1][k]; }
+    for (k = 0; k < 4; k++) { c[12 + 2 * k] = out[NV2A_VP_OUT_T0 + k][0]; c[13 + 2 * k] = out[NV2A_VP_OUT_T0 + k][1]; }
+}
+static void nv_bump_draw(IDirect3DDevice8 *dev, int prim, int is_quads)
+{
+    static float (*s_c)[NVB_NF];
+    static NvBumpVert *s_v;
+    static OutputVertex *s_o;
+    static uint32_t s_cap;
+    extern int d3d8_BindOffscreenTexture(uint32_t key, UINT stage);
+    extern int d3d8_HasOffscreenTexture(uint32_t key);
+    uint32_t n = g_pg.idx_count, ntri, t, m = 0, i;
+    NV2ACombinerState cs;
+    float bm[NV2A_MAX_TEXTURES][4];
+    int st, clipped;
+    DWORD prev_vs = 0;
+    HRESULT got;
+
+    if (is_quads) ntri = (n / 4) * 2;
+    else if (prim == D3DPT_TRIANGLELIST) ntri = n / 3;
+    else if (prim == D3DPT_TRIANGLESTRIP || prim == D3DPT_TRIANGLEFAN) ntri = n >= 3 ? n - 2 : 0;
+    else ntri = 0;
+    if (!ntri) return;
+    if (ntri * 9u > s_cap || n > s_cap) {
+        uint32_t cap = (ntri * 9u > n ? ntri * 9u : n) + 64u;
+        free(s_c); free(s_v); free(s_o);
+        s_c = malloc(sizeof *s_c * cap); s_v = malloc(sizeof *s_v * cap); s_o = malloc(sizeof *s_o * cap);
+        if (!s_c || !s_v || !s_o) { free(s_c); free(s_v); free(s_o); s_c = NULL; s_v = NULL; s_o = NULL; s_cap = 0; return; }
+        s_cap = cap;
+    }
+    for (i = 0; i < n; i++) nvb_vertex(g_pg.idx[i], s_c[i]);
+    for (t = 0; t < ntri; t++) {
+        float a[8][NVB_NF], b[8][NVB_NF], in[3][NVB_NF];
+        uint32_t i0, i1, i2;
+        int k, np;
+        if (is_quads) { uint32_t q = (t / 2) * 4; if (t & 1) { i0 = q; i1 = q + 2; i2 = q + 3; } else { i0 = q; i1 = q + 1; i2 = q + 2; } }
+        else if (prim == D3DPT_TRIANGLELIST) { i0 = t * 3; i1 = i0 + 1; i2 = i0 + 2; }
+        else if (prim == D3DPT_TRIANGLEFAN) { i0 = 0; i1 = t + 1; i2 = t + 2; }
+        else if (t & 1) { i0 = t + 1; i1 = t; i2 = t + 2; }
+        else { i0 = t; i1 = t + 1; i2 = t + 2; }
+        memcpy(in[0], s_c[i0], sizeof in[0]); memcpy(in[1], s_c[i1], sizeof in[1]); memcpy(in[2], s_c[i2], sizeof in[2]);
+        if (!(in[0][3] == in[0][3]) || !(in[1][3] == in[1][3]) || !(in[2][3] == in[2][3])) continue;
+        np = nvb_clip_plane((const float (*)[NVB_NF])in, 3, 0, 1e-2f, a);   /* W > the near epsilon (nv_clip_triangle) */
+        if (np < 3) continue;
+        np = nvb_clip_plane((const float (*)[NVB_NF])a, np, 1, 0.0f, b);    /* Z >= 0 */
+        for (k = 2; k < np && m + 3 <= s_cap; k++) {
+            nvb_out(b[0], &s_v[m++]); nvb_out(b[k - 1], &s_v[m++]); nvb_out(b[k], &s_v[m++]);
+        }
+    }
+    if (m < 3) return;
+    for (i = 0; i < m; i++) {
+        memset(&s_o[i], 0, sizeof s_o[i]);
+        s_o[i].x = s_v[i].x; s_o[i].y = s_v[i].y; s_o[i].z = s_v[i].z; s_o[i].rhw = s_v[i].rhw;
+        s_o[i].color = s_v[i].color; s_o[i].u = s_v[i].t[0][0]; s_o[i].v = s_v[i].t[0][1];
+    }
+    nv_apply_draw_state_cpu(dev, s_o, m, 1);   /* the frame's states and stage 0 */
+    g_pg.gtss_valid = 0; g_pg.tss3_valid = 0; g_pg.tss1_valid = 0; g_pg.tss0_alpha_valid = 0;
+    nv_fit_to_backbuffer(s_o, m, 0);
+    for (i = 0; i < m; i++) { s_v[i].x = s_o[i].x; s_v[i].y = s_o[i].y; }
+
+    nv_build_combiner_state(&cs);
+    memset(bm, 0, sizeof bm);
+    for (st = 0; st < 4; st++) {
+        uint32_t mode = (g_pg.shader_prog >> (5 * st)) & 0x1Fu, off = g_pg.tex[st].offset;
+        int k, bound = 0;
+        cs.tex_mode[st] = NV2A_TEXMODE_NONE;
+        if (!g_pg.tex[st].enabled || !off || (mode != 1u && mode != 6u && mode != 7u)) {
+            if (st) dev->lpVtbl->SetTexture(dev, st, NULL);
+            continue;
+        }
+        if (st == 0) bound = 1;   /* nv_apply_draw_state_cpu's */
+        else if (d3d8_HasOffscreenTexture(off) && nv_rtsig_current(off)) {
+            dev->lpVtbl->SetTexture(dev, st, NULL);
+            bound = d3d8_BindOffscreenTexture(off, (UINT)st);
+        } else {
+            IDirect3DTexture8 *tx = nv_stage_texture(dev, st);
+            dev->lpVtbl->SetTexture(dev, st, (IDirect3DBaseTexture8 *)tx);
+            bound = tx != NULL;
+        }
+        if (!bound) continue;
+        if (st) nv_apply_tex_address(dev, st);
+        cs.tex_mode[st] = (st > 0 && (mode == 6u || mode == 7u)) ? NV2A_TEXMODE_BUMPENV : NV2A_TEXMODE_2D;
+        cs.bump_src[st] = st == 2 ? (NVREG(0x1E78) >> 16) & 1u : st == 3 ? (NVREG(0x1E78) >> 20) & 3u : 0u;
+        for (k = 0; k < 4; k++) bm[st][k] = u2f(NVREG(0x1B28 + 0x40 * (uint32_t)st + 4u * (uint32_t)k));
+    }
+    {   static int s_view = -1;
+        if (s_view < 0) { const char *e = getenv("DOA3_RWATER_VIEW"); s_view = e ? atoi(e) : 0; }
+        cs.debug_out = (DWORD)s_view;
+    }
+    clipped = nv_apply_window_clip(0);
+    got = dev->lpVtbl->GetVertexShader(dev, &prev_vs);
+    d3d8_combiners_set_direct(&cs);
+    d3d8_combiners_set_bumpmat((const float (*)[4])bm);
+    dev->lpVtbl->SetVertexShader(dev, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX4);
+    dev->lpVtbl->BeginScene(dev);
+    {   static int s_red = -1;
+        if (s_red < 0) { const char *e = getenv("DOA3_RWATER_RED"); s_red = e && *e == '1'; }
+        if (s_red) {   /* debug (DOA3_RWATER_RED=1): the surface solid red, through the fixed-function stage 0; DOA3_RWATER_VIEW shows one input (d3d8_combiners debug_out) */
+            for (i = 0; i < m; i++) s_v[i].color = 0xFFFF0000u;
+            d3d8_combiners_set_direct(NULL);
+            dev->lpVtbl->SetTexture(dev, 0, NULL);
+            dev->lpVtbl->SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+            dev->lpVtbl->SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+            dev->lpVtbl->SetTextureStageState(dev, 0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+            dev->lpVtbl->SetTextureStageState(dev, 0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+            dev->lpVtbl->SetTextureStageState(dev, 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        }
+    }
+    dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, m / 3, s_v, sizeof(NvBumpVert));
+    d3d8_combiners_set_direct(NULL);
+    d3d8_combiners_set_bumpmat(NULL);
+    for (st = 1; st < 4; st++) dev->lpVtbl->SetTexture(dev, st, NULL);
+    if (clipped) { extern void d3d8_ResetScissorRect(void); d3d8_ResetScissorRect(); }
+    if (got == 0) dev->lpVtbl->SetVertexShader(dev, prev_vs);
+    g_pg_host.stats.draw_calls++;
+    g_pg_host.stats.vertices_submitted += m;
+    {   static unsigned s_lines;
+        if (s_lines < 6) {
+            s_lines++;
+            fprintf(stderr, "[RWATER] host: %u indices -> %u vertices; stage modes %08X; textures %d %d %d %d; bump 1 {%.3f %.3f %.3f %.3f}; target %08X offscreen %d current %d\n",
+                    n, m, g_pg.shader_prog, cs.tex_mode[0], cs.tex_mode[1], cs.tex_mode[2], cs.tex_mode[3],
+                    bm[1][0], bm[1][1], bm[1][2], bm[1][3], g_pg.tex[1].offset, d3d8_HasOffscreenTexture(g_pg.tex[1].offset), nv_rtsig_current(g_pg.tex[1].offset));
+        }
+    }
+}
+
 unsigned g_doa3_drop[4];
 static void submit_array_draw(void)
 {
@@ -4336,6 +4499,13 @@ static void submit_array_draw(void)
     if (!dev) { g_pg.idx_count = 0; return; }
 
     nv_batch_ctx_init(&ctx);
+    /* Marker 0xB6: DOA2U's reflective water (nv_bump_draw) */
+    if (g_pg.bump_draw && ctx.run_program && !is_points) {
+        nv_bump_draw(dev, g_pg.d3d_prim_type, is_quads);
+        g_pg.idx_count = 0;
+        g_pg.idx_dropped = 0;
+        return;
+    }
     /* Programmed reflections use T1 to mask transparency. The single-stage
      * approximation exposes their mesh boundaries. Preserve both outputs
      * and use the guest combiners for programs with two 2D texture stages. */
@@ -6048,6 +6218,44 @@ static void nv_bad_state(uint32_t method, uint32_t param)
     fprintf(stderr, "[BADSTATE] method %04X value %08X ignored at frame %u\n", method, param, g_doa3_frames_presented);
 }
 
+/* Testing (marker 0xBD, sent only with DOA3_YOZTEST_STATES, d2s.c): every
+ * register as a stage's draw begins, kept per stage while it stays on
+ * screen; when the stage comes back after another one, the registers that
+ * differ are logged: state the other stage left behind. Registers that
+ * change from frame to frame by themselves are left out, with the matrices,
+ * constants, textures and vertex arrays (set for every draw). */
+typedef struct { int seen; unsigned frames; uint32_t r[0x800], x[8]; uint8_t vary[0x800]; } NvStateSeen;
+static void nv_state_check(uint32_t id)
+{
+    static NvStateSeen *s_seen[256];
+    static int s_last = -1, s_prev = -1;
+    static unsigned s_here;
+    NvStateSeen *p;
+    uint32_t x[8], i, n = 0;
+    id &= 0xFFu;
+    if (!(p = s_seen[id]) && !(p = s_seen[id] = (NvStateSeen *)calloc(1, sizeof *p))) return;
+    if ((int)id != s_last) { s_prev = s_last; s_last = (int)id; s_here = 0; }
+    s_here++;
+    x[0] = (uint32_t)g_pg.t0_screen; x[1] = (uint32_t)g_pg.pos_w_clip; x[2] = (uint32_t)g_pg.bump_draw; x[3] = g_pg.gtss;
+    x[4] = g_pg.tss3_color; x[5] = g_pg.tss3_alpha; x[6] = g_pg.tss1_color; x[7] = g_pg.tss1_alpha;
+    if (s_here < 12) return;   /* the switch itself settles */
+    if (s_here == 12 && p->seen) {
+        for (i = 0; i < 0x800u; i++) {
+            uint32_t m = i << 2;
+            if (p->vary[i] || p->r[i] == g_nvreg[i] || m == 0x100 || (m >= 0x480 && m < 0x880) || (m >= 0xB80 && m < 0xC00)
+                || (m >= 0x1500 && m < 0x1A00) || (m >= 0x1B00 && m < 0x1C00)) continue;
+            fprintf(stderr, "[STATES] stage 0x%02X back after 0x%02X: register %04X %08X, was %08X\n", id, (unsigned)s_prev & 0xFFu, m, g_nvreg[i], p->r[i]);
+            n++;
+        }
+        for (i = 0; i < 8; i++)
+            if (x[i] != p->x[i]) { fprintf(stderr, "[STATES] stage 0x%02X back after 0x%02X: marker %u %08X, was %08X\n", id, (unsigned)s_prev & 0xFFu, i, x[i], p->x[i]); n++; }
+        fprintf(stderr, "[STATES] stage 0x%02X back after 0x%02X: %u registers differ\n", id, (unsigned)s_prev & 0xFFu, n);
+        fflush(stderr);
+    }
+    if (p->seen && s_here > 12) for (i = 0; i < 0x800u; i++) if (p->r[i] != g_nvreg[i]) p->vary[i] = 1;
+    memcpy(p->r, g_nvreg, sizeof p->r); memcpy(p->x, x, sizeof p->x);
+    p->seen = 1;
+}
 int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
 {
     const NvMethodEntry *me;
@@ -6108,6 +6316,8 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
             case 0xADu: pgraph_d3d11_set_inline_hint((param >> 8) & 0xFFFFu, param & 0xFFu); return 1;
             case 0xAAu: g_pg.tfactor_hi = param & 0xFF; return 1;
             case 0xAFu: g_pg.t0_screen = (int)(param & 1u); g_pg.pos_w_clip = (param & 3u) != 0; return 1;   /* see nv2a_pgraph_state.h */
+            case 0xBDu: nv_state_check(param); return 1;   /* testing */
+            case 0xB6u: g_pg.bump_draw = (int)(param & 1u); return 1;   /* see nv2a_pgraph_state.h */
             /* DOA2U's stage glow, which the Yozakura port asks for once the
              * scene is down (yozakura.c): its bright-pass threshold and
              * TFACTOR, 8 bits each as on the NV2A. A hidden replay frame

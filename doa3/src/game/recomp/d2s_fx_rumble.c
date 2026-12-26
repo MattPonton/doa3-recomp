@@ -116,16 +116,22 @@ static float falloff(const RumbleCh *c, int f, int *found)
 static void advance(RumbleCh *c)
 {
     uint16_t left = 5;
+    int guard = 0;
     do {
         uint16_t d = c->dur, nd;
         if (left < d) { c->dur = (uint16_t)(d - left); return; }
         nd = rd16(c->at);
         if (nd == 0) { c->dur = 0; return; }
-        if (nd == 0xFFFFu) { c->at = pattern(c->id, c->off); if (!c->at) { c->dur = 0; return; } nd = rd16(c->at); }
+        if (nd == 0xFFFFu) {
+            c->at = pattern(c->id, c->off);
+            if (!c->at) { c->dur = 0; return; }
+            nd = rd16(c->at);
+            if (nd == 0 || nd == 0xFFFFu) { c->dur = 0; return; }
+        }
         c->dur = nd; c->l = rd16(c->at + 2u); c->r = rd16(c->at + 4u);
         c->at += 6u;
         left = (uint16_t)(left - d);
-    } while (left != 0);
+    } while (left != 0 && ++guard < 64);
 }
 
 void d2s_fx_rumble_step(void)

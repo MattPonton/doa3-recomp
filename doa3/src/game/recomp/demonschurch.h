@@ -19,7 +19,6 @@ void dc_replay(uint8_t *bytes, int play);
 int  dc2_boot(void);
 void dc2_draw(int live);
 int  dc2_surface(float x, float z);
-void dc2_late(void);
 void dc2_event(int f, int kind, int wall2u);
 void dc2_replay(uint8_t *bytes, int play);
 const uint32_t *dc2_fog(void);

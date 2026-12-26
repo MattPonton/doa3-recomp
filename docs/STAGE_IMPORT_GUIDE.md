@@ -149,6 +149,8 @@ otherwise.
 * **A 2U stage's reflections use DOA2U's reflection method**, not DOA3's, and follow the
   Reflection resolution setting. Run them through the shared mirror module
   (`d2s_mirror.c`, 11.3). DOA3's water pass 0xE31E0 is not used for imported stages.
+* **Every offscreen buffer and screen pass follows the Reflection resolution setting**, and
+  the bloom has a dip switch (the user, 2026-12-23; section 29).
 * **Effects are preserved 1:1 with DOA2U.** Every stage effect looks and behaves as it
   does in DOA2U: the same objects, timing, colours, blend modes, opacity, constants and
   shaders (read from the player's DOA2.xbe). Port DOA2U's values as they are; don't
@@ -162,14 +164,14 @@ otherwise.
   doa3's. anything gameplay related should defer to doa3 unless there's no equivalent
   available." So:
   * where DOA3 has an equivalent mechanism, DOA3's behaviour wins: fall damage, slip
-    floors, stair tumbles, splat and slam reactions, danger damage, stage-fall throws;
+    floors, splat and slam reactions, danger damage, stage-fall throws;
   * DOA2U's cliff / ledge edge 0x21 becomes DOA3's stage-fall-throw edge (wall 8 with an
     edit at 0xA96A0, or DOA3's real equivalent once found); the throws are DOA3's own and
     DOA2U's `HandleStageFallThrowMoves` is not ported;
   * the next round starts as DOA3's do (0x76DD0 resets to the top tier); DOA2U's
     "stay where the last round ended" is not ported and there is no hook for it;
-  * DOA2U's behaviour is ported only where DOA3 has none (the stair transition itself,
-    Downtown's breakable floor panels, ...);
+  * DOA2U's behaviour is ported only where DOA3 has none (the stair transition and its
+    tumble, 23.5; Downtown's breakable floor panels, ...);
   * the stage's data (grounds, walls, boundaries, transitions) is still DOA2U's, fed
     into DOA3's mechanisms, and visual and audio effects are still DOA2U's own.
   This narrows "every other DOA2U interaction rule is ported" above to rules DOA3 lacks.
@@ -298,7 +300,11 @@ per-stage table it must have a row in is relocated or bypassed.
   The autopilot walks into Story mode and puts every fight on the stage. It takes a
   screenshot every 2 s while the stage is drawn and exits after N shots.
 * Other switches are listed in YOZAKURA_PORT.md "Testing switches": `DOA3_YOZTEST_MODE=7`
-  (Stage Select), `DOA3_YOZTEST_CAM` (a fixed camera), `DOA3_YOZ_DEBUG` (bits that skip
+  (Stage Select; `DOA3_YOZTEST_LIST=1` puts the test stage on the lists for the run when it
+  is kept off them), `DOA3_YOZTEST_CAM` (a fixed camera, on every stage; `head,dist,yaw,dy` or
+  `head2,...` frames P1's or P2's head), `DOA3_YOZTEST_OPP=n` (the Story opponents: 20 is
+  Christie, whose soft hair shows draw-order faults), `DOA3_YOZTEST_STAGE2` (hex: every second
+  fight there), `DOA3_YOZTEST_STATES=1` (26.7b), `DOA3_YOZ_DEBUG` (bits that skip
   draw parts), `DOA3_YOZTEST_TRACE`, `DOA3_YOZTEST_SHOWER`. Generalise them or add your own.
 
 ---
@@ -672,6 +678,28 @@ for anything that still needs them (footsteps). Log the counts.
 
 A wall's height is its vertices' y (interpolated) minus the ground height there
 (`QueryWallForRange` 0x1473E0). DOA3's walls have no y at all.
+
+**Low fall-over walls (2026-12-24).** A DOA2U fall-over wall (0x14) can also be a half wall:
+DOA2U tests its height as well (`IsLowWallSplat` 0x1062E0, `IsWallTallEnough` 0x106360).
+Aerial Gardens' railings are. DOA3's 0x18 is a full wall on an imported stage, so every wall
+throw connected on them. Map 0x14 to `RAIL` where it leads to a fall (doa2u_stage.c): the wall is
+cut at 1.2 like `CUT`, into 0x18 (full) and **0xD** (low). On imported stages 0xD means only
+that. It is DOA3's own Lorelei wall, both fall-over and low:
+
+| DOA3 rule | On a 0xD wall | Hook |
+|---|---|---|
+| splat 0xAB240 | the low wall's bend, row 7, when it is no fall | `d2s_low_rail` |
+| wall search 0xAB2E0 | skipped by moves that need a full wall | `d2s_low_rail` |
+| wall throws 0xAB380 | only the throws marked low (0x21E3F8 +0x11) | `d2s_low_rail` |
+| wall throw into a fall wall 0xABB40 | goes over it on DOA2U's 0x101B80 stages | `d2s_fall_over_stage` |
+| throw over the rail 0xA9BD0 (0x9B270C, list 0x2D33A0) | on DOA2U's 0x101CE0 stages | `d2s_rail_stage` |
+| stage-fall throws 0xA96A0 | a fall-over wall is an open edge, same stages | `d2s_rail_stage` |
+
+0x101CE0's stages are Aerial Gardens, Suspension Bridge and Crimson's top area 0. All but 0xABB40
+(an override) are gen hand edits in recomp_0002.c. The log says "N low fall-over wall piece(s) ->
+DOA3 0xD". Koku An's panels are 2.35 and stay 0x18. Testing: `DOA3_D2S_HIT` logs the wall rules'
+answers per type; `DOA3_D2S_THROW="char,move"` (hex) turns that character's throws into one
+move, and `DOA3_D2S_PAD=4` holds P1's guard so the CPU throws.
 
 **Camera walls (2026-12-12).** Query type 2 is the camera's in both games: DOA2U's
 `ConstrainCameraToStage` 0x39390 (plus its camera scripts and the win-pose orbit), and DOA3's
@@ -1103,9 +1131,9 @@ work areas instead (`xbox_HeapAllocHigh`, at boot).
 * **Order.** Opaque objects go through DOA3's 0x17D900, so they are drawn on the spot and
   the stage is down before the fighters and their shadows. Shadows land only where the
   stage wrote the stencil. Faded objects go through `DrawStageObject` 0x17DD20 into the
-  frame's last list. DOA2U's effect slots, which run after the fighters, become an
-  effects list of our own that runs after the frame's opaque list (0x180730 override,
-  list 0xAD8A78).
+  frame's last list, which runs after the fighters' hair: only for what DOA2U draws there
+  too. Everything else see-through goes through `d2s_draw_ex` with DOA2U's own flags, and
+  DOA2U's effect slots through `d2s_extra_effect` (26.6d).
 * **Camera.** For the frame, DOA3's camera setter (0x29E30) leaves the eye (0x59C5B4,
   0x5A27BC, 0x596AD8), the target (0x5A26C4, 0x591F58, 0x5964F4), the view at 0x598B30
   and the projection at 0x5A2680. These stand in for DOA2U's camera globals. DOA3's view
@@ -1128,9 +1156,7 @@ work areas instead (`xbox_HeapAllocHigh`, at boot).
     * `d2s_mirror_floor_begin` / `d2s_mirror_object` / `d2s_mirror_floor_end` port
       0x27A760 / DrawEffectObject / 0x27AA70.
     * `d2s_mirror_water` ports 0x278720's water draw.
-  * Mirror targets are registered with the host (`nv2a_scaled_target`). Reflection
-    resolution then scales them whatever their width. Without that, a target 512 or more
-    wide is sized to the back buffer.
+  * Reflection resolution scales mirror targets, as every offscreen buffer (section 29).
   * Check the surface's opacity against DOA2U's. In 3.1, a vertex-program draw with
     stage 0 only goes through the host's texture-stage approximation (two-stage programs
     get the guest's real combiners). For a sampled render target, that approximation
@@ -1429,7 +1455,8 @@ DOA3 picks its own track and announcer, except where a stage's DOA2U code picks 
 
 * Since rollback.489 there is one switch for every imported stage, `DIP_2U_STAGES`
   (`Stages2U`), fixed off in the netplay table. A new stage adds no switch: `dip_on` in
-  d2s.c reads that one.
+  d2s.c reads that one. `DIP_2U_BLOOM` (`Bloom2U`, on by default) is the picture's only
+  (29.2).
 * `yoz_allowed()` turns the stage off in netplay sessions, their replays and under the
   title data redirect (`xbox_path_netplay_profile`, `xbox_path_title_redirect_on`).
   Every new stage needs the same guard.
@@ -1654,7 +1681,7 @@ Already in Ghidra:
 [ ] Ground block replayed from its setup function; checked against the dat
 [ ] Floor values mapped (dump, method) for every behaviour (slip 5 / 6 / 9 -> DOA3 6);
     DOA2U's copy kept for footsteps
-[ ] Wall types mapped; height-checked walls cut at 1.2; IsFullWallSplatType default checked
+[ ] Wall types mapped; height-checked walls cut at 1.2 (fall-over ones with RAIL, 8.4); IsFullWallSplatType default checked
 [ ] Low walls left to DOA3 (close splat, then bend over, 0.1); hit_react set for props that
     take Lost World's reaction
 [ ] Interaction survey (11.1): DOA2U gen grepped for stage reads, DOA3 gen for dead DOA2U id
@@ -1664,9 +1691,11 @@ Already in Ghidra:
 [ ] Move-dependent boundaries (8.6, branch 4): the stage's sets in move_bounds_src, swept
 [ ] Danger zones (rule 7, 8.6): its case in QueryStageBoundaryAndDangerWalls ported, its own
     hazard code ported, every one checked by hand against DOA2U (damage, reaction, SE, replay)
-[ ] Replays (rule 10): breakables, props, area changes, surface state and sounds shown as
-    they were at each replayed frame; host-side state restored at the replay's start and
-    end; checked over a round that breaks something and changes area
+[ ] Replays (rule 10, section 28): DOA2U's replay sync for the stage read in Ghidra and
+    ported into a `replay` hook; breakables, props, area changes, surface state and sounds
+    shown as they were at each replayed frame; the stage's Init safe at the replay's start;
+    checked in game over a round that breaks something (inside and before the replay's
+    window) and changes area, with the replay slowed and rewound
 [ ] Stage Select: row, list hook, name / preview art, flyby scripts + g_stage_cams entry
 [ ] Stage Select scroll matches DOA2U's (rule 8, 10.4): scripts, timing, no fading of
     transparent objects, effects only as DOA2U's scroll runs them; compared shot by shot
@@ -1677,13 +1706,21 @@ Already in Ghidra:
 [ ] Reverb rooms + g_stage_rooms row; rooms translated (doa2u_room, 13.4); area rooms and
     area slow-motion rooms if DOA2U picks them in code (0x14A140, the stage's own code)
 [ ] Lights, fog, fighter lights (proxy), draw params
-[ ] Reflections by DOA2U's method (d2s_mirror.c, 0.1 / 11.3): its own target registered
-    for Reflection resolution, DOA2U's surface shader from DOA2.xbe, fighters as DOA2U's
+[ ] Reflections by DOA2U's method (d2s_mirror.c, 0.1 / 11.3): its own target,
+    DOA2U's surface shader from DOA2.xbe, fighters as DOA2U's
     flags say
+[ ] Offscreen buffers and screen passes sized by `d3d8_OffscreenScaledSize` (29.1); bloom with
+    DOA2U's values through `d2s_fx_glow`, on and off with its dip switch (29.2); both noted
+    in the port document
 [ ] Load hook, draw hook, the stage's update / draw ported
 [ ] EVERY inventoried effect implemented and seen in a fight (cutscene-only ones listed with reasons)
 [ ] Transparencies render correctly (rule 9, 11.3): blend / alpha test / z write and draw
     order from DOA2U, compared from the same camera; nothing missing, black or mis-sorted
+[ ] Every see-through draw carries DOA2U's DrawObjectEx flags (`d2s_draw_ex`), every effect slot
+    is a `d2s_extra_effect`, nothing is queued from the `late` hook (26.6d). Checked with
+    Christie's hair in front of glass, water, glows and beams
+[ ] No state left behind: a stage change in both directions with `DOA3_YOZTEST_STATES=1`, a second
+    fight on the same copy (26.7b)
 [ ] Every effect matches DOA2U 1:1 (0.1): DOA2U's values unchanged, opacity and colour
     checked against DOA2U, any difference fixed in the port or host, not by retuning
 [ ] Props (count, collider, impact, wall type)
@@ -1896,12 +1933,12 @@ checked against loadfile.afs either: check `stage_envs`' log on the first boot.
 * **`head_hit`**: `d2s_head_hit(f)` asks the stage. Its hook site (DOA3's counterpart of
   the call in `UpdateHitStates` 0x116030) is not placed yet: the first stage that needs
   it (Island, Crimson) places it and records the address here.
-* **`replay`**: `d2s_replay_save` runs after 0x104090 (DOA3's stage state into the frame
-  being recorded, phases 0-2) and `d2s_replay_load` after `ReplayPlayFrame` 0x99D00.
-  DOA3's own +0x50..+0x68 stay DOA3's; the stage's bytes are kept host-side by the
-  record's address. Save whatever the stage needs to look right in the replay (broken
-  parts, area, prop state) and restore it on play. `d2s_replay()` / `d2s_live_fight()`
-  tell the stage which it is in.
+* **`replay`**: `d2s_replay_save` runs in `d2s_draw_current`, once a live frame after the
+  stage's update (2026-12-22; it used to hang on 0x104090, which is Lorelei's own writer, so it
+  never ran: see 28), and `d2s_replay_load` after `ReplayPlayFrame` 0x99D00. The stage's
+  bytes are kept host-side by the record's address. Save whatever the stage needs to look
+  right in the replay (broken parts, area, prop state) and restore it on play. `d2s_replay()`
+  / `d2s_live_fight()` tell the stage which it is in. Read section 28 before writing one.
 * **Sounds**: `d2s_se_trigger(rec, pos)` takes a NULL pos (the emitter stays where it is)
   and does nothing during the replay. The interpreter takes 64 records and 192 emitters
   a stage; view-space emitters (+0x35) are placed through the inverse view each frame; an
@@ -1958,8 +1995,7 @@ the four CYCLOTRON_PORT.md lists.
 > **Paused and switched off:** the 0x21 -> 0xE cliff-edge default in the converter. A
 > stage maps it in its AreaDef when it has a tier to fall to.
 >
-> **Not started:** splat row 9, scripted placement, the stair tumble check, and the
-> other-id variant loader.
+> **Not started:** splat row 9, scripted placement and the other-id variant loader.
 
 The phase-2 shared-core pass built these pieces. They are in `d2s.c`, `d2s_tiers.c`,
 `d2s.h`, `doa2u_stage.c` / `.h`, `recomp_manual.c` and gen hand edits tagged
@@ -2033,15 +2069,39 @@ no carry-over into the next round.
   * runs 0xA8460, as DOA3 does.
 * 0xA8510 then re-bases by ExtraInfo's offset and rotation, and SetupFloorAndWalls lands
   in `d2s_tiers_floor`, which puts the pending area.
+* **ExtraInfo +0x10 does not mean the same in both games** (2026-12-24).
+  * DOA2U (0x102DC0): put the faller at the row's position, not turned, and move the other
+    fighter, the targets and the camera by as much.
+  * DOA3 (0xA8370): Lorelei's turning floor (0x1197F0).
+  * `row_put_faller` turns such a row into the plain offset it comes to, and `row_put_after`
+    gives the ground heights 0x5CE7F0 and 0x9B2834 the row's own y. It writes to the guest
+    copy, so the stage must put the row again for each transition (`d2s_trans_row_put`, as
+    `up_next_area` does). Only Dragon Hill's T8 row has it set.
+* **0xA8510 does not move the landing targets 0x5CE8CC**, and DOA2U's 0x102DC0 does.
+  `d2s_landing_rebase(0 / 1)` around it, in recomp_manual.c, does it for imported stages.
 * Per-stage data hooks:
   * 0xA68C0, fall damage: `fall_damage[tid]` when it is not 0, otherwise DOA3's (its
     default is 20, DOA2U's 0x14).
-  * 0xA1F00, override: `landing(f, xyz)` writes 0x5CE8CC.
+  * 0xA1F00, override (`d2s_landing`, 2026-12-20): DOA2U's stage-fall setup 0xF55A0.
+    `landing(f, wp, tgt)` is the stage's FUN_0014AF60 and returns its mode. Bit 0 puts
+    the fighter at `wp` (NoMove 0x9B2544). Bit 1 aims it at `tgt`: the air velocity
+    0x5CE7D8 / 0x5CE764 over DOA3's time to that height (0xA3120 = DOA2U 0xF3820), the
+    facing (+0x14 / +0x1C, turned round unless +0x45 is a back orientation), and the
+    landing 0x5CE8CC, which the jumper aims at. Writing only 0x5CE8CC is not enough:
+    the faller keeps DOA3's velocity and lands elsewhere (Aerial Gardens, 2026-12-20).
+    Where the stage gives no answer, DOA2U asks its table 0x69EED8 (stairs,
+    `d2s_tumble_place`), then the switch on the stage inside 0xF55A0 (0xF5A6C):
+    `landing_by_stage`. Read that switch for every new multi-area stage.
+    The jump (move 0x39) and stage-fall throws (`d2s_fall_throw`, 0xA96A0 kind 1) stay
+    DOA3's, as DOA3's own stage cases in 0xA1F00 leave them.
   * 0x21DD0, override: DOA2U's scripted shots 0x64A560, keyed by stage, TID and fighter,
     when `fall_shots` is set. This is `kokuan.c`'s `nk_fall_camera` generalised.
-  * 0xA6F80, override: `jump_anchors[tid]`, nearest anchor.
-  * 0xA72A0, gen edit: no wait for the drop when the TID is in `immediate_tids` or
-    `stair_tids`.
+  * 0xA6F80, override: `jump_anchor(jumper, xyzw)` when the stage's
+    GetStageTransitionAnchor case reads the jumper (Aerial Gardens 0x15EF80), once a
+    transition; else `jump_anchors[tid]`, the anchor nearest to the fall's start.
+  * 0xA72A0, gen edit: no wait for the drop when the TID is in `immediate_tids`, or
+    on the way out of a stair area (the TID in force is in `stair_tids`). The fall *onto* a
+    stair waits for its drop, as in DOA2U.
   * 0xA96A0, gen edit: no stage-fall throws in the areas of `cliff_throws_off`.
 
 **The re-base test.** `DOA3_D2S_REBASE_TEST="dx,dy,dz,rot"` adds the offset to copies of
@@ -2055,7 +2115,8 @@ test of 0xA8510's re-base, which DOA3 has never run with a non-zero offset.
 * `next_area(f, x, z, area, &tid)` is DOA2U's GetNextTransitionID. It must be side-effect
   free; -1 means DOA3's rule.
 * `fall_damage`, `immediate_tids`, `stair_tids`, `landing`, `fall_shots`,
-  `jump_anchors[tid] = { DOA2.xbe va, n }`.
+  `jump_anchors[tid] = { DOA2.xbe va, n }`, `jump_anchor` (last member: positional
+  initialisers stay valid).
 * `edges[area] = { va, n, kind }`: the fall edges (kind 0 segments {x0,z0,x1,z1}, kind 1
   polyline sets {ptr, u8 count}).
 * `stairs[area]`, `cliff_throws_off`, `place` (reserved for Suspension Bridge's scripted
@@ -2075,8 +2136,39 @@ Demon's Church, and Opera 0x0B, are there.
 
 * **Stairs** (`IsStairTransition` 0x101D60). `stairs[area] = { polyline sets va, n, tid,
   to }`. A fighter past the edge switches the area at once through `d2s_set_area`, with no
-  fall, in `d2s_tiers_frame`. The stair tumble (moves 0x234-0x23A) is **not checked yet**
-  against DOA3's common motions.
+  fall, in `d2s_tiers_frame`.
+* **The stair tumble** (`d2s_tumble.c`, shared, 2026-12-24). A fighter knocked onto a stair
+  tumbles down it to the foot, then the other fighter jumps after it and the next area
+  begins. **A stage only gives `stair_tids`**; its ground must keep DOA2U's floor types 6 / 7
+  at the foot (`doa2u_stage_floor_type`), and `next_area` must lead from the stair to the
+  area below. On it: Safari, Shrine, Great Wall, Dragon Hill, Suspension Bridge, Opera.
+  * *Moves.* DOA2U's 0x234-0x23A (start by landing 0x234-0x237, long roll 0x23A, end 0x238 /
+    0x239) with their AnimDefs 0x22BC-0x22C2 and seven motions are read from the player's
+    files at boot, as the vault's are, and carried by DOA3 moves 0x4258-0x425A and
+    0x425C-0x425F (played only on Lorelei, Azuchi and DOATEC) while an imported stage is on.
+    The log says `the stair tumble (moves 0x234-0x23A): imported (7 motions)`.
+  * *Rules* (DOA2U -> the DOA3 override): **the start** `FUN_000F55A0` -> `d2s_landing`: the
+    table 0x69EED8 ({stage, TID, points, n}; a point = start xyz0, target xyz0) puts the
+    faller at the nearest point's start and aims it at that point's target; a target within
+    1.0 of a wall (Dragon Hill's) moves the fall off it, as 0xF63F0 does; landing 0x106480 ->
+    0xAB540; what follows a tumble move -> 0xABF50; the landing at once below the stair
+    0xF6A20 -> 0xA2800; 1.6 further on for the TransitionIDs of 0xF2BF0 (not Opera's)
+    0xF63F0 -> 0xA1F00; the other's jump at the reach 0x6E27E8 from floor 7, 0x1027B0 ->
+    0xA6F80; damage 0x10CF8F -> 0xAE290 (danger zone state 3: the stage's fall damage once, 1
+    for each later hit, never the last health); the combo goes on -> 0xB5090; no splats
+    0x107550 -> 0xA7990; no tilt to the slope 0xE952D -> 0x98180.
+  * *Stage-fall throws skip the stair and the tumble* (the user, 2026-12-24). DOA2U 0x108200
+    (at 0x108650): when the switch led onto a stair and either fighter is in the fall of a
+    stage-fall throw (0x6A8210 +6, kind 5), it switches once more. The port does so in the
+    0xA8510 override (`d2s_stair_throw`). Before that, DOA2U does not switch while the thrower
+    is still in the throw's start move (0x1083CC); DOA3's 0xA72A0 has no such wait, so over
+    Safari's short drop it switched too early and the pair stopped on the slope: gen edit,
+    `d2s_switch_waits`. The common landing prediction (0xF63F0 = DOA3
+    0xA1F00) then moves the pair together off the wall it is behind in the area below:
+    Safari about 5.7 out over the water, Great Wall about 16 to the platform at the foot.
+    That is both games' own code, not a placement of ours.
+  * *Testing:* `DOA3_D2S_HIT_LEN=n` runs n frames after the fall (default 300).
+    `DOA3_D2S_HP=1` leaves the falling P1 1 health: the landing is the KO, and the replay has the fall.
 * **Immediate switch.** DOA3's dead 0xC / 0x29 test at 0xA72A0 now also asks
   `d2s_immediate_switch()`.
 * **Fall edges** (Koku An's 0x105380 push-out and its half-speed reflection of the air
@@ -2093,9 +2185,22 @@ Demon's Church, and Opera 0x0B, are there.
 * **Head hits.** The site is the end of DOA3's 0xB7180 (UpdateHitStates' twin), next to
   Beach's cases 0x38 -> 0xF1DD0 and 0x47 -> 0xEE7C0. `GuestStage.head_hit(f)` returning
   1 gives DOA3's reaction 0xBADB0 (move 0x423B, DOA2U's common move 0x20C).
+* **Moving, turning props** (Safari's hippos, 2026-12-24): `D2SProps.yaw(i)` turns prop i's
+  oval, and the collider callback gives its place each frame. In DOA2U a prop's impact runs
+  before the wall splat's stage event of the same contact; the port's `D2S_EV_SPLAT` can come
+  first, so a stage that picks its event by the prop lets the impact take it over
+  (`sf_prop_impact`).
 * **Circular boundaries** (Demon's Church): `d2s_move_bounds_circles(s, area, {x,z,r}[],
   n)` at boot (up to 8 an area). They become 16-gon sets after DOA2U's polylines, with
   type 0x11 as DOA2U (DOA3's 9).
+* **A transition whose id is not its area** (Aerial Gardens, Dragon Hill's T7 / T8): DOA2U indexes
+  ExtraInfo by TransitionID, the core by area. The stage's `next_area` calls
+  `d2s_trans_row_put(stage, area, tid)` before it returns, or DOA3 re-bases with the wrong row.
+* **A passage area** (Dragon Hill's shaft; DOA2U 0x107FD0's end): `D2STiers.pass = { 1, area, y }`. A
+  faller down to y there takes the next transition at once, without landing. A stage id that
+  changes in mid-fall restarts DOA2U's fall shot (`d2s_fall_camera`), as 0x3C8D0 does.
+* **State left by a draw callback:** DOA2U's list callbacks push and pop the world matrix. A dispatcher of
+  ported callbacks must save and restore `d2s_w`, or the next object draws with their matrix.
 * **Run-time wall types** (Great Wall's breaks): `d2s_wall_set_type(index, doa3_type)`
   returns the old type. The core restores the originals when the round resets.
   `d2s_wall_count()` gives the number of walls.
@@ -2161,8 +2266,8 @@ Demon's Church, and Opera 0x0B, are there.
   (`d2s_guest_fn_*`), served by `recomp_lookup_manual`. The water draws 0xE5740 /
   0xE66D0 switch on `d2s_water_stage()`, and the crowns' alpha takes
   `d2s_water_crown_k()`.
-* Not done: a host loader for a second stage file (Safari's sSV_mot.bin), skinned stage
-  objects (Suspension Bridge), and floor 7 (decide per stage).
+* A second stage file (Safari's sSV_mot.bin) is read on the host by the stage
+  (safari_actors.c); skinned objects: 24.1. Not done: floor 7 (decide per stage).
 
 ### 23.9 Hand tests (rollback.487)
 
@@ -2191,6 +2296,10 @@ Run the game with `DOA3_SINGLE_WINDOW=0` and `Logging=1`, then:
 5. **Every imported stage.**
    * At a round reset, no stage SE keeps playing from the previous round.
    * Cyclotron's danger walls still give their slam, with no fall over the wall.
+   * **Check both fighters after each transition, not only the one who falls**: where the other
+     one jumps from and lands. Dragon Hill was called done with the jumper 25 units off.
+     `DOA3_D2S_HIT` logs both, frame by frame; `DOA3_D2S_HIT2` adds a second fall in the round.
+     The victim goes on the outer side of the attacker.
 6. **Other stages.** Burai Zenin's rain draws after the fighters, and its lightning lights
    them. Aquarium's three splat SEs play, and are cut at the reset.
 
@@ -2210,7 +2319,7 @@ plates end in "doa3-recomp: <file>".
 | Wind | d2s_fx_wind.c | 0x26B110-0x26BBE0, blocks 0x7ADB80[DOA2U id], win scale 0x7ADD10 | `d2s_fx_wind_reset(id)`, `_set_block(xbe)`, `_step(paused, win_pose)`, `_at(out, delay, pos)`, `_blast(pos)`, `_wave` | compiled. Yozakura keeps its own copy (another RNG) |
 | StageFx | d2s_fx_stagefx.c | 0x2647B0-0x2678F0, 0x14B690, 0x1FCF00 | `d2s_fx_sfx_init` / `_update` / `_draw` / `_list` / `_list_plain`, `d2s_fx_cyl_fades`, `d2s_fx_locators_build` + accessors, `d2s_fx_sfx_draw_at_group`, `d2s_fx_tracks_*`, `d2s_fx_track_*`, `d2s_fx_se_at_fighter` / `_se_at`, `d2s_fx_menu_backdrop` (0) | compiled. Op 5's two-pass draw is one draw. Op 2 cannot turn depth writes off for one draw |
 | Lens flare | d2s_fx_lensflare.c | 0x276910, 0x2775B0, 0x276D40, 0x276EE0 | `d2s_fx_flare_init(f, suns, elems, limits)`, `_reset`, `_occlusion` (pass 0, before the scene), `_draw(f, strength)` (late, `d2s_late`); `f->call` is the sun's callback, `f->paused` the flicker hold | compiled, not run in game |
-| Glow | d2s_fx_lensflare.c + d3d8_post_glow.c | 0x2761C0 / 0x276830 | `d2s_fx_glow(threshold, tfactor, div)`: NOP marker 0xAE, bits 16-23 the divisor (0 = 3, Yozakura's) | built. Yozakura's result is unchanged by construction (h0 = 480 / 3) |
+| Glow | d2s_fx_lensflare.c + d3d8_post_glow.c | 0x2761C0 / 0x276830 | `d2s_fx_glow(threshold, tfactor, div)`: NOP marker 0xAE, bits 16-23 the divisor (0 = 3, Yozakura's) | built. 2026-12-23: the shared pass matched to DOA2U, for every stage: the targets are 1440 / div x 480 / div times Reflection resolution (section 29; the fights' frame is 1440 x 480, mode 0xE65948 = 1 set by 0x281DA0; they were 160 x aspect wide), and the bright pass reads the frame with GAUSSIANCUBIC (MIN / MAGFILTER 5: 1 2 1 / 2 4 2 / 1 2 1 at that frame's texels; it was a box over the target texel). Small highlights glowed at about half DOA2U's strength before |
 | Camera shake | d2s_fx_shake.c (rollback.488) | 0x35090 SetShake, 0x35120 StartCameraShakeEvent, 0x38E80 UpdateCameraShake, 0x39170 ApplyCameraShakeChannels; tables 0x54FE0C / count 0x54FE38 | `d2s_fx_shake_set(type)`, `_start(params va)`; the core steps it (d2s.c, live frames), resets it with the round and applies it in the ApplyCameraForFrame 0x29E30 override (eye / target / roll / fov for that activation, restored at the present like the free camera's). DOA3 has no copy (no SetShake body in Default.xbe) | built: Danger Zone's wobble, Ray House's win pose |
 | Water | d2s_fx_water.c | 0x27C400-0x2801E0 = DOA3 0xE4BB0-0xE8290 | `d2s_fx_water_init(height, low, floor)`, `_reset`, `_update`, `_draw` | compiled. This is a thin adapter on DOA3's own copy |
 
@@ -2273,7 +2382,13 @@ table is read from DOA2.xbe at run time. See d2s_fx.h for each signature.
   * `_start / _blend / _queue / _step / _part`.
   * `_draw` (0xE2F60 / 0xE3170 / 0xE2600), `_draw_cb` (per-part alpha) and
     `_draw_herd` (0xE2120 / 0xE2AC0 / 0xE2D00).
-  * Joint objects are drawn rigid, because the 2-matrix skin is not ported yet.
+  * **Joint objects** (2026-12-24) are skinned on the CPU, a copy for each draw, because the
+    renderer has no NV2A skinning. A DOA2U object whose +4 is 1 has 0x24-byte vertices
+    (position, weight, normal, uv). The converter packs them to 0x20, keeps the weights after
+    them and marks the object's +0x28 (`DOA2U_OBJ_WEIGHTS`). The stage gives the copies room
+    in its slot with `d2s_fx_motion_joint_room(off, size)`; without it they are drawn rigid.
+    Read at the wrong stride they come out as shards. Only Safari (89 objects) and Suspension
+    Bridge (14) have them.
 * **Snow / water spray by mode** (`d2s_fx_spray.c`, 0x2717A0 / 0x26F920 / 0x26FD40 /
   0x26F350 / 0x26F720).
   * `d2s_fx_spray_create(mode, cfg, floor_cb, island)`, then
@@ -2323,6 +2438,16 @@ table is read from DOA2.xbe at run time. See d2s_fx.h for each signature.
 
   Once both exist, the port is direct: d2s_mirror_create(8, 8) gives the target, plus
   an unmirrored begin.
+
+  2026-12-20: both now exist, through the reflective water (`d2s_rwater`,
+  d2s_mirror.c; AERIALGARDENS_PORT "The water"):
+  * The host draws BUMPENVMAP stages through marker 0xB6 / `nv_bump_draw`, and V8U8
+    textures as R8G8_SNORM. The combiners take BLUE_TO_ALPHA.
+  * The pixel-shader object is built from the D3DPIXELSHADERDEF ({1, 1, &def, def},
+    as CreatePixelShader 0x349490) and set with DOA3's SetPixelShader 0x1E1680.
+    `d2s_rwater_create` shows how.
+  * Two things are still missing for Biolab's tanks. First, a helper that takes any
+    def. Second, the frame buffer bound as a texture (0x2813B0).
 
 ## 25. Single-tier fixes (rollback.490)
 
@@ -2453,7 +2578,8 @@ stage's value must not equal any DOA3 stage's.
 ### 26.1 Multi-tier stages off the lists
 
 `stage_lists` (d2s.c) returns `D2S_LIST_NONE` for every stage from `D2S_SHRINE` on, so
-the multi-tier stages are not in any Stage Select list. Their code still builds and
+the multi-tier stages are not in any Stage Select list, except Aerial Gardens by day
+(`D2S_AERIAL_DAY`, let through on 2026-12-23), Safari, Dragon Hill and Great Wall (2026-12-24). The others' code still builds and
 loads. Remove that line when their ports are taken up again.
 
 ### 26.2 Variants on the Stage Select screen
@@ -2638,6 +2764,40 @@ DOA2U draw is wrapped in a render state (ZBias, a blend, a stencil) and the call
 queued parts are drawn after the state is put back. Miyama winter's mode-8 scenery
 z-fought this way.
 
+### 26.6d See-through parts and the fighters' hair (2026-12-23)
+
+Hair is in the depth-sorted list, in both games, and writes depth on its near-invisible
+edges. Anything see-through that is drawn later is refused there, so the hair gets an
+outline in which that layer is missing (Aquarium: the water and the glass around Christie).
+DOA2U draws most see-through scenery before the hair. The ports had queued all of it in the
+last list.
+
+| DOA2U (DrawObjectEx 0x288E40, row `flags >> 8 & 7` of 0x7B0288) | Port |
+|---|---|
+| 0x700: there and then | `d2s_draw_ex(id, 0x700, a)` |
+| 0x288C00(.., 0x702): there and then too | `d2s_draw_ex(id, 0x700, a)` |
+| 0x100: list 1, before the hair | `d2s_draw_ex(id, 0x100, a)` (DOA3's stage list 0xC58A90) |
+| 0x400: list 4, after the hair | `d2s_draw_ex(id, 0x400, a)` or `d2s_draw_alpha` |
+| DrawObjectIfVisible | `d2s_draw_alpha` |
+| Extra effect slot n | `d2s_extra_effect(n, fn)`, registered from the draw each frame |
+
+* `d2s_draw_ex_obj` takes an object address instead of an id.
+* **0x700 and 0x702 scenery in layers** (Safari, 2026-12-24). With `d2s_draw_opaque`, the
+  blended parts of the near ground and the far ground wait in the queue, and the near
+  ground's soft edges can blend over the empty background: black outlines along the ground.
+  Drawn on the spot in DOA2U's order they are right. Aquarium, Burai Zenin, Demon's Church,
+  Great Wall and the StageFx engine still use the stage draw for 0x702. No such edges have
+  been seen there; look here first if one shows.
+* A port that runs one of DOA2U's slots inside its own draw marks it with
+  `d2s_draw_slot(n)` and ends with `d2s_draw_slot(-1)`. Slots 0 and 1 come before the hair,
+  2-5 after it, whatever the flags. Without the marker, a slot 3 effect drawn "now" would
+  land before the fighters.
+* **Never queue from the `late` hook.** It runs after the last list, so a `d2s_draw_alpha`
+  there is lost. Demon's Church's sky glow, window glows and light shafts, Opera's stage
+  front, and Danger Zone's panel lights and explosion were never drawn for that reason. In
+  `late`, only draw at once or run a list of your own.
+* `DOA3_YOZ_DEBUG=0x40000000` puts the old order back, for a before / after pair.
+
 ### 26.6c Full-screen flash quads (2026-12-12)
 
 DOA2U draws its screen flashes on `BuildCameraFacingQuadMatrix` 0x14A8A0. The quad sits
@@ -2652,6 +2812,37 @@ from DOA3's own matrices:
 * the scale is depth / P11 and depth / P22, times 1.25, over the object's half extent.
 
 Then set the blend and draw as before.
+
+### 26.7b State left behind by a stage change (2026-12-23)
+
+`DOA3_YOZTEST_STATES=1` checks it. As each stage's draw begins, DOA3's own stages included,
+the renderer's registers and the game's memory (0x1E0000-0xC60000) are kept per stage. When a
+stage comes back after another one, everything that differs is logged as `[STATES]`, less what
+changed by itself while the stage was on screen. The stage sounds still playing are logged too.
+The full reel, about a minute:
+
+`DOA3_AUTOPAD=1 DOA3_SINGLE_WINDOW=0 DOA3_YOZAKURA_STORY=1 DOA3_YOZAKURA_SHOTS=999 DOA3_YOZTEST_STAGE=58 DOA3_YOZTEST_MODE=7 DOA3_YOZTEST_STATES=1 DOA3_YOZTEST_BACK=30 DOA3_YOZTEST_SCROLL=50 timeout 62 ./DOA3.exe`
+
+Point-sprite sizes, unused lights and D3D's texture-stage cache differ harmlessly: whoever uses
+them sets them. The memory count is large because of buffers and animation; look for addresses
+the stage code writes.
+
+What it and a read of every port found:
+
+* **The renderer took any untextured draw for a shadow** while the fighters' shadows' black
+  TEXTUREFACTOR was still set, and painted it solid. Burai Zenin's rain was light only because
+  a faded object happened to be drawn after the shadows. It now needs the combiner to read the
+  factor (nv2a_pgraph_d3d11.c).
+* **The no-depth mark on added objects** (11.3) was never taken off, so an object kept it for
+  the rest of its load, however it was drawn next. `d2s_late` undoes it each frame.
+* **Ray House's swapping panels and scenery fades** carried over into the next fight on the
+  same copy (`d2s_take_fight_start` now resets them).
+* **A multi-area transition** left pending by quitting the fight was taken by the next fight's
+  first floor setup (`d2s_tiers_cancel`, from the menus).
+
+**Rules.** An effect sets every state it depends on, and never counts on the draw before it. A
+change to an object the stage does not own (0x599078's common objects, efc0.xpr) lasts one
+frame. State DOA2U gives at a load is a fight's: take `d2s_take_fight_start`.
 
 ### 26.7 Fighter shadows by DOA2U's stage row (rollback.495)
 
@@ -2813,3 +3004,127 @@ Done (rollback.493):
 * Ray House: an eye-relative particle drawn (0x1CBB30).
 
 Crimson's lower stage sets it in 0x261F80; Crimson has no port yet (CRIMSON_PORT.md).
+
+## 28. Replays (2026-12-22): how an imported stage takes part
+
+The user's report of 2026-12-22: the imported stages did not behave correctly in replays.
+The cause was in the core and hit every stage: `d2s_replay_save` hung on DOA3 0x104090,
+which is **Lorelei's** replay writer (its windows' bits into record +0x50..+0x68), called
+only from Lorelei's update 0xFEA30 (DrawCurrentStage case 0x34). It never ran for an imported
+stage, so no stage's `replay` hook had a record, and every replay showed the end of the
+round's state. Every new stage must follow this section.
+
+### 28.1 What DOA2U does (DOA2.xbe)
+
+* **The reset at the replay's start.** ResetStageFrameFlags 0x14C280 sets StageWork +0x87
+  (the stage's round reset) when the battle state turns to INTRO or REPLAY, and again when
+  playback jumps to its newest record (0x8A7BE1 with 0x8A7C92). What a stage does on +0x87 is
+  its own: Koku An resets its panels and snowman, Miyama winter its deformation and spray,
+  Yozakura its bone history and kicked petals (FUN_001E6E00), Aquarium only stops three SEs
+  (its Init runs from StageWorkReset 0x14C4A0 alone, so its fish and cables carry on). Read
+  your stage's +0x87 code: the core raises the port's reset at the replay's start, and a
+  stage whose DOA2U code does less there skips the rest while `d2s_replay()`.
+* **The record.** Each stage keeps its own fight state in the replay record (ReplayDataPtr
+  while recording, DAT_008A7EDC the played one: bytes +0x44 on). Examples:
+  SyncKokuAnPanelStates 0x1EB0D0, SyncKokuAnPropState 0x1EF8D0, ProcessKokuAnAreaState
+  0x1EE850, RayHouse_ReplaySyncStageState 0x1D2B60, Island_SyncPropStatesWithReplay 0x16B530,
+  Aquarium_ReplaySyncWallHits 0x225A70, Cyclotron_ApplyReplayOrNetState 0x23A930. In
+  playback a broken thing the record has whole is reset, and a recorded *pending* event is
+  run again (a panel break with its debris), while live-only detection is gated on
+  Stage_IsLiveBattleNotReplay 0x14F0A0. Stage_IsReplayPlayback 0x18E360 is its replay test.
+* **Playback flags** (FUN_000E76F0): 0x8A7BE1 the played index jumped ahead, 0x8A7ED4 the
+  replay runs backwards, 0x8A7C92 the newest record is played.
+
+### 28.2 What the core does
+
+* **Save**: `d2s_replay_save` from `d2s_draw_current`, once a live frame, after the stage's
+  update: `replay(bytes, 0)`, `D2S_REPLAY_BYTES` (32) a record.
+* **Play**: `d2s_replay_load` after ReplayPlayFrame 0x99D00 (game logic, before the stage's
+  draw): the multi-area stages' area, then `replay(bytes, 1)`.
+* **Start**: at the replay's first played frame the core raises the stage's reset
+  (`d2s_take_reset`), its SE records, shake and rumble (`replay_start`): DOA2U's +0x87. That
+  is not DOA2U's Init (StageWorkReset 0x14C4A0 runs Init on a load or slot change only): a
+  stage that takes the reset while `d2s_replay()` runs only what its DOA2U code does on +0x87
+  (Koku An: debris, snowman, spray; Miyama: per season; Aquarium: nothing but SEs). Not the
+  walls: they are fight state until the next round.
+* **Floor setup**: ReplayApplyStageState 0x9A250 re-runs SetupFloorAndWalls when a record's
+  bank or tier differs; `d2s_after_floor` puts the area's ground in and resets nothing then.
+* Stage SEs are off in replays (0x596AA5, DOA3's rule; DOA2U plays them in a forward replay,
+  TriggerStageSERecord 0x26A730, but the port follows DOA3); `d2s_time_step()` gives the replay's speed and
+  direction (below 0 while rewinding).
+
+### 28.3 Writing the stage's hook: the pitfalls met on Koku An and Yozakura
+
+1. **A record repeats.** The replay ramps from half speed, so one record is played on two
+   frames. Applying it twice must not fire a one-shot effect twice (Koku An ignores a
+   byte-identical record).
+2. **An event and its result share a record.** The save runs after the update, so a hit and
+   the break it causes are in one record, and the replay's first record may show a break that
+   happened before the replay's window. Do not fire the event again from the record: keep
+   what rebuilds it (the random state at the event, the steps since, its direction) and
+   rebuild it to the record's step (Koku An's snowman: bytes 14-27; Yozakura's shower). A
+   break from before the window then lies where it fell instead of being thrown again.
+3. **Record-driven effects step with the records**, not with every draw: otherwise the
+   next record looks behind and forces a rebuild every frame.
+4. **No live detection and no writes to the fighters in playback.** Hits, splats, falls and
+   their side effects come from the records; anything that pushes a fighter (Koku An's fall
+   edges) is off.
+5. **Rewinds** (`d2s_time_step() < 0`) rebuild; DOA2U clears transient particles while
+   going backwards (0x8A7ED4), so do the same.
+6. **Keep a guest change idempotent.** A replay can redo an event after a rewind: a wall
+   retype kept for the round's restore must not be kept twice (Koku An's `panel_wall`).
+7. **The Init runs after the first record arrived.** If the Init clears the stage's
+   replay buffer, the first frame is lost; that is acceptable, anything worse is not.
+
+### 28.4 Testing
+
+`DOA3_YOZAKURA_STORY=1` logs `[stage] the KO replay starts` and, twice a second, the played
+record (`replay: record ... kept` / `not kept`): "not kept" on every line means the save is not
+running. Fight a round that breaks something both early (before the replay's last 4 s) and
+late, let the replay run slowed, and rewind it; the stage must show each frame's state and be
+as at the KO afterwards.
+
+## 29. Offscreen buffers, screen passes and bloom (2026-12-23)
+
+The user's rule: every offscreen buffer and every screen pass follows the
+**Reflection resolution** setting, on every stage, DOA3's own included; and a dip switch
+turns the bloom on or off.
+
+### 29.1 Size: one rule for all
+
+* A buffer's host size is its **Xbox size x Reflection resolution** (1, 2, 4 or 8; halved
+  until no side passes 4096). `d3d8_OffscreenScaledSize` (d3d8_device.c) is the only place
+  that works it out.
+* It covers:
+
+  | Buffer or pass | Xbox size | Where |
+  |---|---|---|
+  | Every guest render target: DOA3's reflections and shadows, `d2s_mirror.c`'s mirrors, `d2s_rwater` | the guest surface's | `nv_sync_render_target` (nv2a_pgraph_d3d11.c) |
+  | DOA2U's shimmer | params 1 / 2 of its config: 360 x 480, 360 x 240, 256 x 256 | `d3d8_shimmer_capture` (d3d8_post_glow.c) |
+  | DOA2U's bloom | 1440 / div x 480 / div, then the two halvings | `d3d8_post_glow_div` (d3d8_post_glow.c) |
+
+* Before this, a guest target 512 or more wide took the back buffer's size, unless a mirror
+  registered itself (`nv2a_scaled_target`, now gone), the shimmer always had the frame's
+  size and the bloom a fixed one. So at 1x a full-width reflection such as Azuchi's is now
+  the Xbox's 720 x 480, softer than before; 4x or 8x sharpens it.
+* Not offscreen buffers, so not scaled by it: the frame itself, and the host's copies of it
+  that stand for the Xbox's flip buffers (`g_fbcopy`, `g_prevframe`: Omega's after-image).
+  They follow Internal resolution. Movies, screenshots and the menus are the host's own.
+* **A new effect with a buffer of its own** gives the host its Xbox size and calls
+  `d3d8_OffscreenScaledSize`. A guest render target needs nothing.
+* **A pass whose taps are counted in texels** (a blur) keeps them at the Xbox's distance on
+  screen: scale the offsets with the buffer, and average the texels each of the Xbox's taps
+  covered. Otherwise a higher setting narrows the blur and changes its strength. The
+  bloom's `blur` shader is the example.
+
+### 29.2 Bloom
+
+* One shared pass, `d2s_fx_glow(threshold, tfactor, div)`, with DOA2U's own values per stage
+  (each port document's "Offscreen buffers and bloom" lists them). Never tune them by eye.
+* The targets are DOA2U's: its fights draw a 1440 x 480 frame (2x supersampled across, mode
+  0xE65948 = 1), and the bright pass filters with GAUSSIANCUBIC.
+* **Dip switch** `DIP_2U_BLOOM` (`Bloom2U`, "Bloom on DOA2U's stages"): on by default, the
+  one switch that is, because it is DOA2U's own look. Off, `d3d8_post_glow_div` returns
+  before it draws and its targets are released. Stage code does not test it.
+* Still without their bloom: Biolab (rect), Danger Zone and Demon's Church's lower stage
+  (drawn-in scene), and Crimson's lower stage. Opera's `late` was wired on 2026-12-23.

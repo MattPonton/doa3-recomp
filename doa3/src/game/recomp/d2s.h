@@ -45,6 +45,7 @@ int  d2s_prop_collider(unsigned i, uint32_t out);   /* 1: filled (EAX set) */
 int  d2s_prop_disabled(unsigned i, uint32_t *r);
 int  d2s_prop_impact(unsigned i, unsigned fighter);
 int  d2s_props_on(void);
+uint32_t d2s_prop_yaw(unsigned i);   /* 0xDCED0 / 0xDCCA0: prop i's Y turn, 16-bit */
 /* rollback.486, the shared-core pass: */
 int  d2s_danger_stage(void);                 /* DOA2U's danger group 0x101B10 for the current imported stage (gen hand edit in 0xA8B10) */
 void d2s_danger_ko(void);   /* DOA2U's 0x87D22C = 2 as DOA3's 0x5A25DC = 2 (guide 27.3, rollback.493) */
@@ -52,11 +53,51 @@ int  d2s_danger_stage_id(uint32_t doa3_id);  /* DOA2U's danger-wall group 0x101B
 int  d2s_fall_over_stage(uint32_t doa3_id);  /* DOA2U's IsStageFallOverWallAllowed 0x101B80 (the 0xABAE0 override; Koku An is kokuan.c's) */
 int  d2s_fall_kept(uint32_t f);              /* 0xA8B10: DOA2U 0x107B60's keep rule for state 4 (1 keep, 0 splat, -1 not such a stage) */
 int  d2s_fall_reaction_row(void);            /* 0xA7990: DOA2U 0x107550's splat row for a state-4 fighter (0 none) */
-void d2s_replay_save(void);                  /* after 0x104090 (DOA3's stage state into the recorded frame) */
+uint32_t d2s_select_name_pos(uint32_t sprite, uint32_t pos);   /* 0xD1F10 (gen hand edit): the stage name's position by its width */
+uint32_t d2s_select_map(uint32_t row);       /* 0xD1F10 (gen hand edits): the world map's element, or DOA2U's logo for an imported stage's row */
+int  d2s_stage_list_row(uint32_t pos);        /* the Stage Select row at a list position, -1 no list */
+int  d2s_stage_list_find(int row);           /* its position now (Random's for an imported row gone, -1 not listed) */
+void d2s_stage_list_refresh(void);           /* entering Stage Select: the imported rows by the dip switch now */
+int  d2s_random_fill(uint32_t list, uint32_t n);   /* FillStageListFromPool 0x7E290 on DOA3's stage pool, with the imported stages (0: DOA3's) */
+void d2s_random_tag_list(void);              /* after 0x77390 / 0x776D0 built a Tag mode's fights: the imported Tag stages too */
+int  d2s_random_rematch(uint32_t count, uint32_t *st);   /* 0x77DC0's rematch Random re-roll over `count`: 1 an imported stage instead */
+int  d2s_low_rail(uint32_t type);             /* 0xAB240 / 0xAB2E0 / 0xAB380 (gen hand edits): an imported stage's low fall-over wall (0xD) is a half wall */
+int  d2s_rail_stage(void);                    /* 0xA9BD0 / 0xA96A0 (gen hand edits): DOA2U 0x101CE0, throws go over its rails as on Lorelei */
+int  d2s_fall_over_allowed(void);            /* DOA2U IsStageFallOverWallAllowed 0x101B80, the current stage and area */
+/* DOA2U AnimDefs and motions for DOA3's common banks (d2s_vault.c; the
+ * tumble's too): an AnimDef's halfwords converted (0 an unknown opcode), a
+ * motion of comon.mot copied into DOA3's empty slot of the same number */
+int  d2s_anim_convert(const uint8_t *am, uint32_t an, uint32_t off, uint16_t *out, int cap, int *n, uint16_t *mot, int *nm);
+int  d2s_anim_motion(const uint8_t *mo, uint32_t mn, uint32_t m, uint32_t *done, int cap, int *nd);
+/* DOA2U's stair tumble (d2s_tumble.c): the faller of a stair transition
+ * (D2STiers.stair_tids) rolls down the slope to floor type 7, the area
+ * switches there and the other fighter jumps down. A stage only gives its
+ * stair_tids; the rest is shared. */
+int  d2s_tumbling(int f);                    /* DOA2U FUN_0010BB40: 0 none, 1 the start, 2 the long roll, 3 the end */
+int  d2s_tumble_ready(void);                 /* its moves were imported */
+int  d2s_stair_now(void);                    /* IsStairTransition of the current TransitionID (d2s_tiers.c) */
+int  d2s_stair_throw(void);                  /* a stage-fall throw came onto a stair: the switch goes on to the area below */
+int  d2s_tumble_place(const float *pos, float *start, float *target);   /* DOA2U FUN_000F55A0's table 0x69EED8: where a faller onto a slope starts and falls to */
+void d2s_tumble_boot(void);
+int  d2s_tumble_entry(uint32_t move, uint32_t *entry);
+int  d2s_tumble_landing(uint32_t f);
+int  d2s_tumble_next(uint32_t f);
+int  d2s_tumble_lands(uint32_t f);
+void d2s_tumble_landing_point(uint32_t f);
+int  d2s_tumble_jump(uint32_t j);
+void d2s_tumble_switched(void);
+int  d2s_tumble_damage(uint32_t f);
+uint32_t d2s_tumble_cap(uint32_t f, uint32_t dmg);
+void d2s_vault_boot(void);                   /* after 0x83510: DOA2U's vault (splat row 9) AnimDefs and motions into DOA3's common banks */
+int  d2s_vault_entry(uint32_t move, uint32_t *entry);   /* 0xAE660 / 0xB12A0: the vault's move entry for a carrier move */
+int  d2s_vault_check(uint32_t f);            /* before 0xA7990: DOA2U 0x107550's vault over a 0x22 wall for fighter f */
+void d2s_vault_start(uint32_t f);            /* after 0xA7990: its move, height and FALLING */
+void d2s_replay_save(void);                  /* d2s_draw_current, a live frame: the stage's state into the recorded frame */
 void d2s_replay_load(void);                  /* after ReplayPlayFrame 0x99D00 */
 int  d2s_head_hit(int f);                    /* DOA2U 0x14A490 for the current imported stage: 1 when it took the hit */
 int  d2s_height(float x, float z, float *y); /* 0xDBE20 override: the stage's own SampleHeight, 1 when it gave one */
 int  d2s_replay(void);                       /* the KO replay is playing (phase 0x596A37 == 3) */
+void d2s_shadow_scale(int s, float v);       /* DOA2U 0x622F0: the fighters' shadows at v of stage s's strength (1 full) */
 int  d2s_live_fight(void);                   /* a fight frame (scene 1), not a replay */
 int  d2s_slam_type(int f);                  /* DOA2U's GroundSlamType: Player +0x62, or 4 at a strike's floor impact (d2s.c) */
 
@@ -72,15 +113,25 @@ extern float g_d2s_hscale;
 
 /* ── rollback.487: the hooks of the shared tier / area machinery (d2s_tiers.c) ── */
 int  d2s_tier_next(uint32_t f);        /* 0xDBCC0 (EAX the faller): the next area of an imported stage; 1 handled */
+void d2s_trans_row_put(int s, int na, int tid);   /* from a next_area: transition tid's ExtraInfo row for area na, when they differ (both tiers' copies) */
 int  d2s_trans_index(int tier);        /* 0xA8370: the ExtraInfo row (DOA2U's SubStageID for an imported stage, else the tier byte) */
 int  d2s_fall_damage(uint32_t f);      /* 0xA68C0 (ECX the fighter): DOA2U's per-stage fall damage (0x101EC0) where DOA3 has none; -1 DOA3's */
+void d2s_landing_pre(void);          /* before 0xA1F00: the state d2s_landing starts from */
+void d2s_leave_pos(int f, float *o); /* bone 0 of f when the last transition switched, in the space it left */
 void d2s_landing(uint32_t f);          /* after 0xA1F00 (EAX the fighter): the stage's landing point (DOA2U 0x14AF60) */
-int  d2s_fall_camera(uint32_t cam);    /* 0x21DD0: DOA2U's scripted fall shots (0x64A560) for the stage; 1 handled */
-void d2s_jump_anchor(void);            /* 0xA6F80: the jumper's start from DOA2U's anchor table 0x69EED8 */
+void d2s_landing_rebase(int after);   /* around 0xA8510: DOA2U's switch moves the landing targets with the fighters, DOA3's does not */
+int  d2s_pass_through(void);           /* after 0xA77B0: the faller is through a passage area (D2STiers.pass), the switch is due now */
+int  d2s_fall_camera(uint32_t cam);    /* 0x21DD0: DOA2U's scripted fall shots (0x64A560), every imported stage with a transition; 1 handled */
+int  d2s_fall_shot(void);              /* such a shot is running: DOA2U's "camera state 0x1B" (0 in a replay) */
+int  d2s_fall_throw(int f);          /* f throws or is thrown by a stage-fall throw, its start (0xA96A0 / DOA2U 0x104310 kind 1) or its fall (kind 5) */
+void d2s_jump_anchor_for(uint32_t j); /* 0xA6F80 (loc_000A7180): DOA2U GetStageTransitionAnchor (0x14B010) / 0x1027B0 at jump time */
+float d2s_jump_vy_scale(void);         /* 0xA2AF0: DOA2U InitStageTransitionJump (0xF39E0) vertical speed multiplier (0 = DOA3's 10.0) */
 int  d2s_transition_active(void);      /* an imported stage's transition with DOA2U's anchors is on (0xA6F80 / 0xA2AF0) */
+int  d2s_switch_waits(void);           /* 0xA72A0 (gen hand edit): DOA2U 0x108200's wait for a stage-fall throw's fall move, onto a stair */
 int  d2s_immediate_switch(void);       /* 0xA72A0 (gen hand edit): DOA2U's immediate switch (0x108200 cases 0 / 1, no drop) */
 int  d2s_stage_fall_throw_off(void);   /* 0xA96A0 (gen hand edit): no stage-fall throws in this area (D2STiers.cliff_throws_off) */
 void d2s_tiers_frame(int live);        /* once a drawn frame (fall edges, stairs) */
+int d2s_fall_edge_sets(uint32_t p, int f, uint32_t va, unsigned n);   /* faller f against n fall edge polyline sets (DOA2U 0x105080): 1 held */
 
 /* ── for the stages' own files ─────────────────────────────────────────── */
 /* GuestStage.lists (d2s.c k_g): the Stage Select lists the stage is in */
@@ -100,7 +151,7 @@ void d2s_tiers_frame(int live);        /* once a drawn frame (fall edges, stairs
  * into a wall (D2S_EV_SLAM_WALL is any wall's) */
 int d2s_slam_wall_kept2u(int f);
 /* GuestStage.replay: the bytes a stage keeps per replay frame */
-#define D2S_REPLAY_BYTES 32u
+#define D2S_REPLAY_BYTES 48u   /* 2026-12-24: 32 before Safari's animals */
 
 /* point sprites through DOA3's own calls (d2s.c, as its embers 0xF8970) */
 typedef struct D2SPoints {
@@ -133,6 +184,7 @@ extern unsigned char d2s_test_analog;     /* ... and its analog buttons, bit n (
 void d2s_test_exit(void);                 /* testing: ends the run */
 unsigned d2s_dbg(void);       /* DOA3_YOZ_DEBUG bits */
 #define D2S_DBG_HALFA 0x1000u   /* opaque objects drawn at alpha 0.5 */
+#define D2S_DBG_LATE  0x40000000u   /* d2s_draw_ex as before 2026-12-23: every see-through part after the hair */
 /* A stage's props (DOA2U's interface: 0x6E3480 by stage, Koku An's 0x750E34
  * {count, GetCollider, IsDisabled, OnImpact}). count < 0: none now. The
  * collider fills DOA3's at `out` (base x, ground y, z; +0x10 / +0x18 radii,
@@ -143,6 +195,10 @@ typedef struct D2SProps {
     int  (*disabled)(unsigned i);                /* NULL: never */
     void (*impact)(unsigned i, unsigned fighter);   /* NULL: none (DOA2U's ReturnZero) */
     uint32_t hit_react;   /* bit i: prop i takes Lost World's prop reaction (d2s_prop_reaction) */
+    /* 2026-12-24: the collider's Y turn, 16-bit (Safari's animals). DOA3's
+     * props are ovals along the axes; the core turns the tests that use the
+     * oval (0xDCED0, 0xDCCA0). NULL: none. */
+    uint32_t (*yaw)(unsigned i);
 } D2SProps;
 /* StageWorkReset (DOA2U: a new stage or round; here SetupFloorAndWalls)
  * happened since the stage last asked: 1 once. */
@@ -210,8 +266,12 @@ void d2s_to_world(const D2SMat *m, const float *v, float *o);
 extern uint32_t d2s_objs, d2s_texs;
 uint32_t d2s_tex_at(uint32_t i);   /* the stage's texture i (2U's 0xEAAD20 + slot * 0x640 + i * 4) */
 uint32_t d2s_obj_at(uint32_t id);
+uint32_t d2s_efc_obj(unsigned k);   /* DOA2U's effect object k (efc0.xpr, 0xEB31A0[k]); 0 if not loaded */
 void d2s_draw_opaque(uint32_t id);              /* 2U's DrawOpaqueObject */
-void d2s_draw_alpha(uint32_t id, float a);      /* 2U's DrawObjectEx */
+void d2s_draw_alpha(uint32_t id, float a);      /* 2U's DrawObjectEx 0x400 / DrawObjectIfVisible: after the fighters' hair */
+void d2s_draw_ex(uint32_t id, uint32_t flags, float a);   /* 2U's DrawObjectEx by its flags: 0x700 there and then, 0x100 before the hair, 0x400 after it */
+void d2s_draw_ex_obj(uint32_t obj, uint32_t flags, float a);   /* the same, by the object's address */
+void d2s_draw_slot(int slot);                   /* d2s_draw_ex until the next call draws for DOA2U's extra effect slot n (0 / 1 before the hair, 2-5 after it); -1 the stage's draw */
 void d2s_draw_fallback(void);   /* rollback.489: a stage with no ported code: its xpr's objects in place, opaque */
 
 /* The camera, as DOA3's camera setter (0x29E30) left it for the frame. */
@@ -275,6 +335,7 @@ typedef struct D2SMirror {
 #define D2S_SCRATCH_MIRROR  0u
 #define D2S_SCRATCH_SHIMMER 0x100000u
 uint32_t d2s_slot_scratch(uint32_t off, uint32_t size);
+uint32_t d2s_slot_room(void);   /* the bytes free past the drawn slot's xpr file */
 int  d2s_mirror_create(D2SMirror *m, unsigned lw, unsigned lh);   /* a (1 << lw) x (1 << lh) A8R8G8B8 target: 1 made */
 uint32_t d2s_vsh_create(uint32_t decl_va, uint32_t decl_size, uint32_t prog_va);   /* a DOA2U vertex shader from DOA2.xbe: its handle, 0 none */
 uint32_t d2s_vsh_create_t1(uint32_t decl_va, uint32_t decl_size, uint32_t prog_va, uint32_t stride);   /* the same, the vertex uv also to oT1 (stage 1); stride 0x20 (normals) or 0x18 (colour stream) */
@@ -287,6 +348,37 @@ void d2s_mirror_object(uint32_t obj, const D2SMat *world);   /* DrawEffectObject
 void d2s_mirror_floor_mask(uint32_t tex);   /* 0x27BE10 stage 1: tex on the object uv, ALPHAKILL */
 void d2s_mirror_floor_end(void);                              /* 0x27AA70 */
 void d2s_mirror_water(const D2SMirror *m, uint32_t vsh, uint32_t obj, const D2SMat *world);   /* 0x278720's surface */
+/* 2026-12-20: DOA2U's reflective water (d2s_mirror.c; DOA2.xbe 0x26BD20-
+ * 0x26D7C0): Aerial Gardens, Great Wall, Safari. */
+typedef struct D2SRWaterParams {   /* 0x26D610's block (StageFx_InitParamBlockDefaults 0x14F0E0) */
+    uint16_t tex[18];              /* 0x26BD20's: the environment, then the 17 bump frames (stage texture ids) */
+    float y;                       /* the mirror plane (world y; 0x26D610's first argument) */
+    float scale[3];                /* [0] stage 1's bump scale, [1] unused, [2] stage 3's */
+    unsigned every, hold;          /* [3] DOA2U's refresh (frames), [4] ticks a bump frame */
+    float c16[4];                  /* [5]-[8] c16 */
+    float light[4];                /* [9]-[11] the light direction, [12] the specular power */
+    unsigned lw, lh;               /* [14] / [15] the target's size, log2 */
+} D2SRWaterParams;
+typedef struct D2SRWater {
+    D2SMirror m;
+    D2SRWaterParams p;
+    uint32_t g, vsh, env;
+    float bm1[4], bm3[4];          /* 0xE5B2F8 / 0xE5B378: m11, m12, m21, m22 */
+    unsigned tick, frame;
+    int ok, tex_ok;
+    unsigned tex_slot, tex_epoch;
+} D2SRWater;
+void d2s_rwater_defaults(D2SRWaterParams *p);
+int  d2s_rwater_create(D2SRWater *w, const D2SRWaterParams *p);   /* 0x26BD20 + 0x26D610: 1 made */
+void d2s_rwater_params(D2SRWater *w, const D2SRWaterParams *p);  /* 0x26C070 */
+void d2s_rwater_reload(D2SRWater *w);                             /* the slot's textures again (a new load) */
+void d2s_rwater_step(D2SRWater *w, int live);                     /* 0x26C140 */
+void d2s_rwater_reflect(D2SRWater *w, void (*scene)(void), int fighters);   /* 0x26D3E0, from extra effect 0 */
+void d2s_rwater_put(uint32_t obj);                                /* in `scene`: the object at d2s_w */
+void d2s_rwater_draw(D2SRWater *w, uint32_t obj, const D2SMat *world);      /* 0x26C980 + the surface + 0x26CFE0 */
+/* the same on another mirror's target (Safari: the river's), c17 the stage's
+ * {point, w} (NULL: the eye, 0.5) */
+void d2s_rwater_draw_on(D2SRWater *w, const D2SMirror *target, uint32_t obj, const D2SMat *world, const float *c17);
 
 /* ── rollback.487: shared helpers asked for by the effect engines (d2s_fx) ── */
 /* Host functions at guest addresses, for DOA3's indirect calls (the water
@@ -347,17 +439,22 @@ typedef struct D2STiers {
      * (0xA68C0's default 20 = DOA2U's default 0x14). Gameplay defers to DOA3
      * (guide 0.1): fill only the TIDs where DOA2U's stage has its own value. */
     uint8_t fall_damage[D2S_TID_MAX];
-    /* IsStairTransition (DOA2U 0x101D60): bit t for a stair TID (the area
-     * switches at once, no fall; DOA3 lost it in 0xA72A0 / 0xAB540) */
+    /* IsStairTransition (DOA2U 0x101D60): bit t for a stair TID. In its
+     * area a landed faller tumbles down to floor type 7, the next switch
+     * waits for no drop and the other fighter jumps when the tumbler is
+     * near the foot (d2s_tumble.c) */
     uint16_t stair_tids;
     /* DOA2U 0x108200's immediate switch (cases 0 / 1 on 0xC: no drop wait):
      * bit t for TID t */
     uint16_t immediate_tids;
-    /* the landing point (DOA2U 0x14AF60 from PredictStageFallLanding): 1 with
-     * xyz set (y: the ground), 0 DOA3's prediction */
-    int (*landing)(int f, float *xyz);
-    /* fall camera: 1 = DOA2U's scripted shots 0x64A560 for (stage, TID,
-     * fighter) in DOA3's transition state 6 (as Koku An's) */
+    /* the landing (DOA2U FUN_0014AF60, from its stage-fall setup 0xF55A0)
+     * for fighter f: DOA2U's mode, 0 DOA3's prediction; bit 0 the fighter
+     * starts its fall at wp, bit 1 it falls to tgt (y its ground). The core
+     * (d2s_landing) then does what 0xF55A0 does: the fall's air velocity
+     * and facing toward the target over DOA3's time to land (0xA3120) */
+    int (*landing)(int f, float *wp, float *tgt);
+    /* not used since 2026-12-23: every stage's falls have DOA2U's camera
+     * (d2s_fall_camera) */
     uint8_t fall_shots;
     /* jump anchors (DOA2U GetStageTransitionAnchor 0x14B010, the stage's
      * callback: Koku An's 0x1E92C0): per TID a DOA2.xbe VA of `n` {x, y, z,
@@ -381,9 +478,18 @@ typedef struct D2STiers {
     /* a scripted placement instead of DOA3's re-base (Suspension Bridge
      * T5-T8, DOA2U FUN_00107030): 1 when the stage placed the fighters */
     int (*place)(int tid);
+    /* the jumper's start (DOA2U GetStageTransitionAnchor 0x14B010 when the
+     * stage's case reads the jumper): 1 with xyzw set, 0 none. Over the
+     * jump_anchors tables above */
+    int (*jump_anchor)(int jumper, float *xyzw);
+    /* a passage (DOA2U DetectStageFall 0x107FD0's end, 0x1081E9: Dragon Hill's
+     * shaft): with `on`, a faller in `area` that is down to `y` goes on with
+     * the next transition at once, without landing (d2s_pass_through) */
+    struct { uint8_t on, area; float y; } pass;
 } D2STiers;
 void d2s_tiers_set(int s, const D2STiers *t);   /* at boot; the core keeps the pointer */
 int  d2s_tid(int s);                 /* DOA2U's TransitionID of the stage's last transition, 0 none */
+int  d2s_prev_tid(int s);            /* DOA2U's PreviousTransitionID (0x87D571): TransitionID before the last transition */
 int  d2s_prev_area(int s);           /* the area before the last transition */
 /* The area's ground, live: the stage may rewrite it (Suspension Bridge).
  * The grid is DOA3's (u16 cells: height = (cell & 0xFFF) * scale + ref_y +

@@ -1347,6 +1347,19 @@ static int offrt_slot(uint32_t key, UINT w, UINT h)
     return slot;
 }
 
+/* 2026-12-23 (the user's rule): every offscreen buffer and screen pass is its
+ * Xbox size times the Reflection resolution setting, whatever its width: the
+ * guest's render targets (nv_sync_render_target), DOA2U's shimmer and bloom
+ * (d3d8_post_glow.c). Until then a target 512 or more wide took the back
+ * buffer's size. The frame itself and the copies of it (g_fbcopy,
+ * g_prevframe: the Xbox's flip buffers) follow Internal resolution. */
+void d3d8_OffscreenScaledSize(UINT *w, UINT *h)
+{
+    UINT sc = (UINT)video_get_reflection_scale();
+    while (sc > 1 && (*w * sc > 4096 || *h * sc > 4096)) sc >>= 1;
+    if (sc > 1) { *w *= sc; *h *= sc; }
+}
+
 int d3d8_SetOffscreenTarget(uint32_t key, UINT w, UINT h)
 {
     int slot;

@@ -19,13 +19,13 @@
  *   the fighters' splashes, the water's UV scroll and the eave drips, the
  *   vertex waves, the late objects (additive water, drips);
  *   extra effect slot 1 (after the fighters): the wind-animated objects,
- *   the billboard groups, the droplets;
+ *   the billboard groups, the droplets (before the fighters' hair);
  *   extra effect slot 5: the crowns, the ripples, the rain (lines), the
  *   screen flash, the glow.
- * DrawObjectEx(.., 0x400 / 0x100 / 0x700 < 1) is DOA3's faded draw into
- * a render list (d2s_draw_alpha); DrawOpaqueObject, 0x700 at 1 and
- * 0x288C00(.., 0x702) its stage draw (d2s_draw_opaque). The slots' objects
- * and the late objects go to a render list of this file's own (fx list),
+ * DrawObjectEx(.., 0x100) and slot 1's 0x700 go before the fighters' hair
+ * (d2s_draw_ex), 0x400 after it (d2s_draw_alpha); DrawOpaqueObject and
+ * 0x288C00(.., 0x702) are its stage draw (d2s_draw_opaque). Slot 5's objects
+ * and the late water go to a render list of this file's own (fx list),
  * run by bz_late after the frame's last list (as Yozakura's effects); the
  * rain is drawn there with DOA3's DrawVerticesUP. Until the core calls
  * bz_late (d2s.c k_g), the same objects go into the frame's last list and
@@ -292,12 +292,10 @@ static void put(uint32_t id, float a) { if (a >= 1.0f) d2s_draw_opaque(id); else
 #define FX_OBJ_ROOM  0x400u   /* an object header (0x290) and its commands */
 static uint32_t s_fx_list, s_fx_end, s_fx_split, s_fx_saved;
 static int s_fx_on;
-static unsigned s_late_seen = ~0u;
-static int late_wired(void) { return s_late_seen != ~0u && d2s_live_frames - s_late_seen <= 2u; }
 static void fx_begin(void)
 {
     s_fx_on = 0;
-    if (!s_fx_list || !late_wired()) return;
+    if (!s_fx_list) return;
     s_fx_saved = MEM32(A_LIST_END);
     MEM32(A_LIST_END) = s_fx_end;
     s_fx_on = 1;
@@ -314,6 +312,8 @@ static int fx_room(void)
     uint32_t end = s_fx_on ? s_fx_list + FX_LIST_SIZE : A_LIST_END;
     return MEM32(A_LIST_END) + FX_OBJ_ROOM <= end;
 }
+/* DrawObjectEx 0x100, and slot 1's 0x700: before the fighters' hair (d2s_draw_ex) */
+static void first(uint32_t id, float a) { d2s_draw_ex(id, 0x100, a); }
 static void fx_put(uint32_t id, float a) { if (fx_room()) put(id, a); }
 static void fx_put_obj(uint32_t obj, float a) { if (obj && a > 0.0f && fx_room()) { d2s_w_apply(); d2s_draw_object(obj, a); } }
 static void fx_flush(uint32_t from, uint32_t to)
@@ -414,7 +414,7 @@ static void fades_update(void)
     if (!sec) return;
     n = MEM32(sec + 0x10);
     for (f = 0; f < 2; f++) {
-        memcpy(fp[f], (const void *)XBOX_PTR(D2S_PLAYERS + (uint32_t)f * 0x68u + 4u), 12);
+        d2s_bone_pos(f, 0, fp[f]);   /* the hips (DOA2U's bone 0), as 0x2563E0 */
         use[f] = d2s_fighter_shown(f) && doa2u_stage_floor_type(D2S_BURAIZENIN, 0, fp[f][0], fp[f][2]) <= 14;
     }
     for (i = 0; i < N_FADES; i++) {
@@ -540,7 +540,7 @@ static void bolts_draw(void)
             if (i == 2) d2s_w_rot_y((uint32_t)((int32_t)b->ry + 0x8000));
             else { d2s_w_rot_y(d2s_yaw); d2s_w_rot_x((uint32_t)-(int32_t)d2s_pitch); d2s_w_rot_y((uint32_t)(int32_t)b->ry); }
             d2s_w_scale3(b->sx, b->sy, 1.0f);
-            if (fo != 0) d2s_draw_alpha((uint32_t)fo, b->a);
+            if (fo != 0) first((uint32_t)fo, b->a);
         }
         if (g->life != 0) {
             at_stage(); d2s_w_translate(g->p[0], g->p[1], g->p[2]);
@@ -548,7 +548,7 @@ static void bolts_draw(void)
             else { d2s_w_rot_y(d2s_yaw); d2s_w_rot_x((uint32_t)-(int32_t)d2s_pitch); d2s_w_rot_y((uint32_t)(int32_t)g->ry); }
             d2s_w_scale3(g->sx, g->sy, 1.0f);
             d2s_w_translate(0.0f, 0.0f, g->ry == 0 ? 10.0f : -10.0f);
-            if (fo != 0) d2s_draw_alpha(0x5F, g->a);
+            if (fo != 0) first(0x5F, g->a);
         }
     }
     d2s_set_blend(0x302, 0x303);
@@ -605,7 +605,7 @@ static void clouds_draw(void)
             if (c->life == 0) continue;
             at_camrot(c->p, 1.0f);
             d2s_w_scale3(c->sx, c->sy, 1.0f);
-            d2s_draw_alpha(0x5F, c->a);
+            first(0x5F, c->a);
         }
     at_stage();
     d2s_set_blend(0x302, 0x303);
@@ -639,7 +639,7 @@ static void scenery_draw(int live)
     }
     /* the rotating sky dome */
     at_stage(); d2s_w_rot_y((uint32_t)(int32_t)(int16_t)s_sky_ang);
-    if (s_sky_a != 0.0f) d2s_draw_alpha(T.sky_obj, s_sky_a);
+    if (s_sky_a != 0.0f) first(T.sky_obj, s_sky_a);
     at_stage();
     if (live) bolts_update();
     bolts_draw();
@@ -736,7 +736,8 @@ static void emissive_draw(void)
         if (a > T.em[i].max) a = T.em[i].max;
         if (a < T.em[i].min) a = T.em[i].min;
         if (T.em[i].faded == 1 && T.em[i].fade != -1 && fade_of(T.em[i].fade) != 1.0f) a *= fade_of(T.em[i].fade);
-        d2s_draw_alpha((uint32_t)(uint16_t)T.em[i].obj, a);
+        if (T.em[i].faded == 1 && T.em[i].fade != -1 && fade_of(T.em[i].fade) != 1.0f) d2s_draw_alpha((uint32_t)(uint16_t)T.em[i].obj, a);   /* 0x400 */
+        else first((uint32_t)(uint16_t)T.em[i].obj, a);
     }
 }
 
@@ -758,7 +759,7 @@ static void texanim_frame(int live)
     stencil_off();
     d2s_set_blend(0x302, 0x303);
     at_stage();
-    for (i = 0; i < 3; i++) d2s_draw_alpha((uint32_t)s_ta[i].obj[s_ta[i].toggle & 1], 0.65f);
+    for (i = 0; i < 3; i++) first((uint32_t)s_ta[i].obj[s_ta[i].toggle & 1], 0.65f);
     stencil_back();
 }
 
@@ -852,9 +853,8 @@ static void on_load(void)
     alpha_mask(d2s_obj_at(0x3F));
     for (i = 0x18; i <= 0x1B; i++) d2s_fx_render_flags(d2s_obj_at((uint32_t)i), 1, 0);
     wave_base(d2s_obj_at(0x18));
-    for (i = 0; i < 17; i++) d2s_fx_render_flags(MEM32(A_COMMON_OBJS + (uint32_t)T.crown_objs[i] * 4u), 1, 0);
-    d2s_fx_render_flags(MEM32(A_COMMON_OBJS), 1, 0);
-    d2s_fx_render_flags(MEM32(A_COMMON_OBJS + 4u), 1, 0);
+    /* the splash art (0x599078) is DOA3's own, shared by every stage; its
+     * materials already read 0x20001, what DOA2U's flag calls would set */
     s_load_obj60 = o60;
     s_load_r60 = o60 ? MEM32(o60 + 0x5Cu) : 0;
     /* DOA2U rescales the first droplet to 0.7 of its template (0x27E700);
@@ -905,10 +905,11 @@ static void water_scroll(void)
         }
 }
 /* BuraiZenin_DrawLateObjects 0x2568E0 (stencil off): the additive water
- * by its fades, the eave drips (camera-facing, world space) */
+ * by its fades (0x400, always under 1), the eave drips (camera-facing,
+ * world space; 0x100: before the fighters' hair, drips_draw) */
 static void late_objects_draw(void)
 {
-    int i, g, k = 0;
+    int i;
     float a;
     stencil_off();
     d2s_set_blend(0x302, 1);
@@ -919,16 +920,22 @@ static void late_objects_draw(void)
     for (i = 0x43; i <= 0x47; i++) fx_put((uint32_t)i, fade_of(3) * 0.15f);
     for (i = 0x48; i <= 0x4C; i++) fx_put((uint32_t)i, fade_of(4) * 0.15f);
     d2s_set_blend(0x302, 0x303);
+    at_stage();
+    stencil_back();
+}
+static void drips_draw(void)
+{
+    int i, g, k = 0;
+    d2s_set_blend(0x302, 0x303);
     for (g = 0; g < N_DRIP_G; g++)
         for (i = 0; i < T.drip_n[g]; i++, k++) {
             const Drip *d = &s_drip[k];
             if ((T.drip_fade[g] == -1 || fade_of(T.drip_fade[g]) != 0.0f) && d->delay == 0) {
                 at_camrot(d->p, d->p[3]);
-                fx_put((uint32_t)T.drip_frames[d->frame & 0xF], d->a);
+                first((uint32_t)T.drip_frames[d->frame & 0xF], d->a);
             }
         }
     at_stage();
-    stencil_back();
 }
 
 /* ── the fighters' splashes (0x27D840, 0x27D710, 0x27F700, 0x27DBC0,
@@ -1120,8 +1127,8 @@ static void droplets_draw(void)
     for (i = 0; i < n; i++) {
         const Droplet *d = &s_drop[s_drop_list[i]];
         at_camrot(d->p, d->p[3]);
-        if (d->obj & 1) { d2s_w_scale3(0.7f, 0.7f, 1.0f); fx_put_obj(MEM32(A_COMMON_OBJS), d->a); }
-        else fx_put_obj(MEM32(A_COMMON_OBJS + 4u), d->a);
+        if (d->obj & 1) { d2s_w_scale3(0.7f, 0.7f, 1.0f); d2s_draw_ex_obj(MEM32(A_COMMON_OBJS), 0x100, d->a); }
+        else d2s_draw_ex_obj(MEM32(A_COMMON_OBJS + 4u), 0x100, d->a);
     }
     d2s_set_blend(0x302, 0x303);
     stencil_back();
@@ -1147,7 +1154,10 @@ static void crowns_draw(void)
         d2s_w_scale3(s, s * 0.75f, s);
         d2s_w_translate(0.0f, -0.2f, 0.0f);
         d2s_w_scale3(0.66f, 0.66f, 0.66f);
-        if (ci >= 0 && ci < 17) fx_put_obj(MEM32(A_COMMON_OBJS + (uint32_t)T.crown_objs[ci] * 4u), T.crown_fr[age].a * 0.25f * c->k7);
+        if (ci >= 0 && ci < 17) {
+            uint32_t o = MEM32(A_COMMON_OBJS + (uint32_t)T.crown_objs[ci] * 4u);
+            fx_put_obj(o, T.crown_fr[age].a * 0.25f * c->k7);
+        }
     }
     stencil_back();
     at_stage();
@@ -1356,7 +1366,7 @@ static void bb_draw(void)
             d2s_w_translate(p[0], p[1], p[2]);
             d2s_w_rot_y((uint32_t)T.bb[g][i].ry);
             d2s_w_scale3(T.bb[g][i].sx, T.bb[g][i].sy, 1.0f);
-            if (o >= 0 && o < 4) fx_put((uint32_t)T.bb_objs[o], k == 1.0f ? T.bb[g][i].a : T.bb[g][i].a * k);
+            if (o >= 0 && o < 4) first((uint32_t)T.bb_objs[o], k == 1.0f ? T.bb[g][i].a : T.bb[g][i].a * k);
         }
     }
     at_stage();
@@ -1399,9 +1409,7 @@ static void clear_to_fog(void)
 }
 
 /* ── Init (0x254750) ──────────────────────────────────────────────────── */
-/* its lightning part: also at a KO replay's start (DOA2U's replay runs
- * StageWorkReset; DOA3's does not reach SetupFloorAndWalls), so no bolt or
- * flash of the fight's last frame carries over */
+/* its lightning part (Init's first lines) */
 static void lightning_reset(void)
 {
     s_c98 = s_c9a = s_c9c = s_c9e = 0;
@@ -1469,7 +1477,6 @@ int bz_surface(float x, float z)
 void bz_late(void)
 {
     uint32_t a = s_fx_list, split = s_fx_split ? s_fx_split : s_fx_end, end = s_fx_end;
-    s_late_seen = d2s_live_frames;
     s_fx_end = s_fx_list; s_fx_split = 0;
     if (!s_ready || d2s_drawn != D2S_BURAIZENIN + 1) return;
     stencil_off();
@@ -1487,22 +1494,35 @@ void bz_late(void)
 void bz_draw(int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u), o60;
-    int first, fight = MEM8(A_SCENE) == 1, reset = 0, wired;
+    static int s_edge;   /* the replay's first frame, until a live draw takes it */
+    int first, fight = MEM8(A_SCENE) == 1, reset = 0;
     if (!xpr || !s_ready) return;
     o60 = d2s_obj_at(0x60);
     if (d2s_take_load(D2S_BURAIZENIN)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
     if (xpr != s_last_xpr || o60 != s_load_obj60 || (o60 && MEM32(o60 + 0x5Cu) != s_load_r60)) on_load();
-    if (d2s_take_reset(D2S_BURAIZENIN) || xpr != s_last_xpr) { s_last_xpr = xpr; stage_init(); reset = 1; }
+    /* 2026-12-22, the KO replay (rule 10): the core raises the round reset
+     * at the replay's first played frame (DOA2U's ResetStageFrameFlags
+     * 0x14C280 sets StageWork +0x87 when the battle state turns to REPLAY).
+     * In DOA2U that flag is not StageWorkReset: BuraiZenin_Init runs only
+     * on a load or a slot change (StageWork +0x86, StageUpdateTask
+     * 0x14C610). For Burai Zenin +0x87 does only two things: ResetStage-
+     * Sounds 0x2546B0 (the core's SE reset here) and no EmitSplashes that
+     * frame; the battle state's edge (StageWork +0x72 against 0x878394)
+     * also skips the whole splash block (the bone rings, the crowns' ageing,
+     * the droplets' move). So in a replay the reset is only that: the
+     * lightning, the rain, the ripples, the drips and the splashes in the
+     * air run on, as in DOA2U. Burai Zenin keeps nothing in DOA2U's replay
+     * records (no reader of DAT_008A7EDC or the seek flags in 0x251B70-
+     * 0x256FBF or its splash pieces); the splashes are made again from the
+     * replayed fighters' bones (0x596AE0), as DOA2U makes them from its
+     * replayed bones: no bz_replay record is needed. */
     {
-        static int s_was_replay;
-        int rp = d2s_replay();
-        if (rp && !s_was_replay) {
-            lightning_reset();
-            memset(s_bolt, 0, sizeof s_bolt);
-            memset(s_glow, 0, sizeof s_glow);
-            reset = 1;
+        int took = d2s_take_reset(D2S_BURAIZENIN);
+        if (xpr != s_last_xpr || (took && !d2s_replay())) { s_last_xpr = xpr; stage_init(); reset = 1; }
+        else if (took) {
+            reset = s_edge = 1;
+            if (d2s_test()) { fprintf(stderr, TAG " the KO replay starts: DOA2U's +0x87 (sounds, no splashes this frame); the stage runs on\n"); fflush(stderr); }
         }
-        s_was_replay = rp;
     }
     first = s_seen != d2s_live_frames;
     s_seen = d2s_live_frames;
@@ -1515,7 +1535,7 @@ void bz_draw(int live)
     d2s_w_rot_y(d2s_yaw); d2s_w_rot_x((uint32_t)-(int32_t)d2s_pitch);
     s_camrot = d2s_w;
     s_cut = d2s_camera_cut();
-    wired = late_wired();
+    if (!d2s_fx_wind_mine(DOA2U_ID)) d2s_fx_wind_reset(DOA2U_ID);
     if (first) {
         wind_update(live);
         fades_update();
@@ -1531,12 +1551,13 @@ void bz_draw(int live)
     emissive_draw();
     texanim_frame(live);
     if (live) {
-        if (fight) {
+        if (fight && !s_edge) {   /* DOA2U: StageWork +0x72 == 0x878394 (not the replay's first frame) */
             rings_update(0); rings_update(1);
             if (!reset) splash_emit();
             crowns_age();
             drops_move();
         }
+        s_edge = 0;
         water_scroll();
         waves_update();
     }
@@ -1544,13 +1565,14 @@ void bz_draw(int live)
      * blended, as DOA2U applies them there) and slot 5's queued part; once
      * a frame (another draw of the stage in the frame leaves them) */
     if (first) {
+        drips_draw();
+        bb_draw();         /* slot 1's 0x700 draws */
+        droplets_draw();
         s_fx_end = s_fx_list; s_fx_split = 0;
         fx_begin();
         late_objects_draw();
         if (live) wa_update();
         wa_draw();
-        bb_draw();
-        droplets_draw();
         crowns_draw();
         if (live) { ripples_update(); rain_move(); }
         ripples_draw();
@@ -1561,11 +1583,6 @@ void bz_draw(int live)
         fx_end();
     }
     lights_back();
-    if (first && !wired) {   /* no bz_late (the core's k_g row): drawn here, before the fighters */
-        s_fx_end = s_fx_list; s_fx_split = 0;
-        rain_draw();
-        d2s_fx_glow(0.1f, 0.5f, 3);
-    }
     if (d2s_test()) {
         static unsigned s_n;
         if (s_n++ % 600 == 0) {
@@ -1573,7 +1590,7 @@ void bz_draw(int live)
             for (i = 0; i < N_RIPPLES; i++) nr += s_rip[i].live;
             fprintf(stderr, TAG " frame: late %s, flash %d/%d mode %d (base %.2f flash %.2f screen %.2f boost %.2f), bolt timer %d, "
                     "crowns %d, droplets %d, ripples %d, wind %.3f, fades %.2f %.2f %.2f %.2f, eye %.1f %.1f %.1f\n",
-                    wired ? "on" : "off", s_c98, s_c9c, s_mode, s_w_base, s_w_flash, s_screen_flash, s_rain_boost, s_bolt_timer,
+                    s_fx_list ? "on" : "off", s_c98, s_c9c, s_mode, s_w_base, s_w_flash, s_screen_flash, s_rain_boost, s_bolt_timer,
                     s_crown_last + 1, s_drop_last + 1, nr, s_wind_cur[0], s_fade_a[0], s_fade_a[1], s_fade_a[2], s_fade_a[3],
                     d2s_eye[0], d2s_eye[1], d2s_eye[2]);
             fflush(stderr);

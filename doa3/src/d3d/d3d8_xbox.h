@@ -136,6 +136,9 @@ typedef enum D3DFORMAT {
     /* Palette */
     D3DFMT_P8            = 0x0B,
 
+    /* Bump maps (2026-12-20: DOA2U's water, d2s_fx_rwater.c): signed U, V */
+    D3DFMT_V8U8          = 0x28,
+
     /* YUV */
     D3DFMT_YUY2          = 0x24,
     D3DFMT_UYVY          = 0x25,

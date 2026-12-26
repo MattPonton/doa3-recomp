@@ -7,7 +7,7 @@
 #include "recomp_funcs.h"
 extern uint32_t g_file_ids_high;   /* rollback.488: g_awStageFileIDsHigh 0x3027F8, relocated with a row for every id to 0x7F (d2s.c) */
 extern uint32_t g_trans_defs;   /* rollback.487: TransitionDefinitions 0x21FC58, relocated with the imported stages' rows (d2s_tiers.c) */
-void d2s_before_load(uint32_t id); int d2s_trans_index(int tier); int d2s_fall_damage(uint32_t f); int d2s_immediate_switch(void); int d2s_stage_fall_throw_off(void);   /* rollback.487 */
+void d2s_before_load(uint32_t id); int d2s_trans_index(int tier); int d2s_fall_damage(uint32_t f); int d2s_immediate_switch(void); int d2s_switch_waits(void); int d2s_stage_fall_throw_off(void); void d2s_jump_anchor_for(uint32_t j);   /* rollback.487; 2026-12-25: d2s_jump_anchor_for */
 extern uint32_t g_tier_partner, g_tier_partner_last;   /* rollback.487: g_abStageTierPartner (0x2FF818), relocated with a byte for every id (d2s.c) */
 extern int g_doa3_plus;   /* doa3pp.c: rollback.441, DEAD OR ALIVE 3++ running (its code changes below) */
 #include <math.h>
@@ -22,6 +22,8 @@ int nk_fall_kept(uint32_t f);        /* rollback.480: kokuan.c, DOA2U Koku An's 
 int d2s_fall_kept(uint32_t f);       /* rollback.495: d2s.c, the same rule for the other imported stages DOA2U's 0x101B80 approves */
 int nk_stage_fall_throw_off(void);   /* rollback.480: kokuan.c, DOA2U has no stage-fall throws on Koku An's walkway (0x104310) */
 void d2s_slam_wall_seen(uint32_t player);   /* rollback.488: d2s.c, a slam into a wall (+0x62 == 2) seen before 0xA8B10 clears it */
+int d2s_low_rail(uint32_t type);     /* 2026-12-24: d2s.c, an imported stage's low fall-over wall 0xD is a half wall */
+int d2s_rail_stage(void);            /* 2026-12-24: d2s.c, DOA2U's 0x101CE0: throws go over the rails, as on Lorelei */
 int d2s_danger_stage(void);          /* rollback.486: d2s.c, DOA2U's danger-wall group 0x101B10 for the current imported stage */
 /* DOA3 0.1.20: TDATA storage-costume tables (recomp_manual.c). */
 extern uint32_t g_tdata_names, g_tdata_pairs, g_tdata_tmp, g_tdata_cap, g_tdata_max_files, g_tdata_pair_dwords;
@@ -66865,7 +66867,7 @@ loc_0009816D: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_00098180(void)
+void sub_00098180_gen(void)
 {
     uint32_t _fs0 = 0, _fs1 = 0, _fs2 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;
@@ -113374,6 +113376,7 @@ loc_000A717A: ;
     MEM8(0x9B2832) = LO8(ebx);
 
 loc_000A7180: ;
+    d2s_jump_anchor_for(ebx);   /* 2026-12-25: DOA2U GetStageTransitionAnchor (0x14B010) / 0x1027B0 at jump time */
     if (CMP_EQ(MEM8(0x9B2832), 0xFF)) goto loc_000A71F2; /* je: equal / zero */
 
 loc_000A7189: ;
@@ -113679,6 +113682,7 @@ loc_000A73D6: ;
     if (CMP_EQ(MEM8(0x9B273A), 2)) goto loc_000A740A; /* je: equal / zero */
 
 loc_000A73DF: ;
+    if (d2s_switch_waits()) goto loc_000A76A3; /* 2026-12-24: a stage-fall throw onto a stair, not before its fall move (d2s_tiers.c) */
     ecx = esi;
     _fs3 = (uint32_t)(MEM8(0x9B273A)); /* flag operand kept for a later jcc */
     PUSH32(esp, 0); sub_000A29F0(); /* call 0x000A29F0 */
@@ -119034,7 +119038,7 @@ loc_000A9789: ;
     if (CMP_NE(ebx, 0x18)) goto loc_000A97A7; /* jne: not equal / not zero */
 
 loc_000A978E: ;
-    if (CMP_NE(MEM8(esp + 0x24), 0x34)) goto loc_000A97A7; /* jne: not equal / not zero */
+    if (CMP_NE(MEM8(esp + 0x24), 0x34) && !d2s_rail_stage()) goto loc_000A97A7;   /* 2026-12-24: DOA2U's 0x104310: a fall-over wall is an open edge there (d2s.c) */ /* jne: not equal / not zero */
 
 loc_000A9795: ;
     ecx = MEM32(esp + 0x14);
@@ -119077,7 +119081,8 @@ loc_000A97E9: ;
     eax = MEM32(esp + 0x28);
     esp = esp + 8;
     /* cmp ebx, 0xE - flags set for next jcc */
-    MEM8(eax + 0x9B26BC) = 1;
+    if (MEM16(MEM32(esp + 0x14) + 6u) != 0xFFFFu)   /* 2026-12-25: only joint-drop cliff throws (0x2D3CD8: Hayabusa) mark the thrower FALLING; Bass / Hayate (0x2D3D68, +6 == 0xFFFF) stay up top and jump down */
+        MEM8(eax + 0x9B26BC) = 1;
     MEM8(edi + 0x9B26BC) = 1;
     if (CMP_EQ(ebx, 0xE)) goto loc_000A980D; /* je: equal / zero */
 
@@ -120205,7 +120210,7 @@ loc_000AA04D: ;
     if (TEST_NZ(LO8(eax), LO8(eax))) goto loc_000AA070; /* jne: not equal / not zero */
 
 loc_000AA057: ;
-    if (CMP_NE(MEM8(esp + 0xF), 0x34)) goto loc_000AA070; /* jne: not equal / not zero */
+    if (CMP_NE(MEM8(esp + 0xF), 0x34) && !(d2s_low_rail(ebx) && d2s_rail_stage())) goto loc_000AA070; /* jne: not equal / not zero; 2026-12-24: DOA2U's 0x104B50 on its rail stages (d2s.c) */
 
 loc_000AA05E: ;
     POP32(esp, esi);
@@ -120713,7 +120718,7 @@ loc_000AA04D: ;
     if (TEST_NZ(LO8(eax), LO8(eax))) goto loc_000AA070; /* jne: not equal / not zero */
 
 loc_000AA057: ;
-    if (CMP_NE(MEM8(esp + 0xF), 0x34)) goto loc_000AA070; /* jne: not equal / not zero */
+    if (CMP_NE(MEM8(esp + 0xF), 0x34) && !(d2s_low_rail(ebx) && d2s_rail_stage())) goto loc_000AA070; /* jne: not equal / not zero; 2026-12-24: DOA2U's 0x104B50 on its rail stages (d2s.c) */
 
 loc_000AA05E: ;
     POP32(esp, esi);
@@ -122935,6 +122940,7 @@ loc_000AB254: ;
     if (CMP_NE(eax, 0x18)) goto loc_000AB2A5; /* jne: not equal / not zero */
 
 loc_000AB259: ;
+    if (d2s_low_rail(eax)) goto loc_000AB2A2;   /* 2026-12-24: an imported stage's low rail is a half wall (d2s.c) */
     eax = ZX8(MEM8(0xC59865));
     SET_LO8(edx, MEM8(eax + 0x59D084));
     eax = ZX8(LO8(edx));
@@ -123074,6 +123080,7 @@ loc_000AB2F4: ;
     if (CMP_NE(eax, 0x18)) goto loc_000AB345; /* jne: not equal / not zero */
 
 loc_000AB2F9: ;
+    if (d2s_low_rail(eax)) goto loc_000AB342;   /* 2026-12-24: an imported stage's low rail is a half wall (d2s.c) */
     eax = ZX8(MEM8(0xC59865));
     SET_LO8(edx, MEM8(eax + 0x59D084));
     eax = ZX8(LO8(edx));
@@ -123168,6 +123175,7 @@ loc_000AB39D: ;
     if (CMP_NE(ecx, 0x18)) goto loc_000AB3BE; /* jne: not equal / not zero */
 
 loc_000AB3A2: ;
+    if (d2s_low_rail(ecx)) goto loc_000AB38C;   /* 2026-12-24: an imported stage's low rail takes the low-wall throws only (d2s.c) */
     ecx = ZX8(MEM8(0xC59865));
     SET_LO8(ecx, MEM8(ecx + 0x59D084));
     if (CMP_EQ(LO8(ecx), 0x34)) goto loc_000AB38C; /* je: equal / zero */
@@ -123363,7 +123371,7 @@ loc_000AB539: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_000AB540(void)
+void sub_000AB540_gen(void)
 {
     uint32_t _fs0 = 0, _fs1 = 0, _fs2 = 0, _fs3 = 0, _fs4 = 0, _fs5 = 0, _fs6 = 0, _fs7 = 0, _fs8 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;

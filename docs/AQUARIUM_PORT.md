@@ -11,13 +11,13 @@ the prefix `Aquarium_` / `g_..Aquarium..`. Each function's plate ends with a
 
 | Step | State | Where |
 |---|---|---|
-| 0 Shared-core changes (replayer, section count, dat budget, D2S_COUNT, SE records, shimmer, morph runtime) | done by the core: the 1 MB dat region, D2S_COUNT, the `splat_pick` / `late` hooks, d2s_fx (texanim, morph, shimmer). **Still open in d2s.c**: the Aquarium k_g row does not yet set `late` / `splat_pick` / `replay` (see "Core changes needed") | doa2u_stage.c, d2s.c, d2s_fx_*.c |
+| 0 Shared-core changes (replayer, section count, dat budget, D2S_COUNT, SE records, shimmer, morph runtime) | done by the core: the 1 MB dat region, D2S_COUNT, the `splat_pick` / `late` hooks, d2s_fx (texanim, morph, shimmer). the Aquarium k_g row sets `late` / `splat_pick` / `replay` (d2s.c, checked 2026-12-22) | doa2u_stage.c, d2s.c, d2s_fx_*.c |
 | 1 Files, T: names, a DOA3 id, file row | done (rollback.486): DOA3 id 0x4E, select row 0x11 (DOA2U's rows 16-20 are on both lists: singles and Tag, rollback.490 reads them from DOA2.xbe), dmy.bin bank 31, dip switch Aquarium2U; STAGE_IMPORT_GUIDE.md 22 | doa2u_stage.c, d2s.c |
 | 2 Ground, walls, floor | done (rollback.486): 163 x 163, 65 walls; dat 320,928 bytes (20 sections); bank 93,172 | doa2u_stage.c |
 | 3 Stage Select row in the **Tag** list, art, flyby (script 0x59), reverb rooms, lights, fog | core row in place (D2S_LIST_TAG); lights and fog come from `d2s_tables(D2S_AQUARIUM)`. Not hand-tested (no disc data here) | d2s.c, aquarium.c |
 | 4 Danger zone: the move-dependent boundary (0x105380 case 0x36) | done: `move_bounds_src` case 0x36 -> 0x440C38. Hand check open | d2s.c |
 | 5 Stage code: the effect inventory below | **implemented**: every row has code; `aq_boot` returns 1 (the stage is on). It compiles; it has not run (no disc data) | aquarium.c |
-| 6 Replays, rollback, flyby, random picks | `aq_replay` carries the wall hits (cable kicks, the chosen record) per replay frame; the rest by design (host RNG, host-side state, reset on `d2s_take_reset`); hand checks open (checklist below) | aquarium.c, d2s.c |
+| 6 Replays, rollback, flyby, random picks | 2026-12-22: `aq_replay` records the cables' pose and the Tag fade per record, `replay_apply` shows them in the KO replay (section "Replays"); the replay-start reset is taken without running Init (as DOA2U); the rest by design (host RNG, host-side state, reset on `d2s_take_reset`); hand checks open (checklist item 14) | aquarium.c, d2s.c |
 
 ## The DOA2U stage
 
@@ -167,11 +167,11 @@ A reset (slot +0x87) stops the SEs in the list `g_awAquariumStopSE` 0x77ED40.
 | Swinging cables: 4 (object 0x10, a 6-step curve; their alpha follows placement 62, object 0x5F), kicked by back-wall hits; spring 0x780560 | `Aquarium_InitSwingCables` 0x224E30, `_UpdateWallHitsAndCables` 0x224EB0, `_DrawSwingCables` 0x2252F0, `_DrawObjectBetweenPoints` 0x2251C0, `_SegmentWithinRadius` 0x225960; `g_flAquariumCableEnds` 0x7804E0 | done: `cables_*`, kicked in `wall_hits` |
 | Wall-hit sounds (sound only; no gameplay effect). For a fighter with WallSplatState 1: z >= -9 plays record 0x1AB. On the back wall, x in a cable zone (\|x\| 0.75-1.74 or 2.26-3.25) kicks that cable and plays record 0x1AC, emitter 0x371 at (x, 2.72, z). Any other \|x\| <= 4.5 plays record 0x1AD (emitter 0x372); beyond that, 0x1AB | `Aquarium_UpdateWallHitsAndCables` 0x224EB0 | done: `aq_splat_pick`; **needs the core to set `splat_pick`** in the k_g row |
 | Shimmer (water refraction, rule 9). 0x27B070 copies the back buffer through pixel shader 0x7AF5D8 (noise du / dv, two scrolling layers) into a 360 x 480 target. 0x27BE10 then draws the dome object 0x89 (r 16.5 about (0, 6.47, -5.28)), with stage 0 sampling the distorted frame through the projection and stage 1 texture 0x9A. Its alpha is TFACTOR = fade +0x48, blend SRCALPHA / INVSRCALPHA, z test on and z write off. It is drawn only while +0x48 > 0. Parameters: `g_dwAquariumShimmerParams` 0x77EE68 and `g_abAquariumShimmerItem` 0x77EE88 | `Aquarium_CreateShimmer` 0x225D90, shared FUN_0027AED0 / 0x27ADC0 / 0x27B070 / 0x27BE10 | done: `shimmer_*` (d2s_fx_shimmer, host capture marker 0xB2), alpha = fade; the stage-1 mask texture 0x9A with ALPHAKILL since rollback.494 (below) |
-| Depth-only occluder: after the fighters, object 0x56 is drawn with COLOR_MASK 0 (extra-effect slot 1). Slots 0, 3 and 5 are stubbed | `Aquarium_DrawDepthOccluder` 0x223B80 | done: `aq_late`; **needs the core to set `late`** in the k_g row |
+| Depth-only occluder: after the fighters, object 0x56 is drawn with COLOR_MASK 0 (extra-effect slot 1). Slots 0, 3 and 5 are stubbed | `Aquarium_DrawDepthOccluder` 0x223B80 | done: `aq_fx1`, extra effect 1, before the fighters' hair (2026-12-23) |
 | Fog: the stage fog, and the second fog for placements with fog byte 0 | 0x6C9318 row, 0x77EC9C | done: `apply_fog` |
 | Reverb: rooms 83 / 157 | 0x6E3128 | core (d2s.c) |
 | Lights: stage, fighters and win pose rows | 0x6C9BF8 / 0x6CF4B8 / 0x6D4D78 | core; light set 3 for the fish via `light3` |
-| Net / replay wall-hit sync: WallSplatState bits are sent online and recorded in replay +0x44 | `Aquarium_NetSyncWallHits` 0x2259F0, `Aquarium_ReplaySyncWallHits` 0x225A70 | replay: done, `aq_replay` (needs the core's `replay` slot); net: not ported (DOA3's net play does not use it) |
+| Net / replay wall-hit sync: WallSplatState bits are sent online and recorded in replay +0x44 | `Aquarium_NetSyncWallHits` 0x2259F0, `Aquarium_ReplaySyncWallHits` 0x225A70 | replay: done, `aq_replay` / `replay_apply` (the recorded cable pose, section "Replays"); net: not ported (DOA3's net play does not use it) |
 | Frame cost: `Aquarium_ScratchAlloc` 0x225CE0 and the budget checks pick variant 2 and drop the mover | Init, 0x116AC0 | decided: variant 2 is never picked on PC |
 
 There are 23 rows. The XPR needs no stream 2 / 3 and no more than 4 texture stages, so
@@ -197,7 +197,7 @@ the converter takes it as is.
 
 ### Core changes needed (d2s.c, not this file)
 
-1. The k_g row for Aquarium:
+1. Done (the row is in d2s.c as below). The k_g row for Aquarium:
    `{ 0x11, 31, -1, 0, { 0, 0 }, aq_boot, aq_draw, aq_surface, NULL, NULL, NULL, aq_late, D2S_LIST_TAG, aq_splat_pick, NULL, NULL, aq_replay },`
    (`late` is the 12th field, `splat_pick` the 14th, after `lists`; `event` and `head_hit`
    are NULL; `replay` is the 17th). All three are declared in aquarium.h. Without them
@@ -225,8 +225,15 @@ the converter takes it as is.
     far outside the arena; it is absent in Tag and in the flyby.
 12. The menu flyby (script 0x59) runs; occlusion fades follow its camera; no mover.
 13. Arcade / Survival / Watch / Random: the stage starts and resets cleanly between rounds.
-14. KO replay: the cables swing on the same back-wall hits as in the fight (needs core
-    change 1; no stage SEs in the replay, as DOA2U); rollback does not double-advance.
+14. KO replay (`d2s_test` logs "replay record: hits .."): splat a fighter on the back wall
+    between the posts (z < -9, a cable zone) a few seconds before the KO. In the replay the
+    cable there is still at the frame before the hit, swings at the hit's frame and settles
+    as in the fight; a cable kicked just before the replay's window is already swinging at
+    its first frame. Slowed playback holds the pose (no second kick); holding rewind runs
+    the swing backwards. Fish, animals, jellyfish and the mover swim on without a jump at
+    the replay's start (no Init, as DOA2U). Tag: a tag throw's glass / shimmer fade shows in
+    the replay at the same frames. No stage SEs in the replay (the core). After the replay
+    the next round starts with the cables at rest; rollback does not double-advance.
 15. Danger zone: a move that matches 0x105380 is stopped at r 5 (compare with DOA2U).
 
 ## Interaction rules and danger zones
@@ -257,13 +264,56 @@ the splat animation by hand.
 
 ## Replays
 
-* DOA3's KO replay plays recorded frames back (it does not rerun the fight). The core's
-  `replay` slot carries 32 bytes of stage state a frame: saved after 0x104090, given back
-  after `ReplayPlayFrame` 0x99D00 (guide 22.3). `aq_replay` is DOA2U's
-  `Aquarium_ReplaySyncWallHits` (WallSplatState in ReplayData +0x44): byte f is 0, or
-  1 | (cable + 1) << 1 | (record - 0x1AA) << 4 for a splat edge that frame. In the replay
-  `wall_hits` kicks the cables from those bytes, not from the played-back +0x40. The
-  record is kept for the sound, but the core keeps stage SEs off in the replay, as DOA2U.
+**DOA2U** (Ghidra, DOA2.xbe, 2026-12-22):
+* `Aquarium_ReplaySyncWallHits` 0x225A70 (first in `Aquarium_Update` 0x228AC0) is the
+  stage's only replay code. In INTRO / FIGHT / KO it writes bits 0 / 1 of the recording
+  record's +0x44 (`ReplayDataPtr`) = fighter 0 / 1 WallSplatState == 1. In REPLAY it forces
+  WallSplatState 1 from the played record (`DAT_008a7edc` +0x44), so
+  `Aquarium_UpdateWallHitsAndCables` 0x224EB0 kicks the cable again with a fresh `Random`
+  (not the fight's swing) and plays the hit's record. Update then restores WallSplatState
+  (`g_abAquariumNetSplatSave` 0xE3BA28; the replay's copy is `g_abAquariumReplaySplatSave`
+  0xE3BA2C).
+* No Aquarium function reads `GetStageTimeStep`, `Stage_IsReplayPlayback` 0x18E360,
+  0x8A7BE1, 0x8A7ED4 or 0x8A7C92.
+* StageWork +0x87 (raised at the replay's start by `ResetStageFrameFlags` 0x14C280) only
+  stops the three SEs of 0x77ED40 in Update. `Aquarium_Init` 0x225B50 runs from
+  `StageWorkReset` 0x14C4A0 alone (ResetStageData: a slot or stage change, 0x87AD3A). So in
+  DOA2U's replay the fish, animals, jellyfish, mover and cables carry on from the KO, and
+  the cables are kicked again on the replayed hits.
+* The Tag glass fade (+0x48) is recomputed in the replay too: `Aquarium_UpdateAndDraw`
+  0x2295F0 needs the partner flag 0x8A8C7C, GameState BATTLE (still true in REPLAY), both
+  fighters shown and no cutscene.
+
+**The port** (aquarium.c, 2026-12-22):
+* The core saves `aq_replay(bytes, 0)` once a live frame, after the stage's draw and update
+  (d2s_draw_current). It gives the played record back after `ReplayPlayFrame` 0x99D00
+  (`aq_replay(bytes, 1)`), before that frame's draw.
+* The record keeps the cables' pose, not the hits. Bytes 0-15: the 4 cables' {s0, s1} x
+  32767 (int16). Bytes 16-19: the fade `s_fade` (float). Byte 20: 1 = written. Bytes
+  21 / 22: the fighters' hit that frame (0, else 1 | (cable + 1) << 1 | (record - 0x1AA) << 4,
+  DOA2U's +0x44 bits with the cable and record), kept for the test log only.
+* In the replay `replay_apply` (each draw, after any Init) puts the played record's pose and
+  fade in. `wall_hits` kicks nothing and `cables_update` does not run, so the cable stays at
+  the recorded pose. This covers:
+  * a swing from a hit before the replay window;
+  * a hit and its kick in the same record;
+  * a record played twice by the slowed replay;
+  * a rewind.
+
+  It goes beyond DOA2U, whose re-kick uses a new random swing and starts from the KO's
+  pose (STAGE_IMPORT_GUIDE rule 10). The swing velocity is zeroed, so after the replay the
+  swing carries on from the last pose.
+* The replay's start: the core raises the round reset (d2s.c `replay_start`, after DOA2U's
+  +0x87). `aq_draw` takes it but does not run `stage_init` while `d2s_replay()` is true, as
+  DOA2U. The core's `se_reset` stands in for the SE stop. A new xpr still runs Init.
+* Left as DOA2U: the ambient effects (fish, animals, jellyfish, mover, kelp, UV scroll,
+  texture frames, shimmer) run on through the replay at one step a draw, whatever the
+  replay's speed or direction. They are cosmetic and random, and recording them does not
+  fit in 32 bytes. The occluder, school and animal fades are recomputed from the replay's
+  camera each draw.
+* Not done: interpolating the pose between records in slowed playback (the core gives one
+  record). The record's hit codes are not played as sounds (stage SEs are off in replays,
+  the core).
 * The fish, actors, mover, jellyfish, kelp phases and cable swing are cosmetic and random.
   They must use a host RNG, not the guest's `Random`, so that they cannot shift the
   fight's random stream (rollback and replays).
@@ -404,3 +454,11 @@ DOA2U's Tag jump-in row for this stage (`g_abTagJumpInRows` 0x6AD790, stage 0x36
 DOA3's aim. The core copies the row into DOA3's table under the stage's DOA3 id
 (`tag_jumpins`, d2s.c; STAGE_IMPORT_GUIDE.md 27.1). Before this the jump-in used DOA3's
 wall fallback: 0.6 outside the nearest wall, at floor + 3.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * The dome's shimmer target, 360 x 480 (params 0x77EE68).
+* **Bloom**: none in DOA2U.

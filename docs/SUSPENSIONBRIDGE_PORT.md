@@ -692,3 +692,11 @@ Each is outside suspbridge.c; nothing here was changed in the core.
 6. **Guide fix**: STAGE_IMPORT_GUIDE / this doc called FUN_00287F10 a skinned draw; it draws
    one object at each of N matrices (instanced). No skinning support is needed for SB.
 7. **Ghidra**: DOA2.xbe 0x104090's plate is DOA3's (see section 11).
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None.
+* **Bloom**: none in DOA2U.

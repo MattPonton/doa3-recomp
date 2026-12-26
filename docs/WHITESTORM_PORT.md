@@ -820,3 +820,11 @@ Not changed: the shared functions 0x105380, 0x143B10, 0x1441B0, 0x10EBE0, 0x10BE
 0x104310, 0x101EC0, 0x1022D0 and 0x14B010. Their findings are in section 9. The functions
 already named `WhiteStormUpper_*` / `WhiteStormLower_*` / `WhiteStorm_*` by earlier
 passes were kept.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None ported. The ice's reflection must follow the rule through `d2s_mirror.c`.
+* **Bloom**: in DOA2U only in cutscene 0x1B's scripted blur (0x1A7380): not ported.

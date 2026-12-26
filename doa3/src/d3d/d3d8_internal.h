@@ -26,6 +26,9 @@ ID3D11RenderTargetView *d3d8_GetDefaultRTV(void);
 int  d3d8_SetOffscreenTarget(uint32_t key, UINT w, UINT h);
 void d3d8_RestoreDefaultTarget(void);
 int  d3d8_OffscreenTargetActive(void);
+/* an offscreen buffer's host size: its Xbox size times Reflection resolution
+ * (4096 at most a side); every offscreen buffer and screen pass uses it */
+void d3d8_OffscreenScaledSize(UINT *w, UINT *h);
 int  d3d8_BindOffscreenTexture(uint32_t key, UINT stage);
 int  d3d8_HasOffscreenTexture(uint32_t key);
 HWND                 d3d8_GetHWND(void);

@@ -38,13 +38,14 @@ void d2s_fx_morph_prepare(D2SFxMorph *m, uint32_t block, uint32_t obj, int mirro
     m->model = obj;
     m->mirror = (uint8_t)(mirror != 0);
     if (!obj || !block) return;
+    if (!d2s_fx_stream_vb(obj, m->stream, &vb) || !vb) { m->model = 0; m->block = 0; m->dirty = 0; return; }
     m->dirty = 1;
-    if (!d2s_fx_stream_vb(obj, m->stream, &vb) || !vb) return;
     data = MEM32(vb + 4u) & 0x03FFFFFFu;
+    if (!data) { m->model = 0; m->block = 0; m->dirty = 0; return; }
     for (i = 0; i < 2; i++) {
         list = P(m, MEM32(block + 0x14u + i * 4u));
         n = MEM32(block + 8u + i * 4u);
-        if (!list || (int32_t)n <= 0) continue;
+        if (!list || (int32_t)n <= 0 || n > 0x10000u) continue;
         for (; n; n--, list += 4u) if (MEM32(list) < data) MEM32(list) = MEM32(list) + data;
     }
 }
@@ -120,13 +121,14 @@ void d2s_fx_morph_apply(D2SFxMorph *m)
     for (i = 0; i < 2; i++) {   /* positions (key +0), normals (key +4) */
         int n = (int)MEM32(blk + 8u + (uint32_t)i * 4u);
         uint32_t dst = P(m, MEM32(blk + 0x14u + (uint32_t)i * 4u)), o = (uint32_t)i * 4u;
-        if (n <= 0) continue;
+        uint32_t sa = a ? P(m, MEM32(a + o)) : 0u, sb = b ? P(m, MEM32(b + o)) : 0u, sc = c ? P(m, MEM32(c + o)) : 0u;
+        if (n <= 0 || n > 0x10000 || !dst) continue;
         switch (mode) {
-        case 0: k_copy(n, dst, P(m, MEM32(a + o)), mir); break;
-        case 1: k_lerp(n, dst, P(m, MEM32(a + o)), m->w_a, P(m, MEM32(b + o)), m->w_b, mir); break;
-        case 2: k_three(n, dst, P(m, MEM32(a + o)), m->w_a, P(m, MEM32(b + o)), m->w_b, P(m, MEM32(c + o)), m->w_0, mir); break;
-        case 3: k_from(n, dst, P(m, MEM32(b + o)), m->w_b, mir); break;
-        default: k_from2(n, dst, P(m, MEM32(b + o)), m->w_b, P(m, MEM32(c + o)), m->w_0, mir); break;
+        case 0: if (sa) k_copy(n, dst, sa, mir); break;
+        case 1: if (sa && sb) k_lerp(n, dst, sa, m->w_a, sb, m->w_b, mir); break;
+        case 2: if (sa && sb && sc) k_three(n, dst, sa, m->w_a, sb, m->w_b, sc, m->w_0, mir); break;
+        case 3: if (sb) k_from(n, dst, sb, m->w_b, mir); break;
+        default: if (sb && sc) k_from2(n, dst, sb, m->w_b, sc, m->w_0, mir); break;
         }
     }
 }

@@ -24,14 +24,13 @@
  *   the scenery: trains, floor panels, panel debris, list 0x6F89D0, object
  *   0x3B at group 9, list 0x6F8A14, StageFx pass 1, vehicles under their
  *   spot lights;
- *   DOA2U's extra effect slots 0 / 1 / 3 (after the fighters there): queued
- *   into DOA3's last render list from here, in that order, so they run after
- *   the fighters as DOA2U's slots do (guide 11.3, as biolab.c).
+ *   DOA2U's extra effect slots 0 / 1 / 3: queued from here in that order, 0
+ *   and 1 before the fighters' hair and 3 after it (d2s_draw_slot, guide
+ *   26.6d).
  *
  * DOA2U draw calls: DrawOpaqueObject -> d2s_draw_opaque (drawn now);
- * DrawObjectEx(.., 0x700, a) -> opaque at a >= 1, else d2s_draw_alpha;
- * every additive draw (SetBlendFunc(0x302, 1)) and every extra-slot draw ->
- * d2s_draw_alpha (the last list keeps the blend factors);
+ * DrawObjectEx(.., 0x700, a) -> d2s_draw_ex (the lists keep the blend
+ * factors);
  * StageFx_DrawPropObject -> d2s_fx_draw_prop. */
 #define RECOMP_GENERATED_CODE
 #include "recomp_types.h"
@@ -156,13 +155,18 @@ static int s_variant;            /* 0xE23AEC */
 static unsigned s_budget;        /* effect objects left this frame (DOA3's last list holds ~760) */
 #define FX_BUDGET 420u
 static int s_core_events;        /* the core calls dt_event (GuestStage.event wired) */
-static unsigned s_rp_loaded = ~0u;   /* d2s_live_frames of the last played replay record */
 
 static float xf(uint32_t va) { return doa2u_xbe_f32(va); }
 static uint16_t xu16(uint32_t va) { uint16_t v = 0; doa2u_xbe_read(va, &v, 2); return v; }
 static int16_t xs16(uint32_t va) { return (int16_t)xu16(va); }
 static int32_t xs32(uint32_t va) { return (int32_t)doa2u_xbe_u32(va); }
-static int irnd(void) { return (int)d2s_fx_rand(); }
+/* Core::Math::Random (0x3352A4), Downtown's own stream: a break seeds it
+ * from its recorded seed, so the replay throws the same pieces */
+static uint32_t s_rng = 1;
+static int irnd(void) { s_rng = s_rng * 0x343FDu + 0x269EC3u; return (int)((s_rng >> 16) & 0x7FFFu); }
+static uint16_t new_seed(void) { return (uint16_t)((irnd() << 1) ^ irnd()); }
+static int16_t q8(float v) { float s = v * 256.0f; s = s > 32767.0f ? 32767.0f : s < -32767.0f ? -32767.0f : s; return (int16_t)(s < 0.0f ? s - 0.5f : s + 0.5f); }
+static float dq8(int16_t q) { return (float)q / 256.0f; }
 static float frnd(void) { return (float)irnd() * 3.0517578e-05f; }
 static float fsin(int a) { return d2s_fx_sin16(a); }
 static float fcos(int a) { return d2s_fx_cos16(a); }
@@ -218,12 +222,13 @@ static void lights_restore(void)
     for (k = 0; k < 4; k++) { PUSH32(esp, k); PUSH32(esp, 0); sub_000BBF20(); esp += 4; }
     PUSH32(esp, 0); sub_00180060();
 }
-/* an effect object into the frame's last list (after the fighters) */
+/* an effect object (0x700): there and then in the scene pass, before or
+ * after the fighters' hair in a slot's (d2s_draw_slot) */
 static void late_put(uint32_t id, float a)
 {
     if (!(a > 0.0f) || !s_budget || !obj_ok(id)) return;
     s_budget--;
-    d2s_draw_alpha(id, a > 1.0f ? 1.0f : a);
+    d2s_draw_ex(id, 0x700, a);
 }
 static void late_add(uint32_t id, float a)
 {
@@ -235,19 +240,18 @@ static void late_add(uint32_t id, float a)
 static void ex700(uint32_t id, float a)
 {
     if (!obj_ok(id)) return;
-    if (a >= 1.0f) d2s_draw_opaque(id); else late_put(id, a);
+    if (a >= 1.0f) d2s_draw_ex(id, 0x700, a); else late_put(id, a);
 }
 /* DOA2U's effect objects (efc0.xpr's EFCModelDefinition objects, 0xEB31A0):
- * not loaded in DOA3 (TODO core: d2s_efc_obj); the smoke and the dust run
- * and draw nothing until the core gives them */
-static uint32_t efc_obj(uint16_t id) { (void)id; return 0; }
+ * the core's d2s_efc_obj (2026-12-20; before, the smoke and the dust ran
+ * and drew nothing) */
+static uint32_t efc_obj(uint16_t id) { return d2s_efc_obj(id); }
 static void late_put_efc(uint16_t id, float a)
 {
     uint32_t o = efc_obj(id);
     if (!o || !(a > 0.0f) || !s_budget) return;
     s_budget--;
-    d2s_w_apply();
-    d2s_draw_object(o, a > 1.0f ? 1.0f : a);
+    d2s_draw_ex_obj(o, 0x700, a);
 }
 
 /* ── StageFx: the fade table (E21) ─────────────────────────────────────── */
@@ -525,6 +529,9 @@ typedef struct { float p[3], v[3], a; int16_t life; uint8_t stage, far; } Puff;
 static Puff s_smoke[30];         /* 0xE23AE8 */
 static int s_smoke_f = 2;        /* 0xE23E24: the fighter the smoke's split looks at */
 static float s_win_n[3];         /* 0x6F8F00 */
+/* the last window break's pieces, for the replay: window, smoke fighter,
+ * the break's random seed and the updates since (1-254, 255 long gone) */
+static struct { int on; uint8_t w, f, age; uint16_t seed; } s_wfx;
 
 static int windows_load(void)
 {
@@ -538,15 +545,20 @@ static int windows_load(void)
     return s_win[0].obj[0] != 0;
 }
 static void piece_reset(Piece *q) { memset(q, 0, sizeof *q); q->life = -1; q->delay = -1; }
-/* Downtown_ResetShopWindows (0x18ECD0) with the pools' resets */
-static void window_reset(int w)
+/* Downtown_ResetShopWindows (0x18ECD0)'s pools: shards, debris (0x18DB60), smoke (0x18DC90) */
+static void window_pools_reset(void)
 {
     int i;
-    s_win[w].broken = 0;
     for (i = 0; i < 7; i++) piece_reset(&s_shard[i]);
-    for (i = 0; i < 20; i++) piece_reset(&s_wdebris[i]);   /* 0x18DB60 */
-    s_smoke_f = 2;                                          /* 0x18DC90 */
+    for (i = 0; i < 20; i++) piece_reset(&s_wdebris[i]);
+    s_smoke_f = 2;
     for (i = 0; i < 30; i++) { s_smoke[i].life = -1; s_smoke[i].far = 0; }
+    s_wfx.on = 0;
+}
+static void window_reset(int w)   /* Downtown_ResetShopWindows (0x18ECD0) */
+{
+    s_win[w].broken = 0;
+    window_pools_reset();
 }
 /* Downtown_SpawnWindowDebris (0x18EED0) */
 static void window_debris_spawn(const float *c)
@@ -600,15 +612,14 @@ static void window_smoke_spawn(const float *c, int f)
         q->stage = 0;
     }
 }
-/* Downtown_BreakShopWindow (0x191890) */
-static void window_break(int w)
+/* Downtown_BreakShopWindow (0x191890)'s pieces, from s_wfx (the break's
+ * window, smoke fighter and seed) */
+static void window_fx_spawn(void)
 {
     float c[3];
-    int i, f;
-    float d0, d1;
-    if (s_win[w].broken) return;
+    int i, w = s_wfx.w & 3;
+    s_rng = s_wfx.seed;
     c[0] = s_win[w].x; c[1] = s_win[w].y; c[2] = s_win[w].z;
-    s_win[w].broken = 1;
     for (i = 0; i < 7; i++) {
         Piece *q = &s_shard[i];
         uint32_t l = d2s_fx_locator(0xB, i, s_k);
@@ -632,10 +643,21 @@ static void window_break(int w)
         q->bounces = 0;
     }
     window_debris_spawn(c);
+    window_smoke_spawn(c, s_wfx.f);
+}
+/* Downtown_BreakShopWindow (0x191890) */
+static void window_break(int w)
+{
+    float c[3], d0, d1;
+    int f;
+    if (s_win[w].broken) return;
+    c[0] = s_win[w].x; c[2] = s_win[w].z;
+    s_win[w].broken = 1;
     d1 = (c[2] - pz(1)) * (c[2] - pz(1)) + (c[0] - px(1)) * (c[0] - px(1)) + 0.0f;
     d0 = (c[2] - pz(0)) * (c[2] - pz(0)) + (c[0] - px(0)) * (c[0] - px(0)) + 0.0f;
     f = d1 <= d0;
-    window_smoke_spawn(c, f);
+    s_wfx.on = 1; s_wfx.w = (uint8_t)w; s_wfx.f = (uint8_t)f; s_wfx.age = 0; s_wfx.seed = new_seed();
+    window_fx_spawn();
     d2s_fx_se_at_fighter(0x1B2, f);
 }
 /* Downtown_TryBreakShopWindow (0x192010) */
@@ -786,6 +808,9 @@ typedef struct { float p[3], v[3], a, s; int16_t life; uint8_t stage, far; } Dus
 static Dust s_dust[80];          /* 0xE239A4 */
 static int s_dust_f;             /* 0xE23D8C */
 static float s_dust_c[3];        /* 0xE23D80 */
+/* the last panel break's pieces, for the replay: the breaker's position
+ * (1/256), the break's random seed and the updates since (as s_wfx) */
+static struct { int on; uint8_t age; uint16_t seed; int16_t q[3]; } s_pfx;
 
 static int panel_broken(int i) { return (s_panels >> i) & 1u; }
 
@@ -855,10 +880,10 @@ static int panel_patch(Ground *g, float *x, float *z)
     if (!(-8.0f < *x && *x < 8.0f && -8.0f < *z && *z < 8.0f)) return 0;
     lx = *x + 8.0f; lz = *z + 8.0f;
     ix = (int)(lx * 0.3125f); iz = (int)(lz * 0.3125f);
-    idx = ix + iz * 5;
     if (ix > 4) ix = 4; else if (ix < 0) ix = 0;
     if (iz > 4) iz = 4; else if (iz < 0) iz = 0;
-    if (idx < 0 || idx >= 25 || s_map[idx] == -1) return 0;
+    idx = ix + iz * 5;
+    if (s_map[idx] == -1) return 0;
     p = s_map[idx];
     if (p < 0 || p >= N_PANELS) return 0;
     *g = panel_broken(p) ? s_gb : s_gw;
@@ -905,12 +930,16 @@ static float ground_nearest(float x, float z)
  * four nearest samples across the edge blended */
 static int panel_seams(float x, float z, float *out)
 {
-    int ix = (int)((x + 8.0f) * 0.3125f), iz = (int)((z + 8.0f) * 0.3125f), seam = 0;
-    float cx = (float)ix * 3.2f, cz = (float)iz * 3.2f;
-    float fx = (x + 8.0f) - cx, fz = (z + 8.0f) - cz;
+    int ix, iz, seam = 0;
+    float cx, cz, fx, fz;
     float xa, xb, wx, za, zb, wz, s0, s1, s2, s3;
     if (!(-8.0f < x && x < 8.0f && -8.0f < z && z < 8.0f)) return 0;
-    if (ix + iz * 5 < 0 || ix + iz * 5 >= 25 || s_map[ix + iz * 5] == -1) return 0;
+    ix = (int)((x + 8.0f) * 0.3125f); iz = (int)((z + 8.0f) * 0.3125f);
+    if (ix > 4) ix = 4; else if (ix < 0) ix = 0;
+    if (iz > 4) iz = 4; else if (iz < 0) iz = 0;
+    if (s_map[ix + iz * 5] == -1) return 0;
+    cx = (float)ix * 3.2f; cz = (float)iz * 3.2f;
+    fx = (x + 8.0f) - cx; fz = (z + 8.0f) - cz;
     if (fx <= 0.2f) { xb = cx - 7.8f; xa = xb - 0.4f; wx = fx * 5.0f * 0.5f + 0.5f; seam = 1; }
     else if (fx < 3.0f) { xa = xb = (cx + fx) - 8.0f; wx = 0.5f; }
     else { xa = cx - 5.0f; xb = xa + 0.4f; wx = (fx - 3.0f) * 5.0f * 0.5f; seam = 1; }
@@ -934,10 +963,10 @@ int dt_height(float x, float z, float *y)
     return 1;
 }
 
-/* Downtown_SpawnPanelDebris (0x18F8A0) */
-static void panel_debris_spawn(int f)
+/* Downtown_SpawnPanelDebris (0x18F8A0), at the breaker's (x, z) */
+static void panel_debris_spawn(float x, float z)
 {
-    float x = px(f), z = pz(f), g = d2s_ground_height(x, z);
+    float g = d2s_ground_height(x, z);
     int i;
     for (i = 0; i < 100; i++) {
         Debris *q = &s_pdebris[i];
@@ -966,10 +995,9 @@ static void panel_debris_spawn(int f)
         q->bounces = 0;
     }
 }
-/* Downtown_SpawnPanelDust (0x18FDD0) */
-static void panel_dust_spawn(int f)
+/* Downtown_SpawnPanelDust (0x18FDD0), at the breaker's (x, y, z) */
+static void panel_dust_spawn(float x, float y, float z, int f)
 {
-    float x = px(f), y = py(f), z = pz(f);
     int i;
     s_dust_f = f & 0xFF;
     s_dust_c[0] = x; s_dust_c[1] = y; s_dust_c[2] = z;
@@ -993,14 +1021,24 @@ static void panel_dust_spawn(int f)
         q->stage = 0;
     }
 }
+/* Downtown_BreakFloorPanel (0x192130)'s pieces, from s_pfx and the breaker */
+static void panel_fx_spawn(void)
+{
+    int f = s_breaker > 1 ? 1 : s_breaker;
+    s_rng = s_pfx.seed;
+    panel_debris_spawn(dq8(s_pfx.q[0]), dq8(s_pfx.q[2]));
+    panel_dust_spawn(dq8(s_pfx.q[0]), dq8(s_pfx.q[1]), dq8(s_pfx.q[2]), f);
+}
 /* Downtown_BreakFloorPanel (0x192130) */
 static void panel_break(int i, int f)
 {
+    int g = f > 1 ? 1 : f;
     s_breaker = f;
     s_panels |= 1u << i;
     s_panel_t = 100;
-    panel_debris_spawn(f > 1 ? 1 : f);
-    panel_dust_spawn(f > 1 ? 1 : f);
+    s_pfx.on = 1; s_pfx.age = 0; s_pfx.seed = new_seed();
+    s_pfx.q[0] = q8(px(g)); s_pfx.q[1] = q8(py(g)); s_pfx.q[2] = q8(pz(g));
+    panel_fx_spawn();
     d2s_fx_se_at_fighter(0x1B1, f);
 }
 /* Downtown_TryBreakFloorPanel (0x192520) */
@@ -1037,6 +1075,7 @@ static void panel_pools_reset(void)
     s_dust_f = 0;                                       /* 0x18FD30 */
     memset(s_dust_c, 0, sizeof s_dust_c);
     for (i = 0; i < 80; i++) { s_dust[i].life = -1; s_dust[i].far = 0; }
+    s_pfx.on = 0;
 }
 /* Downtown_UpdatePanelDebris (0x18FB10) */
 static void panel_debris_update(void)
@@ -1308,17 +1347,16 @@ static void vehicle_animate(int v)
     }
     for (k = 0; k < 5; k++) d2s_fx_track_advance(&s_trk[v][k], s_step);
 }
-/* Downtown_UpdateVehicles (0x1925D0) */
-static void vehicles_update(int advance)
+/* Downtown_UpdateVehicles (0x1925D0); rp: a played replay record set them */
+static void vehicles_update(int rp)
 {
-    int v, k, anim = s_anim;
-    if (!s_menu && s_veh[1].countdown == -1 && 371.0f <= s_veh[1].frame) {
+    int v, k;
+    if (!rp && !s_menu && s_veh[1].countdown == -1 && 371.0f <= s_veh[1].frame) {
         int r = irnd();
         s_veh[0].countdown = r % 0x191 + 500;
         s_veh[1].countdown = r % 0x191 + 600;
         vehicle_ses_stop();
     }
-    if (!advance) s_anim = 0;   /* a played replay record set them this frame */
     for (v = 0; v < 2; v++) {
         float p[3];
         D2SFxEntry *e = ent(12 + v);
@@ -1328,7 +1366,6 @@ static void vehicles_update(int advance)
         s_cyl[v].pad = 1.0f; s_cyl[v].y1 = 2.5f; s_cyl[v].r = 3.3f;
         if (e) { e->px = s_cyl[v].x; e->pz = s_cyl[v].z; e->radius = 3.3f; }
     }
-    s_anim = anim;
     if (!s_anim) return;
     for (k = 0; k < 8; k++) {
         float p[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -1464,8 +1501,9 @@ static void at_group(const D2SFxEntry *e, uint32_t pairs, int n, uint32_t obj, u
     d.inst_a = inst; d.base = &s_stage; d.k = s_k;
     d2s_fx_sfx_draw_at_group(&s_fx, &d);
 }
-/* the same under SetBlendFunc(0x302, 1) (0x191170 / 0x1911B0): drawn
- * blended into the last list (DOA3's lists keep the factors) */
+/* the same under SetBlendFunc(0x302, 1) (0x191170 / 0x1911B0): blended
+ * there and then, or into the last list while faded in the opaque mode
+ * (0x400; the list keeps the factors) */
 static void at_group_add(const D2SFxEntry *e, uint32_t pairs, int n, uint32_t obj)
 {
     D2SFxEntry c;
@@ -1474,7 +1512,7 @@ static void at_group_add(const D2SFxEntry *e, uint32_t pairs, int n, uint32_t ob
     if (!(a > 0.0f) || !obj_ok(obj) || !s_budget) return;
     if (e) c = *e; else { memset(&c, 0, sizeof c); c.occ = 0xFFFFu; c.enabled = 1; }
     c.hidden = 1; c.draw_hidden = 1; c.alpha = a;   /* DrawPropObject's faded path: d2s_draw_alpha */
-    s_fx.opaque_mode = 1;
+    s_fx.opaque_mode = om && a < 1.0f;
     d2s_set_blend(0x302, 1);
     at_group(&c, pairs, n, obj, 0);
     d2s_set_blend(0x302, 0x303);
@@ -1587,7 +1625,10 @@ static void fade_force(void)
 static void on_event(int f, int kind, int wall2u)
 {
     int k = kind & 0xFF;
-    if (f < 0 || f > 1 || !s_inited) return;
+    uint32_t slot = MEM8(A_STAGE_BANK_INDEX);
+    if (f < 0 || f > 1 || !s_inited || d2s_replay() || !MEM32(A_SLOT_FILES + slot * 12u)) return;   /* a replay's breaks come with its records */
+    s_k = (int)(slot & 3u);
+    d2s_fx_locators_build(d2s_fx_dat_section(0), s_k);
     if (k == D2S_EV_SLAM_GROUND) panel_try_break(f);
     else if ((k == D2S_EV_SLAM_WALL || k == D2S_EV_SPLAT) && (wall2u == 0x1F || wall2u == 0x20)) {
         window_try_break(f);
@@ -1621,11 +1662,55 @@ static void events_poll(void)
     }
 }
 
-/* ── the replay (rule 10; DOA2U ReplayData +0x44 and the moving scenery) ──
- * bytes: u32 word (bits 0-16 panels, 17-18 breaker, 19-22 windows, 23-24
- * the fence's fighter, 2 none), float train pos[2], s16 train countdown[2],
- * float vehicle frame[2], s16 vehicle countdown[2], u16 frame counter, u8
- * the trains' active bits, u8 spare. */
+/* ── the replay (rule 10) ──────────────────────────────────────────────
+ * DOA2U (DOA2.xbe): one word in each replay record, ReplayDataPtr + 0x44,
+ * written in INTRO / FIGHT / KO (the played record: DAT_008A7EDC + 0x44):
+ * bits 0-16 the panels, 17-18 the breaker, 19-22 the windows, 23-24 the
+ * fence wobble's fighter (2 none; named while fewer than 4 frames of the
+ * 10-frame cooldown 0xE238E9 have gone). In REPLAY played forwards
+ * (Stage_IsReplayPlayback 0x18E360 is 0: 0x8A7ED4 clear) UpdateFloorPanels
+ * 0x1921A0 breaks a whole panel whose bit is set (BreakFloorPanel: fresh
+ * debris and dust), UpdateShopWindows 0x191B70 a window, UpdateFences
+ * 0x1904E0 wobbles the fence nearest the named fighter; either way a broken
+ * panel / window whose bit is clear is whole again. StageWork +0x87 (the
+ * replay's start, ResetStageFrameFlags 0x14C280) or a backwards frame
+ * clears the panels' debris and dust pools and the broken windows' pieces
+ * (the windows stay broken); Init / ResetStageState 0x192900 do not run
+ * (UpdateAndDraw 0x1929A0 resets for the menu backdrop only, 0xE23AF0). The
+ * trains, vehicles and frame counter are not recorded: DOA2U runs them on
+ * from the KO by the replay's time step.
+ *
+ * Here each record gives its frame's state outright (rule 10 asks the
+ * fight's frame, also for the trains and vehicles), and nothing is detected
+ * again in the replay. Bytes:
+ *   0-3   u32 DOA2U's word (bits 0-24) | 25-26 the trains' active bits, 27
+ *         the variant prop (Init's random pick), 28-29 the last window
+ *         break's window, 30 its smoke fighter, 31 1 = written;
+ *   4-7   s16 x 2 the trains' positions (1/64);
+ *   8-11  u16 x 2 the vehicles' track frames (whole frames in a fight);
+ *   12-13 u16 the frame counter (the sign's and the vehicle lights' blink);
+ *   14-19 u16 x 3 wobbling fences, index | timer << 6 | frame << 11 (0xFFFF none);
+ *   20-21 u16 the last panel break's seed, 22 the updates since (0 none,
+ *         255 long gone), 23 the same for the last window break, 24-25 its seed;
+ *   26-31 s16 x 3 the panel breaker's position at the break (1/256).
+ * The record is written after the update: a break's record already has its
+ * pieces one update on. A played record whose break is not the one shown
+ * (another seed or position, or fewer updates: rewinding) throws the
+ * pieces again from the seed and steps them on to the record's count, so a
+ * break before the replay's first frame shows its pieces where they lie,
+ * never thrown again. The slowed replay plays a record on two frames: the
+ * second changes nothing. */
+#define RP_WRITTEN 0x80000000u
+static struct {
+    uint8_t b[D2S_REPLAY_BYTES], last[D2S_REPLAY_BYTES];
+    int fed, any, applied;
+    uint32_t live_panels;        /* the fight's end, put back when the replay ends */
+    int live_breaker;
+    uint8_t live_win[4];
+} s_rp;
+static void put16(uint8_t *b, unsigned v) { b[0] = (uint8_t)v; b[1] = (uint8_t)(v >> 8); }
+static unsigned get16(const uint8_t *b) { return (unsigned)b[0] | (unsigned)b[1] << 8; }
+
 static uint32_t word_now(void)
 {
     uint32_t w = s_word & ~0x1FFFFFFu;
@@ -1636,55 +1721,162 @@ static uint32_t word_now(void)
     w |= (10 - s_fence_cd < 4) ? (uint32_t)(s_fence_f & 3) << 23 : 0x1000000u;
     return w;
 }
+/* the pools' updates of a frame, with their breaks' counts */
+static void window_fx_update(void)
+{
+    windows_update();
+    window_debris_update();
+    window_smoke_update();
+    if (s_anim && s_wfx.on && s_wfx.age < 255) s_wfx.age++;
+}
+static void panel_fx_update(void)
+{
+    panel_debris_update();
+    panel_dust_update();
+    if (s_anim && s_pfx.on && s_pfx.age < 255) s_pfx.age++;
+}
+/* DOA2U's +0x87 at the replay's start (the branches of UpdateFloorPanels /
+ * UpdateShopWindows; the core's d2s_take_reset): the pools only */
+static void replay_reset(void)
+{
+    panel_pools_reset();
+    window_pools_reset();
+    s_rp.applied = 0;
+}
 void dt_replay(uint8_t *b, int play)
 {
     uint32_t w;
-    int i;
+    int i, n;
     if (!s_inited || !b) return;
     if (!play) {
-        float f;
-        int16_t h;
-        uint16_t c = (uint16_t)s_counter;
-        w = word_now();
+        w = (word_now() & 0x1FFFFFFu) | (s_train[0].active ? 1u << 25 : 0u) | (s_train[1].active ? 1u << 26 : 0u) |
+            (uint32_t)(s_variant & 1) << 27 | (uint32_t)(s_wfx.w & 3) << 28 | (uint32_t)(s_wfx.f & 1) << 30 | RP_WRITTEN;
         memcpy(b, &w, 4);
         for (i = 0; i < 2; i++) {
-            f = s_train[i].pos; memcpy(b + 4 + i * 4, &f, 4);
-            h = (int16_t)s_train[i].countdown; memcpy(b + 12 + i * 2, &h, 2);
-            f = s_trk[i][0].frame[0]; memcpy(b + 16 + i * 4, &f, 4);
-            h = (int16_t)s_veh[i].countdown; memcpy(b + 24 + i * 2, &h, 2);
+            float p = s_train[i].pos * 64.0f, f = s_trk[i][0].frame[0];
+            p = p > 32767.0f ? 32767.0f : p < -32767.0f ? -32767.0f : p;
+            put16(b + 4 + i * 2, (uint16_t)(int16_t)(p < 0.0f ? p - 0.5f : p + 0.5f));
+            put16(b + 8 + i * 2, f <= 0.0f ? 0u : f >= 65535.0f ? 65535u : (unsigned)(f + 0.5f));
         }
-        memcpy(b + 28, &c, 2);
-        b[30] = (uint8_t)((s_train[0].active ? 1 : 0) | (s_train[1].active ? 2 : 0));
-        b[31] = 0;
+        put16(b + 12, (unsigned)s_counter);
+        for (i = n = 0; i < s_nfence && n < 3; i++)
+            if (s_fence[i].timer > 0)
+                put16(b + 14 + 2 * n++, (unsigned)i | (unsigned)(s_fence[i].timer & 31) << 6 | (unsigned)(s_fence[i].frame & 31) << 11);
+        for (; n < 3; n++) put16(b + 14 + 2 * n, 0xFFFFu);
+        put16(b + 20, s_pfx.seed);
+        b[22] = s_pfx.on ? (s_pfx.age ? s_pfx.age : 1) : 0;
+        b[23] = s_wfx.on ? (s_wfx.age ? s_wfx.age : 1) : 0;
+        put16(b + 24, s_wfx.seed);
+        for (i = 0; i < 3; i++) put16(b + 26 + i * 2, (uint16_t)s_pfx.q[i]);
         return;
     }
     memcpy(&w, b, 4);
-    /* UpdateFloorPanels / UpdateShopWindows / UpdateFences' replay branches */
-    for (i = 0; i < N_PANELS; i++) {
-        int want = (w >> i) & 1u;
-        if (!panel_broken(i) && want) panel_break(i, (int)(w >> 17) & 3);
-        else if (panel_broken(i) && !want) s_panels &= ~(1u << i);
+    if (!(w & RP_WRITTEN)) return;
+    if (!s_rp.any) {   /* the replay's first record: the fight's end kept */
+        s_rp.live_panels = s_panels;
+        s_rp.live_breaker = s_breaker;
+        for (i = 0; i < 4; i++) s_rp.live_win[i] = s_win[i].broken;
     }
-    for (i = 0; i < 4; i++) {
-        int want = (w >> (19 + i)) & 1u;
-        if (!s_win[i].broken && want) window_break(i);
-        else if (s_win[i].broken && !want) window_reset(i);
-    }
-    if ((w & 0x1800000u) != 0x1000000u && 3 < 10 - s_fence_cd) fence_try_wobble((int)(w >> 23) & 3);
+    memcpy(s_rp.b, b, D2S_REPLAY_BYTES);
+    s_rp.fed = s_rp.any = 1;
+    /* the panels at once: DOA3's fighter code samples the floor (dt_height)
+     * before this frame's draw */
+    s_panels = w & 0x1FFFFu;
+    s_breaker = (int)(w >> 17) & 3;
+}
+/* the played record into the stage, in the draw after the reset (the first
+ * record comes before the replay start's reset runs) */
+static void replay_apply(void)
+{
+    const uint8_t *b = s_rp.b;
+    uint32_t w, keep = s_rng;
+    float step = s_step;
+    int i, k, anim = s_anim;
+    unsigned age;
+    if (!s_rp.fed) return;
+    s_rp.fed = 0;
+    if (s_rp.applied && !memcmp(s_rp.last, b, D2S_REPLAY_BYTES)) return;
+    memcpy(s_rp.last, b, D2S_REPLAY_BYTES);
+    s_rp.applied = 1;
+    memcpy(&w, b, 4);
+    s_panels = w & 0x1FFFFu;
+    s_breaker = (int)(w >> 17) & 3;
+    for (i = 0; i < 4; i++) s_win[i].broken = (uint8_t)((w >> (19 + i)) & 1u);
+    s_variant = (int)(w >> 27) & 1;
     for (i = 0; i < 2; i++) {
-        float f;
-        int16_t h;
-        int k;
-        memcpy(&f, b + 4 + i * 4, 4); s_train[i].pos = f;
-        memcpy(&h, b + 12 + i * 2, 2); s_train[i].countdown = h;
-        s_train[i].active = (b[30] >> i) & 1;
+        s_train[i].active = (int)(w >> (25 + i)) & 1;
+        s_train[i].pos = (float)(int16_t)get16(b + 4 + i * 2) / 64.0f;
         s_train[i].head = s_train[i].dir == 1 ? s_train[i].pos + 97.5f : s_train[i].pos - 6.5f;
-        memcpy(&f, b + 16 + i * 4, 4);
-        for (k = 0; k < 5; k++) d2s_fx_track_set(&s_trk[i][k], f);
-        memcpy(&h, b + 24 + i * 2, 2); s_veh[i].countdown = h;
+        for (k = 0; k < 5; k++) d2s_fx_track_set(&s_trk[i][k], (float)get16(b + 8 + i * 2));
     }
-    { uint16_t c; memcpy(&c, b + 28, 2); s_counter = c; }
-    s_rp_loaded = d2s_live_frames;
+    s_counter = (int)get16(b + 12);
+    for (i = 0; i < s_nfence; i++) if (s_fence[i].timer > 0) { s_fence[i].timer = 0; s_fence[i].frame = 0; }
+    for (k = 0; k < 3; k++) {
+        unsigned v = get16(b + 14 + 2 * k);
+        if (v == 0xFFFFu || (int)(v & 63u) >= s_nfence) continue;
+        s_fence[v & 63u].timer = (int16_t)((v >> 6) & 31u);
+        s_fence[v & 63u].frame = (uint8_t)((v >> 11) & 31u);
+    }
+    /* the breaks' pieces, stepped as the fight's updates did (step 1) */
+    s_anim = 1; s_step = 1.0f;
+    age = b[22];
+    {
+        uint16_t seed = (uint16_t)get16(b + 20);
+        int16_t q[3];
+        for (k = 0; k < 3; k++) q[k] = (int16_t)get16(b + 26 + k * 2);
+        if (!age) { if (s_pfx.on) panel_pools_reset(); }
+        else {
+            if (!s_pfx.on || s_pfx.seed != seed || memcmp(s_pfx.q, q, sizeof q) || s_pfx.age > age) {
+                panel_pools_reset();
+                s_pfx.on = 1; s_pfx.seed = seed; memcpy(s_pfx.q, q, sizeof q);
+                s_pfx.age = 0;
+                if (age == 255) {   /* long gone: no pieces; the dust's centre stays (the props' split) */
+                    s_pfx.age = 255;
+                    s_dust_f = s_breaker > 1 ? 1 : s_breaker;
+                    for (k = 0; k < 3; k++) s_dust_c[k] = dq8(q[k]);
+                } else panel_fx_spawn();
+            }
+            while (s_pfx.age < age) panel_fx_update();
+        }
+    }
+    age = b[23];
+    {
+        uint16_t seed = (uint16_t)get16(b + 24);
+        uint8_t ww = (uint8_t)((w >> 28) & 3u), wf = (uint8_t)((w >> 30) & 1u);
+        if (!age) { if (s_wfx.on) window_pools_reset(); }
+        else {
+            if (!s_wfx.on || s_wfx.seed != seed || s_wfx.w != ww || s_wfx.f != wf || s_wfx.age > age) {
+                window_pools_reset();
+                s_wfx.on = 1; s_wfx.seed = seed; s_wfx.w = ww; s_wfx.f = wf;
+                s_wfx.age = 0;
+                if (age == 255) { s_wfx.age = 255; s_smoke_f = wf; }
+                else window_fx_spawn();
+            }
+            while (s_wfx.age < age) window_fx_update();
+        }
+    }
+    s_anim = anim; s_step = step;
+    s_rng = keep;
+    if (d2s_test()) {   /* testing: the record's breaks, on a change */
+        static uint32_t s_lw = ~0u;
+        if ((w & 0x7FFFFFFu) != s_lw) {
+            fprintf(stderr, TAG " replay record: panels %05X breaker %u windows %X fence %u, panel pieces %u, window pieces %u\n",
+                    w & 0x1FFFFu, (w >> 17) & 3u, (w >> 19) & 15u, (w >> 23) & 3u, b[22], b[23]);
+            fflush(stderr);
+            s_lw = w & 0x7FFFFFFu;
+        }
+    }
+}
+/* the replay is over: the fight's end again (a skipped replay stopped short
+ * of it; the panels last into the next round) */
+static void replay_end(void)
+{
+    int i;
+    if (!s_rp.any || d2s_replay()) return;
+    s_panels = s_rp.live_panels;
+    s_breaker = s_rp.live_breaker;
+    for (i = 0; i < 4; i++) s_win[i].broken = s_rp.live_win[i];
+    s_rp.any = s_rp.fed = s_rp.applied = 0;
 }
 
 /* ── boot, init, the frame ────────────────────────────────────────────── */
@@ -1754,6 +1946,8 @@ static void stage_init(void)
     unsigned i;
     s_counter = 0;
     s_word = 0x15040000u;
+    s_rng ^= (uint32_t)d2s_fx_rand() << 16 | d2s_fx_rand();   /* the stream's start varies from fight to fight */
+    s_rp.applied = 0;
     for (i = 0; i < sizeof k_nodepth; i++)
         if (obj_ok(k_nodepth[i])) d2s_fx_render_flags(d2s_obj_at(k_nodepth[i]), 1, 0);
     fx_init();
@@ -1776,34 +1970,34 @@ void dt_draw(int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
     static uint32_t s_last_xpr;
-    int advance;
+    int rs, rp;
     if (!xpr || !s_ready) return;
     s_k = (int)(slot & 3u);
     d2s_fx_locators_build(d2s_fx_dat_section(0), s_k);   /* Lifecycle message 1 (once a load: the list keeps a flag) */
     s_menu = MEM8(A_SCENE) != 1;
     if (d2s_take_load(ST)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
-    if (d2s_take_reset(ST) || xpr != s_last_xpr) { s_last_xpr = xpr; stage_init(); }
-    s_anim = live;
+    replay_end();
+    rs = d2s_take_reset(ST);
+    if (xpr != s_last_xpr || (rs && !(d2s_replay() && s_inited))) { s_last_xpr = xpr; stage_init(); }
+    else if (rs) replay_reset();   /* the replay's start: DOA2U's +0x87, not its Init */
+    rp = d2s_replay() && s_rp.any;   /* the played records give the state (no records: run on) */
+    s_anim = live && !rp;
     s_step = d2s_time_step();
-    advance = !(d2s_replay() && s_rp_loaded == d2s_live_frames);
     s_budget = FX_BUDGET;
     d2s_camera_update();
     d2s_push_matrix();
     s_fx.opaque_mode = 1;   /* 0xE56ED0 */
     frame_matrices();
+    if (rp) replay_apply();   /* after the camera: the pieces' near / far split looks at the eye */
     memcpy(s_lights, (const void *)XBOX_PTR(A_LIGHT_DESCS), sizeof s_lights);   /* SaveActiveLights */
     if (live) events_poll();
     /* the updates */
-    if (advance) trains_update();
-    else { int l; for (l = 0; l < 2; l++) s_train[l].head = s_train[l].dir == 1 ? s_train[l].pos + 97.5f : s_train[l].pos - 6.5f; }
+    if (!rp) trains_update();
     if (s_anim) train_ses_update();
-    windows_update();
-    window_debris_update();
-    window_smoke_update();
-    panel_debris_update();
-    panel_dust_update();
+    window_fx_update();
+    panel_fx_update();
     fences_update();
-    vehicles_update(advance);
+    vehicles_update(rp);
     props_sort();
     fade_ignore();
     if (s_fx_ok) d2s_fx_sfx_update(&s_fx, d2s_camera_cut(), d2s_camera_index(), &s_stage, NULL);
@@ -1818,15 +2012,17 @@ void dt_draw(int live)
     d2s_w = s_stage;
     if (s_fx_ok) { d2s_fx_sfx_list_plain(&s_fx, X_LIST_PLAIN_B); d2s_fx_sfx_draw(&s_fx, 1); }
     vehicles_draw();
-    if (s_anim && advance) {
+    if (s_anim) {
         s_counter += (int)(s_step + (s_step <= 0.0f ? -0.701f : 0.701f));
         if (s_counter < 0) s_counter = 0;
     }
     s_word = word_now();
     s_fx.opaque_mode = 0;
-    /* the extra effect slots, after the fighters (DOA3's last list) */
+    /* the extra effect slots, after the fighters: 0 and 1 before their hair */
+    d2s_draw_slot(0);
     beams_draw(ent(13));                  /* slot 0 */
     if (!(d2s_dbg() & DBG_NOFX)) window_debris_draw();
+    d2s_draw_slot(1);
     vehicle_lights_draw(ent(13));         /* slot 1 */
     dust_cloud_draw(1);
     panel_dust_draw(1);
@@ -1834,11 +2030,13 @@ void dt_draw(int live)
     sign_draw();
     glows_draw(NULL);
     glows_draw(ent(10));
+    d2s_draw_slot(3);
     panel_dust_draw(0);                   /* slot 3 */
     dust_cloud_draw(0);
     window_smoke_draw(0);
     d2s_w = s_stage;
     if (s_fx_ok) d2s_fx_sfx_draw(&s_fx, 0);
+    d2s_draw_slot(-1);
     d2s_set_blend(0x302, 0x303);
     d2s_pop_matrix();
 }

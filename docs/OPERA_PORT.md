@@ -550,3 +550,11 @@ Every plate below ends with "doa3-recomp: <plan>". The program was saved.
   (`BurningOpera_Init` / `_UpdateAndDraw` / `_Lifecycle`, `Opera_Init` /
   `_UpdateAndDraw` / `_Lifecycle`), `Opera_PackStateBits` 0x1F03E0 and
   `Opera_UnpackStateBits` 0x1F8B00.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * The floor's mirror target, 256 x 256 (in `op2_late`, see below).
+* **Bloom**: Opera (0x0B) only: DOA2U's {div 3, threshold 0, TFACTOR 0.43}, slot 5 (0x1FB4E0, Init 0x1FB96B). Written in `op2_late`, but **not wired**: the stage's `k_g` row in d2s.c has no `late`, so neither the bloom nor anything else in `op_late` / `op2_late` (reflection, faded objects, flames) is drawn.

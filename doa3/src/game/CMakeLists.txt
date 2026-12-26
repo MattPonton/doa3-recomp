@@ -242,6 +242,8 @@ set(GAME_SOURCES
     recomp/d2s_fx_shake.c
     recomp/d2s_fx_rumble.c   # rollback.490: DOA2U's rumble patterns
     recomp/d2s_tiers.c
+    recomp/d2s_vault.c       # DOA2U's vault over a post (splat row 9)
+    recomp/d2s_tumble.c      # DOA2U's stair tumble
     recomp/yozakura.c        # DOA2 Ultimate Yozakura as stage 0x58 (rollback.480)
     recomp/kokuan.c          # DOA2 Ultimate Koku An as stage 0x57 (rollback.480)
     recomp/aquarium.c        # DOA2 Ultimate Aquarium as stage 0x4E (rollback.486)
@@ -255,6 +257,7 @@ set(GAME_SOURCES
     recomp/rayhouse.c        # DOA2 Ultimate Ray House as stage 0x56 (rollback.486)
     recomp/shrine.c
     recomp/safari.c
+    recomp/safari_actors.c
     recomp/prairie.c
     recomp/greatwall.c
     recomp/suspbridge.c
@@ -335,8 +338,8 @@ if(MSVC)
     # Generated/recompiled code is mechanical: silence its warnings, and allow
     # the huge translation units (/bigobj).
     set_source_files_properties(${RECOMP_GEN_SOURCES} ${ROLLBACK_TASK_SOURCE} recomp/recomp_manual.c
-        recomp/recomp_dsound.c recomp/d2s.c recomp/d2s_deform.c recomp/d2s_mirror.c recomp/d2s_audio.c recomp/d2s_fx_curves.c recomp/d2s_fx_texanim.c recomp/d2s_fx_wind.c recomp/d2s_fx_stagefx.c recomp/d2s_fx_lensflare.c recomp/d2s_fx_water.c recomp/d2s_fx_shimmer.c recomp/d2s_fx_morph.c recomp/d2s_fx_emitter.c recomp/d2s_fx_motion.c recomp/d2s_fx_spray.c recomp/d2s_fx_shake.c recomp/d2s_fx_rumble.c recomp/d2s_tiers.c recomp/yozakura.c recomp/kokuan.c
-        recomp/aquarium.c recomp/biolab.c recomp/buraizenin.c recomp/cyclotron.c recomp/dangerzone.c recomp/downtown.c recomp/island.c recomp/miyama.c recomp/rayhouse.c recomp/shrine.c recomp/safari.c recomp/prairie.c recomp/greatwall.c recomp/suspbridge.c recomp/crimson.c recomp/demonschurch.c recomp/dragonhill.c recomp/whitestorm.c recomp/opera.c recomp/aerialgardens.c
+        recomp/recomp_dsound.c recomp/d2s.c recomp/d2s_deform.c recomp/d2s_mirror.c recomp/d2s_audio.c recomp/d2s_fx_curves.c recomp/d2s_fx_texanim.c recomp/d2s_fx_wind.c recomp/d2s_fx_stagefx.c recomp/d2s_fx_lensflare.c recomp/d2s_fx_water.c recomp/d2s_fx_shimmer.c recomp/d2s_fx_morph.c recomp/d2s_fx_emitter.c recomp/d2s_fx_motion.c recomp/d2s_fx_spray.c recomp/d2s_fx_shake.c recomp/d2s_fx_rumble.c recomp/d2s_tiers.c recomp/d2s_vault.c recomp/d2s_tumble.c recomp/yozakura.c recomp/kokuan.c
+        recomp/aquarium.c recomp/biolab.c recomp/buraizenin.c recomp/cyclotron.c recomp/dangerzone.c recomp/downtown.c recomp/island.c recomp/miyama.c recomp/rayhouse.c recomp/shrine.c recomp/safari.c recomp/safari_actors.c recomp/prairie.c recomp/greatwall.c recomp/suspbridge.c recomp/crimson.c recomp/demonschurch.c recomp/dragonhill.c recomp/whitestorm.c recomp/opera.c recomp/aerialgardens.c
         PROPERTIES COMPILE_FLAGS "/w /bigobj")
     # NV2A emulation (from xemu) — silence its warnings too.
     set_source_files_properties(${NV2A_SOURCES} PROPERTIES COMPILE_FLAGS "/w")

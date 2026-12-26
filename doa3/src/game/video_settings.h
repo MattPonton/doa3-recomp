@@ -70,8 +70,9 @@ int  video_get_movie_full_range(void);
 void video_set_movie_full_range(int on);
 
 /* Reflection resolution (rollback.188): 1 = the Xbox's own size (default),
- * 2, 4 or 8 times it, for the render-to-texture passes smaller than the
- * frame (the stage reflections and shadows). Applied as each pass renders. */
+ * 2, 4 or 8 times it, for every offscreen buffer and screen pass (stage
+ * reflections, shadows, the DOA2U stages' bloom and shimmer), whatever its
+ * width (d3d8_OffscreenScaledSize). Applied as each pass renders. */
 int  video_get_reflection_scale(void);
 void video_set_reflection_scale(int scale);
 

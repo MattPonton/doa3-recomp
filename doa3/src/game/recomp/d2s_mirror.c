@@ -34,10 +34,8 @@
  * LIGHTING and SPECULARENABLE are DOA3's 0x1EB0B8 / 0x1EB0E0 / 0x1EB0E4, as
  * DOA3's water pass writes them.
  *
- * Targets: the host sizes a guest target 512 or more wide to the back
- * buffer and scales smaller ones by ReflectionResolution; a mirror's target
- * is registered (nv2a_scaled_target) so the setting applies whatever its
- * size (DOA2U's floor target is 512 x 256). */
+ * Targets: the host scales every guest target by ReflectionResolution,
+ * whatever its size (DOA2U's floor target is 512 x 256). */
 #define RECOMP_GENERATED_CODE
 #include "recomp_types.h"
 #include "gen/recomp_funcs.h"
@@ -50,7 +48,6 @@
 
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
-void nv2a_scaled_target(uint32_t coff);
 
 #define A_VIEW        0x598B30u
 #define A_PROJ        0x5A2680u
@@ -153,7 +150,6 @@ static int mirror_bind(D2SMirror *m)
         PUSH32(esp, w * 4u); PUSH32(esp, (bits + w * h * 4u) & 0x07FFFFFFu); PUSH32(esp, m->hdr + 0x20u);
         PUSH32(esp, 0x2Eu); PUSH32(esp, h); PUSH32(esp, w);
         PUSH32(esp, 0); sub_001F1193();
-        nv2a_scaled_target(bits & 0x07FFFFFFu);
     }
     m->bound = 1;
     return 1;
@@ -280,7 +276,13 @@ void d2s_mirror_begin(D2SMirror *m, float y, uint32_t clear, int kind)
     PUSH32(esp, m->g + G_DS); PUSH32(esp, 0); sub_001DD210();               /* GetDepthStencilSurface */
     PUSH32(esp, m->g + G_SURF); PUSH32(esp, 0); PUSH32(esp, m->hdr);
     PUSH32(esp, 0); sub_001E0520();                                         /* GetSurfaceLevel(target, 0) */
-    if (!MEM32(m->g + G_SURF)) return;
+    if (!MEM32(m->g + G_SURF)) {
+        if (MEM32(m->g + G_RT)) { PUSH32(esp, MEM32(m->g + G_RT)); PUSH32(esp, 0); sub_001E08B0(); MEM32(m->g + G_RT) = 0; }
+        if (MEM32(m->g + G_DS)) { PUSH32(esp, MEM32(m->g + G_DS)); PUSH32(esp, 0); sub_001E08B0(); MEM32(m->g + G_DS) = 0; }
+        m->bound = 0;
+        queues_back();
+        return;
+    }
     PUSH32(esp, m->hdr + 0x20u); PUSH32(esp, MEM32(m->g + G_SURF));
     PUSH32(esp, 0); sub_001DC8E0();                                         /* SetRenderTarget(target, its depth) */
     PUSH32(esp, MEM32(m->g + G_SURF)); PUSH32(esp, 0); sub_001E08B0();      /* Release */
@@ -454,13 +456,16 @@ void d2s_mirror_object(uint32_t obj, const D2SMat *world)
  * the host (nv2a_pgraph_d3d11.c) this is DOA2U's floor program: its o[0].w
  * is w, not 1/w (an older XDK epilogue), and stage 0 is 2D-projective,
  * (s, t) / q divided per pixel with q in T1 (2026-12-10). */
+static int s_floor_on;
 void d2s_mirror_floor_begin(const D2SMirror *m, uint32_t vsh, const D2SMat *world, float alpha)
 {
     static const float bias[16] = { 0.5f, 0, 0, 0, 0, -0.5f, 0, 0, 0, 0, 16777215.0f, 0, 0.5f, 0.5f, 0, 1 };
     float a[16];
     int st;
-    if (!mirror_live(m)) return;
+    s_floor_on = 0;
+    if (!mirror_live(m) || !vsh) return;
     save_states();
+    s_floor_on = 1;
     PUSH32(esp, vsh); PUSH32(esp, 0); sub_001E0310();                       /* SetVertexShader */
     PUSH32(esp, 0); PUSH32(esp, 0); sub_001E1680();                         /* SetPixelShader(0) */
     wvp(world, m->saved_view, 1, a); vs_matrix(m, 0, a);
@@ -510,7 +515,7 @@ void d2s_mirror_floor_begin(const D2SMirror *m, uint32_t vsh, const D2SMat *worl
 static int s_mask_on;
 void d2s_mirror_floor_mask(uint32_t tex)
 {
-    if (!tex) return;
+    if (!s_floor_on || !tex) return;
     set_texture(1, tex);
     MEM32(A_DIRTY) |= 0x802u;
     MEM32(TSS(1, TSS_COP)) = 2; MEM32(TSS(1, TSS_CA1)) = 1; MEM32(TSS(1, TSS_CA2)) = 1;
@@ -523,6 +528,8 @@ void d2s_mirror_floor_mask(uint32_t tex)
 /* 0x27AA70 */
 void d2s_mirror_floor_end(void)
 {
+    if (!s_floor_on) return;
+    s_floor_on = 0;
     if (s_mask_on) {
         s_mask_on = 0;
         MEM32(A_DIRTY) |= 0x2u;
@@ -591,4 +598,269 @@ void d2s_mirror_water(const D2SMirror *m, uint32_t vsh, uint32_t obj, const D2SM
     d2s_set_rs(0x40100, 0xAF000000u);
     MEM32(RS_FOG) = 1; MEM32(A_DIRTY) |= 0x3200u;
     restore_states();
+}
+
+/* ═══ 2026-12-20: DOA2U's reflective water (DOA2.xbe 0x26BD20-0x26D7C0) ═══
+ * Aerial Gardens' pond and basin (objects 0x95 / 0x8D), Great Wall's and
+ * Safari's water: a surface bump-mapped by an animated V8U8 map that takes
+ * both the scene mirrored about its plane and an environment map.
+ *   0x26BD20 (load): the stage's textures ids[0] (the environment) and
+ *     ids[1..17] (the bump frames, as V8U8 over their texels); the vertex
+ *     shader (declaration 0x7ADF24, program 0x7ADD80); the pixel shader, a
+ *     D3DPIXELSHADERDEF built on the stack (below, k_psdef).
+ *   0x26D610 (load): the target (params 14 / 15, 256 x 256 A8R8G8B8 with a
+ *     LIN_D24S8 depth) and the parameter block; 0x26C070 the block alone.
+ *   0x26C140 (frame): the bump matrices, a scale (params 0 / 2) times the
+ *     camera's yaw (times 0.5, 1 on stage 1), and the bump frame (one in 17,
+ *     each held params[4] ticks).
+ *   0x26D3E0 (frame): the scene through the mirrored camera (0x26C2E0, the
+ *     eye and target mirrored about y = the plane, roll negated: what
+ *     d2s_mirror_begin computes) into the target: the stage's callback,
+ *     then the fighters (0x5B9C0) when asked. DOA2U skips it on frames that
+ *     are not a multiple of params[3] while both fighters move; it is drawn
+ *     every frame here.
+ *   0x26C980 + DrawEffectObject + 0x26CFE0 (frame): the surface.
+ * The draw states are 0x26C980's: stage 0 the bump frame (wrap), 1 the
+ * target and 3 the environment (clamped), both BUMPENVMAP by stage 0 with
+ * the matrices; TFACTOR 0x46000000, blend SRCALPHA / INVSRCALPHA, alpha
+ * GREATER, z bias 1, z writes, no cull, fog off. The host draws it through
+ * marker 0xB6 (nv_bump_draw): four texture coordinates, the specular, the
+ * combiners with the BUMPENV stages. */
+#define D2S_SCRATCH_RWATER 0u   /* its target: its stages have no floor mirror (Aerial Gardens' upper xpr leaves 1.2 MB, 0x200000 was past it) */
+#define RW_PS     0x000u   /* the pixel shader object (0xFC) */
+#define RW_MATL   0x100u   /* a zero material (0x44) */
+#define RW_BUMP   0x180u   /* 17 texture headers, 0x14 each */
+#define RW_SIZE   0x400u
+#define RW_LIST_SIZE 0x40000u
+#define RW_OBJ_ROOM  0x400u
+#define A_LIST_END   0xB58A78u
+void sub_00180730_gen(void);
+static const uint32_t k_psdef[60] = {   /* 0x26BD20's D3DPIXELSHADERDEF */
+    0x00000000u, 0x1D1D1010u, 0xDDDD1010u, 0xDDDD1010u, 0x00000000u, 0x00000000u, 0xDBD41010u, 0x00000000u,   /* alpha inputs */
+    0x130C0300u, 0x00001C80u,                                                                                /* final ABCD, EFG */
+    0, 0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0, 0,                                                          /* constants 0, 1 */
+    0x00000000u, 0x000000D0u, 0x000000D0u, 0x000000D0u, 0x00000000u, 0x00000000u, 0x000000C0u, 0x00000000u,   /* alpha outputs */
+    0x444B0000u, 0x0D0D0000u, 0xCDCD0000u, 0xC5D90000u, 0x9D208C20u, 0xDBC9200Cu, 0x00000000u, 0x00000000u,   /* RGB inputs */
+    0, 0, 0,                                                                                                 /* compare, final constants */
+    0x000820D0u, 0x000000D0u, 0x000000D0u, 0x000000C0u, 0x00000C00u, 0x00000C00u, 0x00000000u, 0x00000000u,   /* RGB outputs */
+    0x00011107u, 0x000300C1u, 0, 0, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x000001FFu                                     /* count, texture modes, ..., constants' use */
+};
+static uint32_t s_rw_list;
+static float rw_atan2(float y, float x) { return atan2f(y, x); }
+
+/* StageFx_InitParamBlockDefaults 0x14F0E0 */
+void d2s_rwater_defaults(D2SRWaterParams *p)
+{
+    memset(p, 0, sizeof *p);
+    p->scale[0] = 0.1f; p->scale[1] = 0.015f; p->scale[2] = 0.5f;
+    p->every = 2; p->hold = 1;
+    p->c16[0] = 0.2f; p->c16[1] = 0.5f; p->c16[2] = 0.5f; p->c16[3] = 1.0f;
+    p->light[0] = 0.67f; p->light[1] = 0.61f; p->light[2] = -0.43f; p->light[3] = 32.0f;
+    p->lw = 8; p->lh = 8;
+}
+
+int d2s_rwater_create(D2SRWater *w, const D2SRWaterParams *p)
+{
+    memset(w, 0, sizeof *w);
+    w->p = *p;
+    if (!d2s_mirror_create(&w->m, p->lw, p->lh)) return 0;
+    w->m.off = D2S_SCRATCH_RWATER;
+    w->g = xbox_HeapAllocHigh(RW_SIZE, 16);
+    if (!s_rw_list) s_rw_list = xbox_HeapAllocHigh(RW_LIST_SIZE, 16);
+    if (!w->g || !s_rw_list) { w->m.hdr = 0; return 0; }
+    memset((void *)XBOX_PTR(w->g), 0, RW_SIZE);
+    /* D3DDevice_CreatePixelShader (0x349490): {1, 1, &def, def} */
+    MEM32(w->g + RW_PS) = 1; MEM32(w->g + RW_PS + 4u) = 1; MEM32(w->g + RW_PS + 8u) = w->g + RW_PS + 0xCu;
+    memcpy((void *)XBOX_PTR(w->g + RW_PS + 0xCu), k_psdef, sizeof k_psdef);
+    w->vsh = d2s_vsh_create(0x7ADF24u, 20u, 0x7ADD80u);
+    w->ok = w->vsh != 0;
+    return w->ok;
+}
+
+/* 0x26C070: a new parameter block (the plane, the refresh) */
+void d2s_rwater_params(D2SRWater *w, const D2SRWaterParams *p) { w->p = *p; }
+
+/* 0x26BD20's textures, from the drawn slot (once its textures are there) */
+static int rw_textures(D2SRWater *w)
+{
+    uint32_t i;
+    unsigned slot = MEM8(0xC59865u) & 1u, ep = d2s_slot_epoch(slot);
+    if (w->tex_ok && w->tex_slot == slot && w->tex_epoch == ep) return w->tex_ok > 0;
+    w->tex_slot = slot; w->tex_epoch = ep;
+    w->tex_ok = -1;
+    w->env = d2s_tex_at(w->p.tex[0]);
+    if (!w->env) return 0;
+    for (i = 0; i < 17; i++) {
+        uint32_t t = d2s_tex_at(w->p.tex[1 + i]), f;
+        if (!t) return 0;
+        f = MEM32(t + 12u);
+        d2s_make_texture(w->g + RW_BUMP + i * 0x14u, MEM32(t + 4u), 0x28u, (f >> 20) & 0xFu, (f >> 24) & 0xFu);
+    }
+    if (d2s_test()) {
+        uint32_t t = d2s_tex_at(w->p.tex[1]);
+        fprintf(stderr, "[RWATER] textures: environment %u (format %08X), bump frames %u.. (source format %08X); target %ux%u, shader %08X\n",
+                w->p.tex[0], MEM32(w->env + 12u), w->p.tex[1], t ? MEM32(t + 12u) : 0u, w->m.w, w->m.h, w->vsh);
+        fflush(stderr);
+    }
+    w->tex_ok = 1;
+    return 1;
+}
+void d2s_rwater_reload(D2SRWater *w) { w->tex_ok = 0; }
+
+/* 0x26C140, once a live frame */
+void d2s_rwater_step(D2SRWater *w, int live)
+{
+    float d[3], l, a, c, s;
+    if (!live) return;
+    w->tick++;
+    d[0] = d2s_target[0] - d2s_eye[0]; d[1] = d2s_target[1] - d2s_eye[1]; d[2] = d2s_target[2] - d2s_eye[2];
+    l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (l > 1e-6f) { d[0] /= l; d[2] /= l; }
+    a = rw_atan2(d[2], -d[0]) - 1.5707964f;
+    c = cosf(a); s = sinf(a);
+    /* S(scale) * RotationZ(a) (* Scaling(0.5, 1, 1) on stage 1): m11, m12, m21, m22 */
+    w->bm1[0] = w->p.scale[0] * c * 0.5f; w->bm1[1] = w->p.scale[0] * s;
+    w->bm1[2] = -w->p.scale[0] * s * 0.5f; w->bm1[3] = w->p.scale[0] * c;
+    w->bm3[0] = w->p.scale[2] * c; w->bm3[1] = w->p.scale[2] * s;
+    w->bm3[2] = -w->p.scale[2] * s; w->bm3[3] = w->p.scale[2] * c;
+    w->frame = (unsigned)((w->tick / (w->p.hold ? w->p.hold : 1u)) % 17u);
+}
+
+/* 0x26D3E0: the mirrored scene into the target. `scene` draws the stage's
+ * part (d2s_rwater_put per object); `fighters` the fighters too. */
+void d2s_rwater_put(uint32_t obj)
+{
+    if (!obj || MEM32(A_LIST_END) + RW_OBJ_ROOM > s_rw_list + RW_LIST_SIZE) return;
+    d2s_w_apply();
+    d2s_draw_object(obj, 1.0f);
+}
+void d2s_rwater_reflect(D2SRWater *w, void (*scene)(void), int fighters)
+{
+    uint32_t saved_end, end;
+    if (!w->ok || !rw_textures(w)) return;
+    d2s_mirror_begin(&w->m, w->p.y, 0, D2S_MIRROR_FLOOR);
+    if (d2s_test()) {
+        static unsigned s_n;
+        if ((s_n++ % 600u) == 0) {
+            fprintf(stderr, "[RWATER] reflect: on %d, bound %d, bits %08X, scratch %08X (need %u, room %u)\n",
+                    w->m.on, w->m.bound, w->m.bits, d2s_slot_scratch(w->m.off, w->m.need), w->m.need, d2s_slot_room());
+            fflush(stderr);
+        }
+    }
+    if (w->m.on) {
+        if (fighters) d2s_mirror_fighters(&w->m, s_rw_list);
+        d2s_set_blend(0x302, 0x303);
+        saved_end = MEM32(A_LIST_END);
+        MEM32(A_LIST_END) = s_rw_list;
+        if (scene) scene();
+        end = MEM32(A_LIST_END);
+        MEM32(A_LIST_END) = saved_end;
+        if (end != s_rw_list) {
+            PUSH32(esp, end);
+            eax = s_rw_list;
+            PUSH32(esp, 0); sub_00180730_gen();
+            esp += 4;
+        }
+        d2s_set_blend(0x302, 0x303);
+    }
+    d2s_mirror_end(&w->m);
+}
+
+static void rw_tss(uint32_t st, uint32_t addr, uint32_t aniso)
+{
+    MEM32(TSS(st, TSS_ADDRU)) = addr; MEM32(TSS(st, TSS_ADDRV)) = addr;
+    MEM32(TSS(st, TSS_MAG)) = 2; MEM32(TSS(st, TSS_MIN)) = 2;
+    MEM32(TSS(st, 5)) = st == 0 ? 2u : 0u;   /* MIPFILTER */
+    if (aniso) MEM32(TSS(st, 8)) = aniso;    /* MAXANISOTROPY */
+    MEM32(A_DIRTY) |= 1u << st;
+}
+static void rw_bump(uint32_t st, const float *m)
+{
+    /* SetTextureState_BumpEnv(stage, 0x16 / 0x17 / 0x19 / 0x18): m11, m12,
+     * m21, m22 as 0x26C980 writes them */
+    static const uint32_t type[4] = { 0x16u, 0x17u, 0x19u, 0x18u };
+    int k;
+    for (k = 0; k < 4; k++) {
+        uint32_t v; memcpy(&v, &m[k], 4);
+        PUSH32(esp, v); PUSH32(esp, type[k]); PUSH32(esp, st); PUSH32(esp, 0); sub_001DE700();
+    }
+}
+
+/* 0x26C980 + DrawEffectObject(obj) + 0x26CFE0 */
+void d2s_rwater_draw(D2SRWater *w, uint32_t obj, const D2SMat *world) { d2s_rwater_draw_on(w, &w->m, obj, world, NULL); }
+void d2s_rwater_draw_on(D2SRWater *w, const D2SMirror *target, uint32_t obj, const D2SMat *world, const float *c17)
+{
+    float a[16], L[3], l;
+    uint32_t st;
+    if (!w->ok || !obj || !rw_textures(w) || !mirror_live(target)) {
+        if (d2s_test()) {
+            static unsigned s_n;
+            if ((s_n++ % 600u) == 0) {
+                fprintf(stderr, "[RWATER] surface %08X not drawn: ok %d, live %d\n", obj, w->ok, mirror_live(target));
+                fflush(stderr);
+            }
+        }
+        return;
+    }
+    save_states();
+    PUSH32(esp, w->vsh); PUSH32(esp, 0); sub_001E0310();                     /* SetVertexShader */
+    PUSH32(esp, w->g + RW_PS); PUSH32(esp, 0); sub_001E1680();               /* SetPixelShader */
+    mm((const float *)XBOX_PTR(A_VIEW), (const float *)XBOX_PTR(A_PROJ), a); vs_matrix(&w->m, 0, a);   /* c0-c3 (V P)^T */
+    vs_matrix(&w->m, 4, world->m);                                          /* c4-c7 W^T */
+    vs_vec(&w->m, 14, 255.0f, 255.0f, 1.0f, 1.0f);
+    vs_vec(&w->m, 15, 1.0f, -1.0f, -1.0f, 0.5f);
+    vs_vec(&w->m, 16, w->p.c16[0], w->p.c16[1], w->p.c16[2], w->p.c16[3]);
+    if (c17) vs_vec(&w->m, 17, c17[0], c17[1], c17[2], c17[3]);
+    else vs_vec(&w->m, 17, d2s_eye[0], d2s_eye[1], d2s_eye[2], 0.5f);
+    vs_vec(&w->m, 18, -0.0016540037f, 1.0396956f, 0.0f, 0.0f);
+    L[0] = w->p.light[0]; L[1] = w->p.light[1]; L[2] = w->p.light[2];
+    l = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+    if (l > 1e-6f) { L[0] /= l; L[1] /= l; L[2] /= l; }
+    vs_vec(&w->m, 94, -L[0] * 0.5f + 0.5f, L[2] * 0.5f + 0.5f, L[1] * 0.5f + 0.5f, 0.49699998f);
+    vs_vec(&w->m, 95, L[0], L[1], L[2], w->p.light[3]);
+    PUSH32(esp, 1); PUSH32(esp, 0); sub_001DE390();                          /* ZBias 1 */
+    rs(0x40304, 0x1EB05Cu, 1);
+    rs(0x4033C, 0x1EB058u, 0x204);
+    PUSH32(esp, 0x46000000u); PUSH32(esp, 0); sub_001DE240();                /* TFACTOR */
+    memset((void *)XBOX_PTR(w->g + RW_MATL), 0, 0x44);
+    PUSH32(esp, w->g + RW_MATL); PUSH32(esp, 0); sub_001DC530();             /* SetMaterial(0s) */
+    set_texture(0, w->g + RW_BUMP + (uint32_t)w->frame * 0x14u);
+    rw_tss(0, 1, 4);
+    set_texture(1, target->hdr);
+    rw_tss(1, 3, 0);
+    rw_bump(1, w->bm1);
+    set_texture(2, 0);
+    set_texture(3, w->env);
+    rw_tss(3, 3, 0);
+    rw_bump(3, w->bm3);
+    MEM32(A_DIRTY) |= 0x3A00u;
+    MEM32(RS_FOG) = 0;
+    rs(0x40358, 0x1EB07Cu, 0x01010101u);
+    rs(0x4035C, 0x1EB070u, 1);
+    PUSH32(esp, 0); PUSH32(esp, 0); sub_001DE150();                          /* CullMode none */
+    rs(0x40350, D3S(0x355388u), 0x8006);
+    d2s_set_blend(0x302, 0x303);
+    for (st = 0; st < 4; st++) {
+        PUSH32(esp, st); PUSH32(esp, st); PUSH32(esp, 0); sub_001DE5E0();     /* TexCoordIndex(st, st) */
+        MEM32(0x1EADC4u + st * 0x80u) = st;
+    }
+    MEM32(A_DIRTY) |= 0x40Fu;
+    d2s_set_rs(0x40100, 0xB6000001u);
+    d2s_mirror_object(obj, world);
+    d2s_set_rs(0x40100, 0xB6000000u);
+    /* 0x26CFE0 */
+    PUSH32(esp, 0); PUSH32(esp, 0); sub_001E1680();                          /* SetPixelShader(0) */
+    PUSH32(esp, 0); PUSH32(esp, 0); sub_001DE390();                          /* ZBias 0 */
+    { static const float z[4] = { 0, 0, 0, 0 }; rw_bump(1, z); rw_bump(3, z); }
+    for (st = 0; st < 4; st++) { MEM32(TSS(st, TSS_ADDRU)) = 1; MEM32(TSS(st, TSS_ADDRV)) = 1; MEM32(TSS(st, 5)) = 0; }
+    MEM32(RS_FOG) = 1; MEM32(A_DIRTY) |= 0x3A0Fu;
+    restore_states();
+    if (d2s_test()) {
+        static unsigned s_n;
+        if ((s_n++ % 600u) == 0) {
+            fprintf(stderr, "[RWATER] surface %08X drawn: plane %.3f, bump frame %u, matrix 1 {%.4f %.4f %.4f %.4f}\n",
+                    obj, w->p.y, w->frame, w->bm1[0], w->bm1[1], w->bm1[2], w->bm1[3]);
+            fflush(stderr);
+        }
+    }
 }

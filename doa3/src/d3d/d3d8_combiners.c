@@ -528,6 +528,7 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
     EMIT("    uint   alpha_func;\n");
     EMIT("    uint   alpha_test_enable;\n");
     EMIT("    uint   fog_enable;\n");
+    EMIT("    float4 bumpmat[4];\n");   /* 2026-12-20: BUMPENV stages */
     EMIT("};\n\n");
 
     /* ---- Input structure ---- */
@@ -568,6 +569,14 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
         } else if (state->tex_mode[i] == NV2A_TEXMODE_3D) {
             EMIT("    float4 r_t%d = tex%d.Sample(samp%d, float3(input.tc%d, 0));\n",
                  i, i, i, i);
+        } else if (state->tex_mode[i] == NV2A_TEXMODE_BUMPENV && i > 0) {
+            /* NV2A BUMPENVMAP (xemu psh.c): (du, dv) the input texture's
+             * signed .rg, offset M * (du, dv) with M's columns (00, 01) and
+             * (10, 11) as the hardware takes BUMP_ENV_MAT */
+            unsigned src = state->bump_src[i] < (DWORD)i ? (unsigned)state->bump_src[i] : 0u;
+            EMIT("    float2 dsdt%d = r_t%u.rg;\n", i, src);
+            EMIT("    float4 r_t%d = tex%d.Sample(samp%d, input.tc%d + float2(bumpmat[%d].x * dsdt%d.x + bumpmat[%d].z * dsdt%d.y, bumpmat[%d].y * dsdt%d.x + bumpmat[%d].w * dsdt%d.y));\n",
+                 i, i, i, i, i, i, i, i, i, i, i, i);
         } else if (i == 0 && state->t0_proj) {
             /* 2D projective: (s, t) / q, q in T1's v (t0_proj 1) or q = the
              * clip w, SV_Position.w in a D3D11 pixel shader (t0_proj 2) */
@@ -660,10 +669,14 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
         if (rgb_out->ab_dst != NV2A_REG_ZERO) {
             EMIT("        %s.rgb = %sab_rgb%s;\n",
                  reg_name(rgb_out->ab_dst), omp, oms);
+            if (rgb_out->ab_blue_alpha)   /* AB_BLUE_TO_ALPHA (xemu psh.c) */
+                EMIT("        %s.a = %s.b;\n", reg_name(rgb_out->ab_dst), reg_name(rgb_out->ab_dst));
         }
         if (rgb_out->cd_dst != NV2A_REG_ZERO) {
             EMIT("        %s.rgb = %scd_rgb%s;\n",
                  reg_name(rgb_out->cd_dst), omp, oms);
+            if (rgb_out->cd_blue_alpha)
+                EMIT("        %s.a = %s.b;\n", reg_name(rgb_out->cd_dst), reg_name(rgb_out->cd_dst));
         }
         if (rgb_out->sum_dst != NV2A_REG_ZERO) {
             EMIT("        %s.rgb = %ssum_rgb%s;\n",
@@ -808,6 +821,12 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
     EMIT("        if (!alpha_pass) discard;\n");
     EMIT("    }\n\n");
 
+    if (state->debug_out == 1) EMIT("    result = float4(r_t1.rgb, 1);\n");
+    else if (state->debug_out == 2) EMIT("    result = float4(r_t3.rgb, 1);\n");
+    else if (state->debug_out == 3) EMIT("    result = float4(result.aaa, 1);\n");
+    else if (state->debug_out == 4) EMIT("    result = float4(r_r0.rgb, 1);\n");
+    else if (state->debug_out == 5) EMIT("    result = float4(r_t0.rg * 0.5 + 0.5, 0, 1);\n");
+    else if (state->debug_out == 6) EMIT("    result = float4(r_t1.aaa, 1);\n");
     EMIT("    return result;\n");
     EMIT("}\n");
 
@@ -1051,6 +1070,12 @@ void d3d8_combiners_restore_private(const D3D8CombinerImage *s)
     g_combiner_state=s->state;g_direct_state=s->direct;
     /* prepare_draw always binds the chosen shader and uploads its constants. */
 }
+static float g_bumpmat[NV2A_MAX_TEXTURES][4];
+void d3d8_combiners_set_bumpmat(const float m[NV2A_MAX_TEXTURES][4])
+{
+    if (m) memcpy(g_bumpmat, m, sizeof g_bumpmat);
+    else memset(g_bumpmat, 0, sizeof g_bumpmat);
+}
 void d3d8_combiners_set_direct(const NV2ACombinerState *st)
 {
     if (st) { memcpy(&g_direct_state, st, sizeof g_direct_state); g_direct_on = TRUE; }
@@ -1124,6 +1149,7 @@ BOOL d3d8_combiners_prepare_draw(void)
     consts.alpha_func = rs[D3DRS_ALPHAFUNC];
     consts.alpha_test_enable = rs[D3DRS_ALPHATESTENABLE] ? 1 : 0;
     consts.fog_enable = (!g_direct_on && rs[D3DRS_FOGENABLE]) ? 1 : 0;
+    memcpy(consts.bumpmat, g_bumpmat, sizeof consts.bumpmat);
 
     if (!g_last_consts_valid || memcmp(&consts, &g_last_consts, sizeof consts)) {
         g_last_consts_valid = 0;

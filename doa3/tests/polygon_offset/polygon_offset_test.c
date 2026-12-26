@@ -26,7 +26,7 @@ static struct { uint32_t surface_clip_v, surface_fmt, draw_mode; } g_pg;
 static uint32_t regs[0x800];
 #define NVREG(m) regs[(m) >> 2]
 static unsigned height;
-static unsigned d3d8_GetBackbufferHeight(void) { return height; }
+UINT d3d8_GetTargetHeight(void) { return height; }   /* the target drawn into */
 static float u2f(uint32_t x) { float v; memcpy(&v, &x, 4); return v; }
 static void reg_float(unsigned reg, float f) { memcpy(&NVREG(reg), &f, 4); }
 #include "pgraph.h"

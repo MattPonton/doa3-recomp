@@ -11,6 +11,9 @@
 /* Great Wall: DOA2U 0x35 as DOA3 0x5C (D2S_GREATWALL) */
 int  gw_boot(void);
 void gw_draw(int live);
+void gw_late(void);                               /* extra effect 5: the lens flare */
 int  gw_surface(float x, float z);
+void gw_event(int f, int kind, int wall2u);
+void gw_replay(uint8_t *b, int play);
 
 #endif

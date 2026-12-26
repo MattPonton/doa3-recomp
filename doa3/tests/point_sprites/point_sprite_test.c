@@ -18,7 +18,7 @@ ID3D11DeviceContext *d3d8_GetD3D11Context(void) { return context; }
 const DWORD *d3d8_GetRenderStates(void) { return render_states; }
 #include "vertex.h"
 static struct {
-    struct { uint32_t offset, enabled; } tex[4];
+    struct { uint32_t offset, enabled, control0; } tex[4];
     uint32_t point_smooth, shader_prog, comb_control;
     uint32_t tss3_color, tss3_alpha;
     int tss3_valid;

@@ -176,8 +176,11 @@ static int camera_cut(void)
  * back wall z -10): behind one is outside the ground (DOA2U floor 15). */
 static int behind_wall(float x, float z) { return doa2u_stage_floor_type(D2S_AQUARIUM, 0, x, z) > 14; }
 
-/* the draw kinds (DrawObjectEx's routing rows 0x7B0288: 0x100 / 0x400 all
- * to the blended lists, 0x700 all drawn now) onto DOA3's */
+/* the draw kinds onto DOA3's: opaque there and then, blended to the last
+ * list (0x400, DrawObjectIfVisible). What DOA2U draws before the fighters'
+ * hair (DrawObjectEx 0x100 and 0x700) goes through d2s_draw_ex: queued last,
+ * the water, glass and light shafts were missing inside the hair's outline
+ * (2026-12-23) */
 static void put(uint32_t id, float a, int blended)
 {
     if (id >= 0x280u || a <= 0.0f) return;
@@ -612,7 +615,7 @@ static void jelly_draw(void)
         memcpy(&m.m[12], j->pos, 12);
         m.m[3] = m.m[7] = m.m[11] = 0.0f; m.m[15] = 1.0f;
         d2s_w = m;   /* DOA2U: the matrix as it is (world space) */
-        put(0x28, 1.0f, 1);   /* DrawObjectEx(0x700, 1) under SRCALPHA / ONE */
+        d2s_draw_ex(0x28, 0x700, 1.0f);   /* under SRCALPHA / ONE */
     }
     d2s_set_blend(0x302, 0x303);
 }
@@ -723,8 +726,8 @@ static void cables_draw(void)
  * cable's span the cable is kicked and record 0x1AC plays (emitter 0x371 at
  * (x, 2.72, z)); elsewhere on the back wall within |x| 4.5 record 0x1AD
  * (0x372), else 0x1AB. The sound is the core's splat SE (aq_splat_pick);
- * the cable kick is here, on DOA3's +0x40 edge. The KO replay plays
- * recorded frames back, so there the kicks come from aq_replay's bytes. */
+ * the cable kick is here, on DOA3's +0x40 edge. In the KO replay the
+ * cables take each played record's pose (aq_replay): nothing is kicked. */
 static int cable_at(float x)
 {
     if (x > -3.25f && x < -2.26f) return 3;
@@ -744,18 +747,14 @@ int aq_splat_pick(int f)
 }
 static uint8_t s_splat_prev[2];
 static uint8_t s_rp_prev[2];   /* aq_replay's own +0x40 edge (record side) */
-static uint8_t s_rp_pend[2];   /* a played frame's hit, taken by the next wall_hits */
 static void wall_hits(void)
 {
     int f;
     for (f = 0; f < 2; f++) {
         uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
         uint8_t v = MEM8(p + 0x40u);
-        if (d2s_replay()) {   /* the recorded hit (aq_replay), not the played-back state */
-            int c = ((s_rp_pend[f] >> 1) & 7) - 1;
-            if ((s_rp_pend[f] & 1) && c >= 0 && c < 4) cable_kick(c);
-            s_rp_pend[f] = 0;
-        } else if (v == 1 && s_splat_prev[f] != 1 && d2s_fighter_shown(f) && MEMF(p + 0xCu) < -9.0f) {
+        /* live fights only: a replay's cables are its records' (aq_replay) */
+        if (!d2s_replay() && v == 1 && s_splat_prev[f] != 1 && d2s_fighter_shown(f) && MEMF(p + 0xCu) < -9.0f) {
             int c = cable_at(MEMF(p + 4u));
             if (c >= 0) cable_kick(c);
         }
@@ -763,19 +762,51 @@ static void wall_hits(void)
     }
 }
 
-/* GuestStage.replay (Aquarium_ReplaySyncWallHits 0x225A70: DOA2U keeps the
- * fighters' WallSplatState in ReplayData +0x44). Saved after 0x104090, one
- * byte a fighter: 0 no hit this frame, else 1 | (cable + 1) << 1 |
- * (record - 0x1AA) << 4 (the record aq_splat_pick chose by the position).
- * Played after ReplayPlayFrame 0x99D00: the cable kick on the next wall_hits.
- * The record is carried for the sound, but the core keeps stage SEs off in
- * the KO replay (as DOA2U does), so only the cable uses it now. */
+/* ── the KO replay (GuestStage.replay, D2S_REPLAY_BYTES a record) ────────
+ * DOA2U (Aquarium_ReplaySyncWallHits 0x225A70, from Aquarium_Update
+ * 0x228AC0 before everything else) keeps the fighters' WallSplatState == 1
+ * as bits 0 / 1 of the record's +0x44 (ReplayDataPtr, battle states INTRO /
+ * FIGHT / KO) and in REPLAY forces WallSplatState 1 from the played record
+ * (DAT_008a7edc +0x44), so Aquarium_UpdateWallHitsAndCables 0x224EB0 kicks
+ * the cable again (with a fresh Random) and plays the hit's record; Update
+ * then puts the saved WallSplatState back. Nothing else of Aquarium's reads
+ * the replay (no time step, no seek flags 0x8A7BE1 / 0x8A7ED4), and its
+ * +0x87 (raised at the replay's start) only stops its three SEs (0x77ED40):
+ * Init runs from StageWorkReset 0x14C4A0 alone, on a slot change, so the
+ * fish, animals, jellyfish and the mover swim on through the replay and the
+ * cables go on from their KO swing.
+ * Here the record keeps the cables' pose itself, so the replay shows the
+ * fight's swing at every frame (STAGE_IMPORT_GUIDE rule 10): a swing from a
+ * hit before the replay's window, a hit and its kick in one record (the
+ * save runs after the update), a record played twice by the slowed replay
+ * and a rewind all just show the recorded pose; nothing is kicked in the
+ * replay. The Tag glass fade (+0x48) is kept too (DOA2U recomputes it from
+ * the partner flag 0x8A8C7C, which DOA3's replay may not carry). Bytes:
+ * 0-15 the cables' {s0, s1} x 32767 (int16), 16-19 the fade (float), 20
+ * 1 = written, 21 / 22 the fighters' hit that frame (0, else 1 | (cable +
+ * 1) << 1 | (record - 0x1AA) << 4, DOA2U's +0x44 bits with the cable and
+ * the record aq_splat_pick chose; for the log, the core keeps stage SEs off
+ * in replays). */
+static struct { uint8_t b[D2S_REPLAY_BYTES]; int fed; } s_rp;
+static int16_t q16(float v)
+{
+    v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+    return (int16_t)lrintf(v * 32767.0f);
+}
 void aq_replay(uint8_t *bytes, int play)
 {
-    int f;
+    int f, i;
     if (!s_ready) return;
-    for (f = 0; f < 2; f++) {
-        if (!play) {
+    if (!play) {
+        memset(bytes, 0, D2S_REPLAY_BYTES);
+        for (i = 0; i < 4; i++) {
+            int16_t s[2];
+            s[0] = q16(s_cab[i].s0); s[1] = q16(s_cab[i].s1);
+            memcpy(bytes + i * 4, s, 4);
+        }
+        memcpy(bytes + 16, &s_fade, 4);
+        bytes[20] = 1;
+        for (f = 0; f < 2; f++) {
             uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
             uint8_t v = MEM8(p + 0x40u), code = 0;
             if (v == 1 && s_rp_prev[f] != 1 && d2s_fighter_shown(f)) {
@@ -783,8 +814,40 @@ void aq_replay(uint8_t *bytes, int play)
                 code = (uint8_t)(1 | ((c + 1) << 1) | ((aq_splat_pick(f) - 0x1AA) << 4));
             }
             s_rp_prev[f] = v;
-            bytes[f] = code;
-        } else if (bytes[f]) s_rp_pend[f] = bytes[f];
+            bytes[21 + f] = code;
+        }
+        return;
+    }
+    if (!bytes[20]) return;
+    memcpy(s_rp.b, bytes, D2S_REPLAY_BYTES);
+    s_rp.fed = 1;
+}
+/* each draw of the replay, after Init and before the cables are drawn: the
+ * played record's pose and fade (a record played twice gives the same) */
+static void replay_apply(void)
+{
+    const uint8_t *b = s_rp.b;
+    int i;
+    if (!d2s_replay()) { s_rp.fed = 0; return; }
+    if (!s_rp.fed) return;
+    for (i = 0; i < 4; i++) {
+        int16_t s[2];
+        memcpy(s, b + i * 4, 4);
+        s_cab[i].s0 = (float)s[0] / 32767.0f;
+        s_cab[i].s1 = (float)s[1] / 32767.0f;
+        s_cab[i].v0 = s_cab[i].v1 = 0.0f;   /* after the replay the swing goes on from this pose */
+    }
+    memcpy(&s_fade, b + 16, 4);
+    if (!(s_fade >= 0.0f)) s_fade = 0.0f;
+    if (s_fade > 1.0f) s_fade = 1.0f;
+    if (d2s_test() && (b[21] || b[22])) {   /* testing: a recorded hit, once a record */
+        static uint8_t s_last[D2S_REPLAY_BYTES];
+        if (memcmp(s_last, b, D2S_REPLAY_BYTES)) {
+            fprintf(stderr, TAG " replay record: hits %02X %02X, cables %.2f %.2f / %.2f %.2f / %.2f %.2f / %.2f %.2f, fade %.2f\n",
+                    b[21], b[22], s_cab[0].s0, s_cab[0].s1, s_cab[1].s0, s_cab[1].s1, s_cab[2].s0, s_cab[2].s1, s_cab[3].s0, s_cab[3].s1, s_fade);
+            fflush(stderr);
+            memcpy(s_last, b, D2S_REPLAY_BYTES);
+        }
     }
 }
 
@@ -842,10 +905,10 @@ static void places_draw(int live)
             uint32_t id = (uint16_t)p->obj;
             switch (p->mode) {
             case 0: if (p->a < 1.0f) put(id, a, 1); else put(id, 1.0f, 0); break;   /* DrawOpaqueObject, or 3 */
-            case 1: put(id, a, 1); break;                                              /* DrawObjectEx 0x100 */
+            case 1: d2s_draw_ex(id, 0x100, a); break;                                  /* DrawObjectEx 0x100: before the hair */
             case 2: put(id, a, blended); break;                                        /* DrawObjectIfVisible */
             case 3: put(id, a, 1); break;                                              /* 0x400 */
-            case 4: put(id, a, blended); break;                                        /* 0x700: now */
+            case 4: d2s_draw_ex(id, 0x700, a); break;                                  /* 0x700: now */
             case 5: if (p->a < 1.0f) put(id, a, 1); else put(id, 1.0f, 0); break;   /* 0x288C00 0x702, or 0x400 */
             default: break;
             }
@@ -868,6 +931,7 @@ static void actors_load(void);
 static void mover_load(void);
 static int flyby(void);
 static void shimmer_init(void);
+static void aq_fx1(void);
 static void shimmer_step(void);
 
 /* Aquarium_Draw's entry 28 (object -1): the dynamic layer, under the
@@ -906,7 +970,7 @@ static void stage_init(void)
     mover_reset();
     shimmer_init();
     memset(s_splat_prev, 0, sizeof s_splat_prev);
-    memset(s_rp_prev, 0, sizeof s_rp_prev); memset(s_rp_pend, 0, sizeof s_rp_pend);
+    memset(s_rp_prev, 0, sizeof s_rp_prev);
     s_first = 1;
     if (d2s_test()) {
         int nf = 0, g;
@@ -936,7 +1000,7 @@ static void stage_update(void)
     texanim_update();
     uv_update();
     wall_hits();
-    cables_update();
+    if (!d2s_replay()) cables_update();   /* a replay's pose is its record's (replay_apply) */
     for (int i = 0; i < 5; i++) { s_kelp[i].a += 0x91; s_kelp[i].b += 0xDA; }
     groups_update();
     actors_update();
@@ -962,27 +1026,38 @@ void aq_draw(int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
     static uint32_t s_last_xpr;
-    int partner;
+    int partner, reset;
     if (!xpr || !s_ready) return;
     if (d2s_take_load(D2S_AQUARIUM)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
     if (xpr != s_last_xpr) stage_load();
-    if (d2s_take_reset(D2S_AQUARIUM) || xpr != s_last_xpr) { s_last_xpr = xpr; stage_init(); }
+    /* the KO replay's start raises the round reset (d2s.c replay_start,
+     * DOA2U's +0x87); Aquarium's +0x87 only stops its SEs (the core's
+     * se_reset does), DOA2U runs no Init there (aq_replay's note): taken, not
+     * run */
+    reset = d2s_take_reset(D2S_AQUARIUM);
+    if (reset && d2s_replay()) reset = 0;
+    if (reset || xpr != s_last_xpr) { s_last_xpr = xpr; stage_init(); }
+    replay_apply();   /* the KO replay: the played record's cables and fade */
     d2s_camera_update();
     d2s_push_matrix();
     d2s_m_copy_from_guest(&d2s_world, A_WORLD_MATRIX);
-    s_parity = !s_parity;   /* +0x44: the double buffers' frame */
-    /* the fade: down while a Tag partner is on screen in a fight with both
-     * fighters shown (no cutscene: DOA3's fight scene), else up 0.05 */
-    partner = MEM8(A_PARTNER2_SHOWN) || MEM8(A_PARTNER3_SHOWN);
-    if (partner && MEM8(A_TAG_MODE) && d2s_live_fight() && d2s_fighter_shown(0) && d2s_fighter_shown(1)) s_fade -= s_fade_speed;
-    else s_fade += 0.05f;
-    s_fade = s_fade > 1.0f ? 1.0f : s_fade < 0.0f ? 0.0f : s_fade;
+    if (live) {
+        s_parity = !s_parity;   /* +0x44: the double buffers' frame */
+        /* the fade: down while a Tag partner is on screen in a fight with both
+         * fighters shown (no cutscene: DOA3's fight scene), else up 0.05 */
+        partner = MEM8(A_PARTNER2_SHOWN) || MEM8(A_PARTNER3_SHOWN);
+        if (d2s_replay() && s_rp.fed) {}   /* the record's fade (replay_apply) */
+        else if (partner && MEM8(A_TAG_MODE) && d2s_live_fight() && d2s_fighter_shown(0) && d2s_fighter_shown(1)) s_fade -= s_fade_speed;
+        else s_fade += 0.05f;
+        s_fade = s_fade > 1.0f ? 1.0f : s_fade < 0.0f ? 0.0f : s_fade;
+    }
     d2s_w = d2s_world;
     d2s_w_translate(0.0f, 1.0f, 0.0f);
     s_stage = d2s_w;
     s_cut = camera_cut();
     if (live) stage_update();
     places_draw(live);
+    d2s_extra_effect(1, aq_fx1);
     if (d2s_test()) {
         static unsigned s_n;
         if (s_n++ % 600u == 0) {
@@ -999,9 +1074,9 @@ void aq_draw(int live)
 
 /* The extra effects after the fighters (DOA2U's slot 1,
  * Aquarium_DrawDepthOccluder 0x223B80; slots 0, 3, 5 are stubbed): object
- * 0x56 drawn into depth only (COLORWRITEENABLE 0), stage space. Needs the
- * core's `late` hook (docs/AQUARIUM_PORT.md). */
-void aq_late(void)
+ * 0x56 drawn into depth only (COLORWRITEENABLE 0), stage space, before the
+ * hair (d2s_extra_effect; it ran after the last list until 2026-12-23). */
+static void aq_fx1(void)
 {
     uint32_t saved;
     if (!s_ready || !d2s_objs || !d2s_obj_at(0x56)) return;
@@ -1009,8 +1084,7 @@ void aq_late(void)
     d2s_set_rs(RS_COLORWRITE, 0); MEM32(RS_COLORWRITE_C) = 0;
     d2s_w = d2s_world;
     d2s_w_translate(0.0f, 1.0f, 0.0f);
-    d2s_w_apply();
-    d2s_draw_stage_object(d2s_obj_at(0x56));
+    d2s_draw_now(0x56, 1.0f);
     d2s_set_rs(RS_COLORWRITE, saved); MEM32(RS_COLORWRITE_C) = saved;
 }
 
@@ -1246,7 +1320,7 @@ static void actors_draw(void)
             /* TFACTOR (d x 0.5 grey) x the texture, alpha the texture's:
              * here the alpha multiplier carries the factor (ZBias 1 is not
              * carried; docs/AQUARIUM_PORT.md) */
-            put(id, d * 0.5f, 1);
+            d2s_draw_ex(id, 0x700, d * 0.5f);
             d2s_set_blend(0x302, 0x303);
         }
     }
@@ -1300,7 +1374,7 @@ static void mv_wp(int i, float *o)
 }
 static void mover_load(void)
 {
-    uint32_t t[16];
+    uint32_t t[17];
     int k;
     memset(&s_mv, 0, sizeof s_mv);
     if (!doa2u_xbe_read(X_MOVER, t, sizeof t)) return;

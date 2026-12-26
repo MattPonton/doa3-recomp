@@ -421,7 +421,7 @@ static void draw_scenery(void)
     d2s_w_translate(0.0f, -0.5f, 0.0f);
     if (d2s_dbg() & DBG_RIVER) ;
     else if (s_river <= 0.0f) d2s_draw_opaque(0xA9);
-    else d2s_draw_alpha(0xA8, s_river);
+    else d2s_draw_ex(0xA8, 0x100, s_river);
     d2s_set_stencil_enable(stencil);
 }
 
@@ -492,7 +492,7 @@ static uint32_t s_fx_end, s_fx_saved;
 static int fx_begin(void)
 {
     if (!s_fx_list || (d2s_dbg() & DBG_FX)) return 0;
-    if (!s_fx_end) s_fx_end = s_fx_list;
+    s_fx_end = s_fx_list;
     s_fx_saved = MEM32(A_LIST_END);
     MEM32(A_LIST_END) = s_fx_end;
     return 1;
@@ -586,8 +586,6 @@ static void river_reflect(void)
     d2s_mirror_water(&s_mir, s_refl_vsh, water, &w);
 }
 
-/* After the frame's last list: the river's reflection and water, then the
- * effects (the river's surface 0xAA first, as DOA2U's 0x1E6F60). */
 /* Extra effect slot 5 (0x1E6FF0 -> 0x1E6C90): the glow, once the scene is
  * down. DOA2U's post-effect pass (0x2761C0 {3, 3, 0.1, 0.8}, 0x276830):
  * the frame's bright parts (over 0.6: max(0, 2 * (c - 0.1) - 1)) at a third
@@ -608,7 +606,6 @@ void yoz_fx_flush(void)
     /* only in a frame Yozakura was drawn in: the stage bank keeps its id
      * after the fight, through the menus that follow */
     if (!yoz_current() || !(d2s_drawn == D2S_YOZAKURA + 1)) return;
-    river_reflect();
     if (s_fx_list && end && end != s_fx_list) {
         PUSH32(esp, end);
         eax = s_fx_list;
@@ -940,16 +937,71 @@ static void blossoms_step(void)
     }
     if (!any) s_bl_state = 2;
 }
+/* 2026-12-22, the KO replay: DOA2U records no shower (its replay shows the
+ * fight's last one going on), but the replayed hit must set it off as the
+ * fight's did (STAGE_IMPORT_GUIDE rule 10), and the trunk impact is DOA3's
+ * fight code's alone (0xE8FD0). The shower is the random state at its start
+ * and its steps, so each record keeps {state, tree, that random state, the
+ * steps, alpha} and a played record rebuilds it: started again from the
+ * same random state and stepped on to the record's steps (a rewind or a jump
+ * rebuilds it from its start). Bytes: 0 the state + 1, 1 the tree, 2-5 the
+ * random state, 6-7 the steps, 8-11 alpha, 12 1 = written. */
+static uint32_t s_bl_seed;   /* s_rng at the shower's start */
+static unsigned s_bl_age;    /* its blossoms_step calls */
+static struct { uint8_t b[D2S_REPLAY_BYTES]; int fed; } s_blrp;
+static void blossoms_start_seeded(uint32_t seed, int keep_rng)
+{
+    uint32_t keep = s_rng;
+    s_rng = s_bl_seed = seed;
+    blossoms_start();
+    if (keep_rng) s_rng = keep;   /* a replay's rebuild: the petals' draws stay as they were */
+    s_bl_age = 0;
+}
+void yoz_replay(uint8_t *b, int play)
+{
+    if (!play) {
+        memset(b, 0, D2S_REPLAY_BYTES);
+        b[0] = (uint8_t)(s_bl_state + 1);
+        b[1] = (uint8_t)s_bl_tree;
+        memcpy(b + 2, &s_bl_seed, 4);
+        b[6] = (uint8_t)s_bl_age; b[7] = (uint8_t)(s_bl_age >> 8);
+        memcpy(b + 8, &s_bl_alpha, 4);
+        b[12] = 1;
+        return;
+    }
+    if (b[12]) { memcpy(s_blrp.b, b, D2S_REPLAY_BYTES); s_blrp.fed = 1; }
+}
+static void blossoms_replay(void)
+{
+    const uint8_t *b = s_blrp.b;
+    int st = (int)b[0] - 1, tree = b[1] & 1;
+    uint32_t seed;
+    unsigned age = (unsigned)b[6] | (unsigned)b[7] << 8;
+    memcpy(&seed, b + 2, 4);
+    if (st <= 0) { s_bl_state = -1; return; }   /* none yet (0: its start is the next frame's) */
+    if ((s_bl_state != 1 && s_bl_state != 2) || s_bl_tree != tree || s_bl_seed != seed || s_bl_age > age) {
+        s_bl_tree = tree;
+        blossoms_start_seeded(seed, 1);
+    }
+    while (s_bl_age < age && s_bl_state == 1) { blossoms_step(); s_bl_age++; }
+    s_bl_state = st;
+    memcpy(&s_bl_alpha, b + 8, 4);
+}
 static void blossoms_update(int live)
 {
     /* DOA3_YOZTEST_SHOWER=1 (testing): a shower every 10 s, the trees in turn */
     static int s_test = -1;
     static unsigned s_t;
+    if (d2s_replay()) {   /* the played record's shower (yoz_replay) */
+        if (s_blrp.fed) blossoms_replay();
+        return;
+    }
+    s_blrp.fed = 0;
     if (s_test < 0) { const char *v = getenv("DOA3_YOZTEST_SHOWER"); s_test = v && *v == '1' && d2s_test(); }
     if (s_test && live && ++s_t % 600 == 60) { s_bl_tree = (int)(s_t / 600 % 2); s_bl_state = 0; }
-    if (s_bl_state == 0) blossoms_start();
-    else if (s_bl_state == 1) { if (live) blossoms_step(); }
-    else if (s_bl_state == 2 && s_bl_alpha > 0.0f && (s_bl_alpha -= 0.005f) < 0.0f) s_bl_state = -1;
+    if (s_bl_state == 0) blossoms_start_seeded(s_rng, 0);
+    else if (s_bl_state == 1) { if (live) { blossoms_step(); s_bl_age++; } }
+    else if (s_bl_state == 2 && live && s_bl_alpha > 0.0f && (s_bl_alpha -= 0.005f) < 0.0f) s_bl_state = -1;
 }
 static void draw_blossoms(void)
 {
@@ -1046,7 +1098,7 @@ static int sim_setup(void)
             s_sim_nbr[i][k] = MEM16(c + 2 * k);
             if (s_sim_nbr[i][k] >= (uint32_t)s_sim.n) goto bad;
         }
-        if (p + 4 > sec[5] - sec[4]) goto bad;
+        if (p > sec[5] - sec[4] || sec[5] - sec[4] - p < 4u) goto bad;
         s_sim_voff[i] = MEM32(dat + sec[4] + p);
     }
     s_sim.grid = dat + sec[2]; s_sim.grid_n = sec[3] - sec[2];
@@ -1166,15 +1218,22 @@ static void draw_petals(void)
  * the fighters: the ground (Yozakura_DrawObject6D, 0x1E53C0) and, while
  * the river shows, its reflection and water (river_reflect), its surface
  * (0xAA, additive at half the river's blend: draw_river_surface) and the
- * floating petals (0x1E4BE0, object 0x71). The reflection runs after the
- * frame's lists, so the surface goes first in the effects list. */
+ * floating petals (0x1E4BE0, object 0x71). The reflection and the surface
+ * run in DOA3's hook before the depth-sorted list (yoz_fx1): after the last
+ * list, as they did until 2026-12-23, the river was missing round the
+ * fighters' hair. */
 static void draw_river_surface(void)
 {
     if (!(s_river > 0.0f)) return;
     d2s_set_blend(0x302, 1);
     d2s_w = s_stage;
-    d2s_draw_alpha(0xAA, s_river * 0.5f);
+    d2s_draw_ex(0xAA, 0x700, s_river * 0.5f);
     d2s_set_blend(0x302, 0x303);
+}
+static void yoz_fx1(void)
+{
+    river_reflect();
+    draw_river_surface();
 }
 static void draw_ground(void)
 {
@@ -1195,17 +1254,32 @@ static void draw_ground(void)
 /* DOA3_YOZTEST_CAM="ex,ey,ez,tx,ty,tz" (testing, with DOA3_YOZAKURA_STORY):
  * the frame's view replaced by a LookAt from the eye to the target (world
  * space), e.g. down at the river, which the fight's camera seldom shows. */
-void yoz_test_camera(void)   /* Koku An's draw calls it too */
+/* DOA3_YOZTEST_CAM="head,dist,yaw,dy": round P1's head (the highest of its
+ * bones), dist away at yaw degrees, dy above it (hair close-ups); "head2"
+ * round P2's (DOA3_YOZTEST_OPP picks who that is). The core
+ * calls it before every imported stage's draw. */
+void yoz_test_camera(void)
 {
     static int s_on = -1;
+    static float s_head[3];
     static float e[3], t[3];
     float z[3], x[3], y[3], len, *m;
     int k;
     if (s_on < 0) {
         const char *v = getenv("DOA3_YOZTEST_CAM");
         s_on = v && d2s_test() && sscanf(v, "%f,%f,%f,%f,%f,%f", &e[0], &e[1], &e[2], &t[0], &t[1], &t[2]) == 6;
+        if (v && d2s_test() && sscanf(v, "head,%f,%f,%f", &s_head[0], &s_head[1], &s_head[2]) == 3) s_on = 2;
+        if (v && d2s_test() && sscanf(v, "head2,%f,%f,%f", &s_head[0], &s_head[1], &s_head[2]) == 3) s_on = 3;
     }
     if (!s_on) return;
+    if (s_on >= 2) {
+        int f = s_on - 2;
+        float b[3], r = s_head[1] * 0.0174532925f;
+        if (!d2s_live_fight() || !d2s_fighter_shown(f)) return;
+        d2s_bone_pos(f, 0, t);
+        for (k = 1; k < 16; k++) { d2s_bone_pos(f, k, b); if (b[1] > t[1] && b[1] < t[1] + 2.0f) memcpy(t, b, 12); }
+        e[0] = t[0] + s_head[0] * sinf(r); e[1] = t[1] + s_head[2]; e[2] = t[2] + s_head[0] * cosf(r);
+    }
     for (k = 0; k < 3; k++) z[k] = t[k] - e[k];
     len = sqrtf(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
     if (len < 1e-4f) return;
@@ -1261,7 +1335,11 @@ void yoz_draw(int live)
     if (d2s_take_load(D2S_YOZAKURA)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
     if (xpr != s_last_xpr) { s_last_xpr = xpr; render_flags_init(); state_reset(); petals_reset(); bones_reset(); gpetals_clear(); s_bl_state = -1; s_sim.dat = 0; d2s_take_fight_start(D2S_YOZAKURA); }
     else if (d2s_take_fight_start(D2S_YOZAKURA)) { state_reset(); petals_reset(); bones_reset(); gpetals_clear(); s_bl_state = -1; }   /* rollback.491: a fight on the reel's / last fight's copy: DOA2U's state of a load */
-    yoz_test_camera();
+    /* 2026-12-22: FUN_001E6E00, on the stage's reset (+0x87: a round, the KO
+     * replay's start, d2s_take_reset) and while a replay runs backwards
+     * (0x8A7ED4): the bone history and the kicked-up petals start over, so
+     * the replay kicks its own instead of carrying the fight's last ones */
+    if (d2s_take_reset(D2S_YOZAKURA) || (d2s_replay() && d2s_time_step() < 0.0f)) { bones_reset(); gpetals_clear(); }
     d2s_camera_update();
     d2s_push_matrix();
     d2s_m_copy_from_guest(&d2s_world, A_WORLD_MATRIX);
@@ -1300,13 +1378,13 @@ void yoz_draw(int live)
             fflush(stderr);
         }
     }
+    d2s_extra_effect(1, yoz_fx1);
     if (fx_begin()) {
-        draw_river_surface();
         if (!(d2s_dbg() & DBG_GPETALS)) draw_gpetals();
         draw_blossoms();
         if (!(d2s_dbg() & DBG_FPETALS)) draw_petals();
         fx_end();
-    } else draw_river_surface();
+    }
     draw_ground();
     d2s_pop_matrix();
     s_first = 0;

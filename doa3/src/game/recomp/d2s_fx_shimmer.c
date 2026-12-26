@@ -33,12 +33,12 @@
 
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 void d3d8_shimmer_set(unsigned id, uint32_t key, float su, float sv, float tu, float tv, float scale,
-                      unsigned amp, unsigned nw, unsigned nh);   /* d3d8_post_glow.c */
+                      unsigned amp, unsigned nw, unsigned nh, unsigned w, unsigned h);   /* d3d8_post_glow.c */
 
 #define X_FLOOR_DECL 0x7AF4D0u   /* DOA2U's floor shader (0x279B30): declaration */
 #define X_FLOOR_PROG 0x7AF4E0u   /* and program */
 #define RS_MARKER    0x40100u
-#define T_LOG        9u          /* our target: 512 x 512 A8R8G8B8 (the host's is the frame's size) */
+#define T_LOG        9u          /* our target: 512 x 512 A8R8G8B8 (the host's is DOA2U's size times Reflection resolution) */
 
 static uint32_t s_vsh, s_vsh_t1[2];   /* the floor shader; with the uv on oT1 (the items' masks): [0] stream 0 (0x20), [1] a colour stream (0x18) */
 static unsigned s_next_id;
@@ -54,6 +54,7 @@ int d2s_fx_shimmer_create(D2SFxShimmer *s, uint32_t xbe_params)
     s->du = 0.0f; s->dv = 0.004f;      /* 0x3B83126F */
     s->tu = 0.75f; s->tv = 0.75f;      /* 0x3F400000 */
     if (!doa2u_xbe_read(xbe_params, p, sizeof p)) return 0;
+    s->tw = p[1]; s->th = p[2];   /* 360 x 480 (Aquarium), 360 x 240 (Cyclotron), 256 x 256 (Safari) */
     s->nw = p[5]; s->nh = p[6]; s->amp = p[4] == -1 ? p[7] : 0;
     s->m.hdr = xbox_HeapAllocHigh(0x40u, 16);
     s->m.g = xbox_HeapAllocHigh(0x100u, 16);
@@ -103,7 +104,7 @@ static int shimmer_bind(D2SFxShimmer *s)
 static void capture(const D2SFxShimmer *s)
 {
     d3d8_shimmer_set((unsigned)s->id, s->key, s->su, s->sv, s->tu, s->tv, 0.015f,
-                     (unsigned)s->amp, (unsigned)s->nw, (unsigned)s->nh);
+                     (unsigned)s->amp, (unsigned)s->nw, (unsigned)s->nh, (unsigned)s->tw, (unsigned)s->th);
     d2s_set_rs(RS_MARKER, 0xB2000000u | (uint32_t)s->id);
 }
 

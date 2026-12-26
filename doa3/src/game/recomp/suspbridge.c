@@ -252,8 +252,10 @@ static uint16_t s_rp_phase;
 static D2SMat s_plank[BR_MAX];
 static int16_t s_plank_obj[60];     /* 0xE3B180 (0x217DA0) */
 static uint32_t s_grid_written, s_grid_xpr;
+static unsigned s_grid_epoch;
 static float s_rope_x[4096], s_rope_y[4096];   /* 0x13E520's copy (stage data +0x30000): x, y */
 static uint32_t s_rope_n, s_rope_xpr;
+static unsigned s_rope_epoch;
 
 typedef struct { float a, b, c, d; int n; } Piece;
 /* FUN_0013D9B0: the pieces' quartics (((a t + b) t + c) t + d) t, t on by step */
@@ -568,9 +570,11 @@ static void ropes_copy(uint32_t xpr)
 {
     uint32_t data, stride, nv = rope_vb(O_ROPE_A, &data, &stride), i;
     s_rope_n = 0;
+    if (!nv) return;
     for (i = 0; i < nv; i++) { s_rope_x[i] = MEMF(data + i * stride); s_rope_y[i] = MEMF(data + i * stride + 4u); }
     s_rope_n = nv;
     s_rope_xpr = xpr;
+    s_rope_epoch = d2s_slot_epoch(MEM8(A_STAGE_BANK_INDEX));
 }
 /* FUN_0013E660: a rope's vertex heights (both ropes from 0xA4's copy) */
 static void rope_update(uint32_t id, float off)
@@ -852,17 +856,19 @@ static int sb_next_area(int f, float x, float z, int area, int *tid)
     *tid = t;
     return area_of_tid(t);
 }
-/* SuspensionBridge_GetNearestTransitionPoint 0x21F4F0 (its code immediates) */
-static int sb_landing(int f, float *xyz)
+/* SuspensionBridge_GetNearestTransitionPoint 0x21F4F0 (its code immediates):
+ * DOA2U's mode 2 (the target only) */
+static int sb_landing(int f, float *wp, float *xyz)
 {
     int tid = tid_now(), i, k = 0;
     const uint8_t *pts;
     float x, z, best = 100000.0f;
+    (void)wp;
     if (f < 0 || f > 1 || (tid != 1 && tid != 4)) return 0;
     x = MEMF(pl(f) + P_X); z = MEMF(pl(f) + P_Z);
     if (throw_check(f)) {
-        if (tid == 4 && (x > 2.5f || x < -2.0f)) { xyz[0] = x > 2.5f ? 2.5f : -2.0f; xyz[1] = -25.0f; xyz[2] = 9.5f; return 1; }
-        if (tid == 1 && (x > 2.5f || x < -3.0f)) { xyz[0] = x > 2.5f ? 2.5f : -2.0f; xyz[1] = -18.5f; xyz[2] = -8.0f; return 1; }
+        if (tid == 4 && (x > 2.5f || x < -2.0f)) { xyz[0] = x > 2.5f ? 2.5f : -2.0f; xyz[1] = -25.0f; xyz[2] = 9.5f; return 2; }
+        if (tid == 1 && (x > 2.5f || x < -3.0f)) { xyz[0] = x > 2.5f ? 2.5f : -2.0f; xyz[1] = -18.5f; xyz[2] = -8.0f; return 2; }
     }
     pts = (const uint8_t *)xb(tid == 4 ? X_LAND_RIVER : X_LAND_LEDGE, 9u * 16u);
     if (!pts) return 0;
@@ -871,7 +877,7 @@ static int sb_landing(int f, float *xyz)
         if (d < best) { best = d; k = i; }
     }
     xyz[0] = rf(pts, (uint32_t)k * 16u); xyz[1] = rf(pts, (uint32_t)k * 16u + 4u); xyz[2] = rf(pts, (uint32_t)k * 16u + 8u);
-    return 1;
+    return 2;
 }
 /* FUN_00107030: T5-T8's scripted placement of the faller (its code
  * immediates). D2STiers.place is not called by the core yet (see the doc's
@@ -891,6 +897,40 @@ static int sb_place(int tid)
     MEM16(p + P_ROT) = k_p[tid - 5].rot;
     return 1;
 }
+/* DOA2U 0x13D760 (SuspensionBridge static deck height at x): quartic curve
+ * from X_BR_CFG (0x6E26DC) and X_BR_CFG2 (0x6E270C), used by 0x1027B0 when
+ * placing the assailant on the bridge deck before jumping down. */
+static float sb_static_deck_height(float x)
+{
+    float x0, y0, x1, sag, L, q, a, b, d, t;
+    if (!s_x_cfg || !s_x_cfg2) return 0.5f;
+    x0 = rf(s_x_cfg, 0); y0 = rf(s_x_cfg, 4); x1 = rf(s_x_cfg, 0xC);
+    sag = rf(s_x_cfg, 0x24) - rf(s_x_cfg2, 8);
+    L = x1 - x0;
+    if (!(L > 0.0f)) return y0;
+    q = (sag / (L * L * L * L)) * 76.8f;
+    a = q * -0.041666668f;
+    b = q * L * 0.5f * 0.16666667f;
+    d = -((a * L + b) * L * L);
+    t = x - x0;
+    return (((a * t + b) * t * t) + d) * t + y0;
+}
+/* DOA2U StartStageTransitionJump 0x1027B0 (0x102C2E..0x102C80): when jumping
+ * off the bridge deck (PreviousTransitionID == 0), clamp z to -0.25 (if the
+ * fall started on +z) or +0.25 (if <= 0) and sample the bridge deck height. */
+static int sb_jump_anchor(int j, float *xyzw)
+{
+    float x, z;
+    if (d2s_prev_tid(ST) != 0 || j < 0 || j > 1) return 0;
+    if (MEM8(0x9B2832u) != 0xFFu) { x = MEMF(0x9B26C4u); z = MEMF(0x9B26CCu); }
+    else { x = MEMF(pl(j) + P_X); z = MEMF(pl(j) + P_Z); }
+    z = z > 0.0f ? -0.25f : 0.25f;
+    xyzw[0] = x;
+    xyzw[1] = sb_static_deck_height(x);
+    xyzw[2] = z;
+    xyzw[3] = 0.0f;
+    return 1;
+}
 static D2STiers s_tiers;
 static void tiers_fill(void)
 {
@@ -905,6 +945,7 @@ static void tiers_fill(void)
     s_tiers.fall_shots = 1;
     s_tiers.edges[1].va = X_LEDGE_EDGES; s_tiers.edges[1].n = 3; s_tiers.edges[1].kind = 0;
     s_tiers.place = sb_place;
+    s_tiers.jump_anchor = sb_jump_anchor;
 }
 
 /* ── props, events, SEs ───────────────────────────────────────────────── */
@@ -912,7 +953,7 @@ static int s_ev_f = 2, s_ev_code;     /* 0xE3B8E0 / 0xE3B8E1: prop | 4, wall poi
 static int s_rp_hit = -1, s_rp_ev, s_rp_jump = -1;   /* this frame's SE choices (ReplayData +0x4B / +0x4A) */
 static int s_hit_pending = -1;   /* the event's bridge impact, for the next draw */
 static uint8_t s_prev_state[2];
-static int sb_prop_count(void) { return s_area != 0 && s_x_props ? 2 : -1; }
+static int sb_prop_count(void) { return d2s_current() == ST && d2s_area(ST) != 0 && s_x_props ? 2 : -1; }
 /* SuspensionBridge_GetPropCollider 0x21B960 */
 static int sb_prop_collider(unsigned i, uint32_t out)
 {
@@ -945,9 +986,10 @@ static void se_at(uint32_t rec, int f, int b)
  * slam) */
 void sb_event(int f, int kind, int wall2u)
 {
+    int area = d2s_area(ST);
     (void)wall2u;
     if (!s_inited || f < 0 || f > 1) return;
-    if (s_area != 0 && (kind == D2S_EV_SPLAT || kind == D2S_EV_SLAM_WALL)) {
+    if (area != 0 && (kind == D2S_EV_SPLAT || kind == D2S_EV_SLAM_WALL)) {
         const uint8_t *pts = s_x_wall;
         float x = MEMF(pl(f) + P_X), z = MEMF(pl(f) + P_Z), best = 10000.0f;
         int i, k = 0;
@@ -957,7 +999,7 @@ void sb_event(int f, int kind, int wall2u)
         }
         s_ev_f = f; s_ev_code = k | 8;
     }
-    if (s_area == 0 && (kind & 0xFF) == D2S_EV_SLAM_GROUND) {
+    if (area == 0 && (kind & 0xFF) == D2S_EV_SLAM_GROUND) {
         float b[3];
         d2s_bone_pos(f, 1, b);
         if (b[1] - d2s_ground_height(b[0], b[2]) < 0.5f) s_hit_pending = f;
@@ -1017,17 +1059,21 @@ void sb_replay(uint8_t *b, int play)
  * ref y (0x13DB00) whatever SetupFloorAndWalls put; DOA3's sampler reads it */
 int sb_height(float x, float z, float *y)
 {
-    uint32_t grid, xpr;
+    uint32_t slot, grid, xpr;
+    unsigned ep;
     (void)x; (void)z; (void)y;
     if (!s_ready || d2s_area(ST) != 0 || tid_now() != 0) return 0;
     grid = d2s_ground_grid();
-    xpr = MEM32(A_SLOT_FILES + (uint32_t)MEM8(A_STAGE_BANK_INDEX) * 12u);
+    slot = MEM8(A_STAGE_BANK_INDEX);
+    xpr = MEM32(A_SLOT_FILES + slot * 12u);
+    ep = d2s_slot_epoch(slot);
     if (!grid) return 0;
-    if (!s_br_ok || grid != s_grid_written || xpr != s_grid_xpr) {   /* a new load: the cells are the converter's */
+    if (!s_br_ok || grid != s_grid_written || xpr != s_grid_xpr || ep != s_grid_epoch) {   /* a new load: the cells are the converter's */
         s_area = 0;
         if (!s_br_ok) br_init();
         else ground_write();
         s_grid_xpr = xpr;
+        s_grid_epoch = ep;
         if (grid != s_grid_written) return 0;
     }
     MEMF(G_REF_Y) = (s_br.y0 - 1.0f) - 4.0f;
@@ -1096,7 +1142,7 @@ static void stage_init(uint32_t xpr)
     s_ev_f = 2; s_ev_code = 0;
     fades_reset();
     br_init();
-    if (xpr != s_rope_xpr) ropes_copy(xpr);
+    if (xpr != s_rope_xpr || d2s_slot_epoch(MEM8(A_STAGE_BANK_INDEX)) != s_rope_epoch) ropes_copy(xpr);
     for (i = 0; i < 3; i++) if (obj_ok(k_nodepth[i])) d2s_fx_render_flags(d2s_obj_at(k_nodepth[i]), 1, 0);
     if (!s_flare_ok) s_flare_ok = d2s_fx_flare_init(&s_flare, X_SUNS, X_FLARE_EL, 0) > 0;
     else d2s_fx_flare_reset(&s_flare);
@@ -1121,10 +1167,17 @@ void sb_draw(int live)
 {
     static uint32_t s_last_xpr;
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
-    int reset;
+    int rs, did_init = 0;
     if (!xpr || !s_ready) return;
-    reset = d2s_take_reset(ST) || xpr != s_last_xpr;
-    if (reset) { s_last_xpr = xpr; stage_init(xpr); }
+    if (d2s_take_load(ST)) { s_last_xpr = 0; s_rope_xpr = 0; s_grid_epoch = 0; }   /* rollback.490: loaded again at the same address */
+    rs = d2s_take_reset(ST);
+    if (xpr != s_last_xpr || (rs && !d2s_replay())) { s_last_xpr = xpr; stage_init(xpr); did_init = 1; }
+    else if (rs) { s_ev_f = 2; s_ev_code = 0; if (s_dust_ok) d2s_fx_emit_reset(); }
+    if (s_dust_ok && !d2s_fx_emit_mine(O_DUST_A)) {
+        d2s_fx_emit_set_filter(NULL);
+        d2s_fx_emit_set_spawner(NULL);
+        d2s_fx_emit_init(O_DUST_A, O_DUST_B, O_DUST_C, 1.0f);
+    }
     s_area = d2s_area(ST);
     s_budget = FX_BUDGET;
     if (!(d2s_replay() && s_rp_loaded == d2s_live_frames)) { s_rp_hit = s_hit_pending; s_rp_ev = 0; s_rp_jump = -1; }
@@ -1134,20 +1187,20 @@ void sb_draw(int live)
     d2s_push_matrix();
     frame_matrices();
     if (s_flare_ok) { d2s_w = s_stage; d2s_fx_flare_occlusion(&s_flare); }   /* TestLensFlareSuns(0x77B808) */
-    impact_event();
+    if (live) impact_event();
     list_u16(X_LIST_A, 22, 1);
     if (s_area != 3) list_u16(X_LIST_B, 28, 1);
     d2s_fx_cyl_fades(s_cyl, N_CYLS, 1, d2s_camera_cut());
     occluder_fades();
     if (s_area != 0 && s_dust_ok) {   /* the ground dust, lower areas */
-        if (reset) d2s_fx_emit_reset();
+        if (did_init) d2s_fx_emit_reset();
         if (live) { d2s_fx_emit_ground(); d2s_fx_emit_update(); }
         d2s_fx_emit_draw();
     }
     draw_21be50();
     draw_2174c0();
     bridge_objects();
-    planks_draw(live);
+    planks_draw(live && !did_init);
     list_u16(X_OPQ_A, 17, 0);
     if (s_area != 3) list_u16(X_OPQ_B, 8, 0);
     d2s_w = s_stage;
@@ -1162,7 +1215,7 @@ void sb_draw(int live)
 /* slot 5 (0x21B1A0): the lens flare, after the fighters */
 void sb_late(void)
 {
-    if (!s_inited || !s_flare_ok) return;
+    if (!s_inited || !s_flare_ok || d2s_drawn != ST + 1) return;
     d2s_push_matrix();
     d2s_w = s_stage;
     s_flare.paused = MEM8(A_PAUSED) == 1;

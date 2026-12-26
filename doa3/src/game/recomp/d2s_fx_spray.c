@@ -42,6 +42,9 @@ typedef struct { float floor; int16_t age, n; P q[7]; } G;
 static G s_g[N_G];
 static int s_head, s_count;
 static int s_mode, s_ok;
+static int s_owner = -1;
+static unsigned s_slot, s_epoch;
+static uint32_t s_cfg_va;
 static float s_grow = 1.03f, s_fade = 0.975f;
 static uint32_t s_blocks = X_BLOCKS;
 static int16_t s_cfg[6];
@@ -71,6 +74,12 @@ void d2s_fx_spray_clear(void)
 
 /* CreateSnowSprayPool 0x2717A0(mode, config, floor callback); island: the
  * stage is DOA2U's Island (its growth and blocks) */
+static int spray_owned(void)
+{
+    unsigned slot = MEM8(0xC59865u) & 1u;
+    return s_ok && s_owner == d2s_current() && s_slot == slot && s_epoch == d2s_slot_epoch(slot);
+}
+int d2s_fx_spray_mine(uint32_t xbe_config) { return spray_owned() && s_cfg_va == xbe_config; }
 int d2s_fx_spray_create(int mode, uint32_t xbe_config, D2SFxSprayFloor floor, int island)
 {
     int i;
@@ -80,6 +89,10 @@ int d2s_fx_spray_create(int mode, uint32_t xbe_config, D2SFxSprayFloor floor, in
     s_fade = 0.975f;                   /* 0x3F79999A */
     s_grow = island ? 1.02f : 1.03f;   /* 0x3F828F5C / 0x3F83D70A */
     s_blocks = island ? X_BLOCKS_1 : X_BLOCKS;
+    s_cfg_va = xbe_config;
+    s_owner = d2s_current();
+    s_slot = MEM8(0xC59865u) & 1u;
+    s_epoch = d2s_slot_epoch(s_slot);
     s_ok = doa2u_xbe_read(xbe_config, s_cfg, sizeof s_cfg);
     if (!s_ok) return 0;
     for (i = 3; i < 6; i++) d2s_fx_render_flags(d2s_obj_at((uint16_t)s_cfg[i]), 1, 0);
@@ -261,6 +274,7 @@ static void emit_frame(void)
                         else if (splat == 1 && s_splat[f] != 1) d2s_fx_spray_emit(11, e, v, 2, 1.0f);
                     } else {   /* sliding low, stunned: a trail */
                         float cntf = floorf(l * 50.0f), t;
+                        if (cntf > 16.0f) cntf = 16.0f;
                         v[0] *= 0.025f; v[2] *= 0.025f; v[1] = 0.035f;
                         for (t = 0.0f; t < cntf; t += 1.0f) {
                             float k = t / cntf;
@@ -324,7 +338,7 @@ static void move_frame(void)
 /* ProcessSnowSprayFrame 0x2718D0 */
 void d2s_fx_spray_frame(void)
 {
-    if (!s_ok) return;
+    if (!spray_owned()) return;
     emit_frame();
     move_frame();
 }
@@ -342,7 +356,7 @@ void d2s_fx_spray_draw(void)
 {
     D2SMat saved = d2s_w, base;
     int gi, i, puffs = 0;
-    if (!s_ok || s_count <= 0) return;
+    if (!spray_owned() || s_count <= 0) return;
     d2s_w = d2s_world;
     d2s_w_translate(0.0f, 1.0f, 0.0f);
     base = d2s_w;

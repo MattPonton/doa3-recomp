@@ -192,6 +192,32 @@ both work; **a third imported singles stage reads garbage** and picks a wrong
 
 ### 3.2 Current state
 
+**2026-12-20: done for the random picks** (d2s.c "the random picks",
+recomp_manual.c overrides). The imported stages a random pick may give are
+the ones on the Stage Select lists (`stage_lists`): a stage DOA2U never
+offered for Tag never comes out of a Tag pick, and a stage off the lists
+(the multi-tier stages not let through yet, Danger Zone, Biolab) never comes out at all. Each
+draw is uniform over DOA3's pool plus those stages, with the game's rand()
+0x1B7C48, so replays and peers draw the same:
+
+- Story's random fights and Time Attack single: FillStageListFromPool
+  0x7E290 is overridden while its pool is 0x303488. DOA3's used flags and
+  its Beach 0x38 / 0x47 exclusion are kept.
+- Tag Battle and Time Attack Tag: after 0x77390 / 0x776D0 drew their five
+  fights, the five are drawn again, distinct, from the Tag pool 0x3034B8
+  plus the imported Tag stages.
+- Rematch Random re-roll (GetNextFightStage 0x77DC0): PickRandomIndexNoRepeat
+  0x7E0F0 records the table's count. DOA3's pick then stands with DOA3's
+  share of the chances; otherwise the result is an imported stage of the
+  same list, never the one just played.
+
+Not changed, because these are fixed sequences rather than random draws: the
+two-human cycling of 0x3034D0, CPU-vs-CPU 0x30E3B8 / 0x30E3C8, the attract
+reel 0x30E3A8, and Survival (always Danger Zone).
+
+Before 2026-12-20:
+
+
 Yozakura and Koku An are in **none** of these pools: Story random fights,
 Time Attack, Tag Battle, CPU-vs-CPU, rematch cycling and attract all
 **fail** rule 8. Survival has no pool (DOA3 always plays Danger Zone), so by
@@ -303,9 +329,12 @@ DOA3 **records per-frame state; it does not re-simulate the fight**.
   current record pointer 0x5CD560 (0x5CD300 is a scratch record in phases
   4 / 5).
 - Record header: +0 StageBankIndex, +1 0xC59862, +2 0xC59863, +3/+4 win
-  counts, +5 0xFF, +6 camera mode, +0x26 0x5A25D0, +0x27 0xC59864. DOA3's
-  stage code stores its own state in the record (0x104090 writes +0x50..+0x68
-  in phases 0-2) and reads it back in phase 3 through 0x5CD558.
+  counts, +5 0xFF, +6 camera mode, +0x26 0x5A25D0, +0x27 0xC59864. A DOA3
+  stage stores its own state in the record from its own update: 0x104090 is
+  **Lorelei's** writer (+0x50..+0x68, phases 0-2, called only from Lorelei's
+  update 0xFEA30), read back in phase 3 through 0x5CD558. (Corrected
+  2026-12-22: it was taken for every stage's, and the imported stages' save
+  hung on it, so it never ran.)
 - Playback (0x99D00): float position 0x5A2630 runs 60 -> 299 with a 0.5 -> 1
   speed ramp and can rewind while a button is held. Frame 0x59CF50 (short),
   current record 0x5CD558, next 0x5CD2EC, fraction 0x5CD23C, played index
@@ -335,6 +364,16 @@ DOA3 **records per-frame state; it does not re-simulate the fight**.
 Consequence: host statics in the stage modules hold the **end-of-fight**
 state when the replay starts and are not rewound. Anything that changes during
 a fight is shown wrong in the replay unless the host snapshots it per frame.
+
+### 5.1a Status (2026-12-22)
+
+Done: the save runs in `d2s_draw_current` (5.4 step 1, at the stage's update
+rather than ReplayRecordFrame), the replay's start raises the stage's round
+reset as DOA2U's +0x87 (ResetStageFrameFlags 0x14C280), 5.2's reset in
+`d2s_after_floor` is gone, Koku An and Yozakura have replay hooks (5.3), and
+Koku An's fall edges and break detection are off in replays (5.4 step 4). The
+end-of-fight reels (5.4 step 6) and DOA2U's reset on a jump to the newest record
+are not done. How a stage takes part: STAGE_IMPORT_GUIDE.md section 28.
 
 ### 5.2 Shared core problems (d2s.c)
 

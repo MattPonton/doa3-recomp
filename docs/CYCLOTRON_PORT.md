@@ -23,7 +23,7 @@ parts, elevators, and a heat shimmer at the two gates.
 | 4 Sound: env_SP.wva (567,616 bytes, **over the 0x36000 bank**), SE records 460-478, emitters 925-942, footsteps on surface 0 | not started (blocked by the bank size) | d2s.c, doa2u_stage.c |
 | 5 Stage code: the effect inventory below (27 rows) | done (cyclotron.c, about 1,600 lines; compiles alone; the full link was blocked by other agents' files on 2026-12-08): every row except 22 and 27 (omitted, see the rows); `cy_boot` returns 1. Rows 16-20 need the core's `.late` ("Core changes needed") | recomp/cyclotron.c |
 | 6 Danger walls: state 4 / GroundSlamType 2 on the octagon's barriers, DOA2U's damage, the electrical event | done (rollback.492): the electrical event is cyclotron.c's (`detect`); the 0xA8B10 hand edits keep +0x62 == 2 and state 4 (`d2s_danger_stage` has 0x38); 0xABAE0 approves the danger group (`d2s_danger_stage_id`), so a triggered splat on a barrier gives state 4: the event (lightning / sparks / force field, SEs 462-465, glow, fog flash) and DOA3's danger damage, which equals DOA2U's | recomp_manual.c (0xABAE0), gen hand edit 0xA8B10, cyclotron.c |
-| 7 Replays (rule 10): the event state per frame | done in cyclotron.c (`cy_replay`: DOA2U's 7-byte pack); needs the core's `.replay` | cyclotron.c |
+| 7 Replays (rule 10): the event state per frame | done, not yet tested in game (2026-12-22): `cy_replay` keeps DOA2U's 7-byte pack and what DOA2U holds next to it (the event clocks, the lightning's steps, each slot's seed and start), so seeks, rewinds and events that began before the replay window show as in the fight; see "Replays (rule 10)". The core's `.replay` is wired, and since 2026-12-22 it saves every live frame | cyclotron.c |
 | 8 Online | off (as every imported stage) | |
 
 **rollback.491: the gadget's aura.** The user reports that the main gadget (the
@@ -156,8 +156,7 @@ must allocate all of these on the host, not inside DOA3's slot regions.
   * 0xFE kept.
   * No other types.
 * Proposed `k_stage` area entry: `{ 0x143A40u, 0xC1u, 0, 0, 0, { { 0x14, 0x0C }, END },
-  { { 15, 8 }, END } }`, `out_n` 4, `out_src { -1, 1, 2, 3 }`, `nsurf` 1, `surf { 0 }`,
-  `name_last_word` 1 ("CYCLOTRON").
+  { { 15, 8 }, END } }`, `out_n` 4, `out_src { -1, 1, 2, 3 }`, `nsurf` 1, `surf { 0 }`.
 
 ## Stage Select, Random and automatic picks (rule 8)
 
@@ -317,7 +316,8 @@ above, breakables, extra areas.
    state:
    `{ 0x14, 34, -1, 0, { 0, 0 }, cy_boot, cy_draw, cy_surface, NULL, NULL, NULL, cy_late, D2S_LIST_BOTH, NULL, NULL, NULL, cy_replay },`
    * Without `.late` there are no lightning, sparks, flashes, glow or gate shimmer.
-   * Without `.replay`, KO replays show no events.
+   * Without `.replay`, KO replays show no events. (Wired; until 2026-12-22 the core's save
+     hook was on Lorelei's own writer 0x104090 and never ran, so no record was kept.)
    * `event` is not needed: cyclotron.c polls Player +0x40 / +0x62 itself, as DOA2U does.
 2. **State 4 (+0x40 == 4) on the barriers.** DOA3's 0xA8EC0 gives it only where 0xABAE0
    approves. `d2s_fall_over_stage` follows DOA2U's 0x101B80, which leaves 0x38 out, so
@@ -365,9 +365,7 @@ state, and a line every 600 frames.
    * The glow brightens for frames 0x82 down to 0x51.
 5. **Two quick slams:** both event slots run, the newest one sets the length.
 6. **Pause:** the arcs and sparks hold. Resume, and nothing jumps.
-7. **KO replay:**
-   * the events come at the same frames, with the same effects and SE;
-   * nothing is left over after the replay or at the next round.
+7. **KO replay:** the procedure is under "Replays (rule 10)".
 8. **Next round and rematch:** no event state is carried over; the bolts and orbiters
    restart cleanly.
 
@@ -402,29 +400,84 @@ FUN_00101B10. Its danger zone is **the octagon's 24 barrier walls (0x14)**.
 
 ## Replays (rule 10)
 
-DOA2U records the event state every live frame. It packs 7 bytes into **ReplayData +0x44..+0x4A**:
+### DOA2U (Ghidra, DOA2.xbe)
 
-* +0x44 slot 0's timer;
-* +0x45 slot 0's active / wall / fighter bits;
-* +0x46 slot 1's timer;
-* +0x47 slot 1's bits and the bolt gate 0xE45514;
-* +0x48 0xE45510;
-* +0x4A the event length 0xE451F0.
+* **The record.** `Cyclotron_UpdateAndDraw` 0x23F1B0 packs 7 bytes into **ReplayData +0x44..+0x4A** in INTRO / FIGHT / KO (and OVER 1-3). It packs after the barriers and before the event SE and the live frame's decrement of 0xE451F0:
+  * +0x44 slot 0's timer;
+  * +0x45 slot 0's active / wall / fighter bits;
+  * +0x46 slot 1's timer;
+  * +0x47 slot 1's bits and the bolt gate 0xE45514;
+  * +0x48 0xE45510;
+  * +0x4A the event length 0xE451F0.
 
-The same 7 bytes go into the net stage-state buffer. In a replay, `Cyclotron_ApplyReplayOrNetState` 0x23A930 decodes them with `Cyclotron_DecodeEventState` 0x237030 and the detector does not run. Everything else (orbiters, rotations, elevators, UV scrolls) is time-driven and cosmetic. The orbiter push only follows the event.
+  The same 7 bytes go into the net stage-state buffer.
+* **Playback.** `Cyclotron_ApplyReplayOrNetState` 0x23A930 sets `g_dwCyclotronStateFromRecord` 0xE45518 in REPLAY (or OVER sub-phase 4). It decodes the played record DAT_008a7edc +0x44 with `Cyclotron_DecodeEventState` 0x237030. With that flag set, the detector 0x2370D0 neither ages the slots nor detects. The live-frame decrement of 0xE451F0 is off in replays.
+* **The replay's start.** ResetStageFrameFlags 0x14C280 sets StageWork +0x87 when the state turns to REPLAY. Cyclotron's UpdateAndDraw then clears only 0xE451F0, 0xE454D8 and the three event clocks 0xE45184 / 0xE45480 / 0xE42B78. `Cyclotron_Init` 0x23DE70 is the stage table's init, which StageWorkReset runs at a load and not on +0x87. So the orbiters, rings and bolts go on.
+* **Backwards** (g_bReplayPlayBackwards 0x8A7ED4):
+  * the detector does not set the SE group or positions;
+  * the lightning's angle steps reverse (0x23BED0);
+  * the UV scrolls of 0x23E560 / 0x23B220 / 0x2383E0 reverse.
+* **Not recorded:**
+  * The three event clocks are derived each frame from the slots, and each holds its last value.
+  * The lightning (0x23BED0) and the sparks (0x23CE60) are built from Random and the fighter's bone 0 at the event's first frame (clock == 0x46).
+  * The lightning's angles step once per draw.
 
-Port plan:
+  So DOA2U's replay can show stale arcs after a seek, or for an event that began before the replay window.
+* The other replay globals: Stage_IsReplayPlayback 0x18E360, Stage_IsLiveBattleNotReplay 0x14F0A0, 0x8A7BE1 and 0x8A7C92 are not read by Cyclotron's code. DAT_008a7edc is read by 0x23A930 and by the transition-jump test 0x23A700 (+0xE0 / +0xE2), which is not ported (row 27).
 
-* keep the event state in cyclotron.c;
-* record the 7-byte pack per live fight frame, keyed by DOA3's replay frame;
-* on replay frames, decode it instead of detecting;
-* clear it at the replay's start and at each round's reset.
+### The port (cyclotron.c, 2026-12-22)
 
-DOA3 re-runs the fight in its replays, so detecting again from Player +0x40 / +0x62 should also work. The recorded pack is the safer copy of DOA2U's behaviour. Choose one, then test a round with several barrier hits and watch the whole replay:
+`cy_replay` writes D2S_REPLAY_BYTES (32) per record:
 
-* the effects come at the same frames;
-* the event SE plays again at those frames;
-* no event is left over after the replay.
+| Bytes | What |
+|---|---|
+| 0-6 | DOA2U's pack. Byte 6 is 0xE451F0 before the decrement (`s_n_pack`), as DOA2U's |
+| 7 / 8 / 9 | the clocks 0xE45184 / 0xE45480 / 0xE42B78 |
+| 10 | the lightning's steps since its build |
+| 11 | 1 = written |
+| 12-15 | each slot's seed (u16) |
+| 16-23 / 24-31 | slot 0's / slot 1's start (bone 0 x, z; floats) |
+
+* **The save runs after `cy_draw` but before `cy_late`.** `cy_late` is DOA3's flush hook, so the record holds clocks 8 / 9 and the steps as `cy_late` finds them in that frame.
+* **The detector draws a slot's seed and start.** It does this when an event begins, in a live fight. The lightning and the sparks are built from them with their own LCG (Random's formula). DOA2U samples bone 0 in the extra effect of the same frame.
+* **When the arcs are rebuilt.** They are built at clock 0x46 and whenever they were not built from their slot's event. In the fight that never happens: the newest lightning event is always the picked slot's. In a replay it covers a first record in the middle of an event, a seek and a rewind.
+* **The replay's angles come from the record.** They are the angles at the build plus the recorded steps (0 at clock 0x46). There is no per-draw stepping in a replay.
+* **The sparks' texture-row flicker** is drawn again once per played record (0x5CD558 changes), not once per draw.
+* **The replay's start** (the core's reset) clears only DOA2U's +0x87 clocks. A round's or a load's reset still runs the whole Init.
+* **When the replay ends,** the event slots and clocks are cleared, so no replayed event goes on into the result or the next round.
+* **Backwards:**
+  * the UV scrolls reverse;
+  * the detector's SE group and positions are skipped.
+* **Kept as DOA2U:**
+  * the orbiters, rings, rotations, elevators and arc bolts run on the time step (signed, so they turn back when rewinding);
+  * the danger-KO flag (0x5A25DC) is set in replays too, so the replayed KO looks as it did.
+* **Event SEs** are suppressed by the core in replays (`d2s_se_trigger`). DOA2U plays them from 0x23A580, because its detector sets the group in replays too. Here the detector sets the group once per played record and not backwards, so if the core lets replay SEs through, they will not play twice.
+* **Not ported:** the network half.
+
+### Test (in game)
+
+1. Fight on Cyclotron. In one round, throw the opponent into:
+   * a gate wall (force field, flash A);
+   * a side wall near |x| > 6 (sparks);
+   * a corner (lightning).
+
+   Put two of the hits close together, so that both slots run.
+2. KO the opponent within about 5 s of the last event, and watch the KO replay:
+   * each event's lightning, sparks, force field, screen flashes, glow and fog flash come at the frames they came in the fight;
+   * the arcs have the same shapes, and they twist at the fight's rate during the slow-motion start;
+   * there is no flicker of a rebuilt arc on repeated records.
+3. KO the opponent while an event is still running, so that the replay window starts mid-event. The arcs must show from the replay's first frame, not after a delay and not stale.
+4. Hold the rewind button through an event:
+   * the arcs untwist;
+   * the barrier UV scrolls run backwards;
+   * nothing re-triggers.
+
+   Release it and play on.
+5. After the replay:
+   * no event is left in the result screen;
+   * the next round starts clean (the fog is back, no glow).
+
+With the test switch d2s_test() (DOA3_YOZAKURA_STORY, which also takes screenshots; Logging=1, DOA3_SINGLE_WINDOW=0), the core logs "the KO replay starts" and the played record twice a second. Each record should say "kept".
 
 ## Risks and open questions
 
@@ -435,7 +488,7 @@ DOA3 re-runs the fight in its replays, so detecting again from Player +0x40 / +0
    * Dropping or resampling waves would break "the same sounds".
 2. **`replay_ground` (blocker, small):** it needs the B8 / A3 stores (above).
 3. **Glow divisor (shared):**
-   * `d3d8_post_glow` hard-codes a third-size target (160 / 80 lines). Cyclotron uses a fifth.
+   * Done: `d3d8_post_glow_div` takes the divisor (targets 1440 / div x 480 / div). Cyclotron uses a fifth.
    * The 0xAE marker carries threshold and TFACTOR in 8 bits each. Bits 16-23 are free for the divisor.
    * tf varies per frame (0..1 ramp).
 4. **Danger damage parity:** DOA3 doubles it (above). The user must decide.
@@ -527,3 +580,11 @@ DOA2U's Tag jump-in row for this stage (`g_abTagJumpInRows` 0x6AD790, stage 0x38
 DOA3's aim. The core copies the row into DOA3's table under the stage's DOA3 id
 (`tag_jumpins`, d2s.c; STAGE_IMPORT_GUIDE.md 27.1). Before this the jump-in used DOA3's
 wall fallback: 0.6 outside the nearest wall, at floor + 3.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * The gates' shimmer target, 360 x 240 (params 0x78A3B8).
+* **Bloom**: DOA2U's {div 5, threshold 0.1, TFACTOR the event's 0..1 ramp}, only during a wall event (0x23F0B0). Ported.

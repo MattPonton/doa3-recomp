@@ -23,7 +23,11 @@
 #include "recomp_types.h"
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
+#include "../doa2u_stage.h"
 #include "d2s_fx.h"
+
+uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 
 typedef char motion_size_check[sizeof(D2SFxMotion) == 0x7C ? 1 : -1];
 
@@ -32,7 +36,7 @@ void d2s_fx_motion_start(D2SFxMotion *p, uint32_t mot, int32_t frame, const int1
                          int32_t loops, int32_t bones, uint32_t children, int32_t id)
 {
     int32_t n, i;
-    if (id < 0) return;
+    if (id < 0 || !mot) return;
     n = (int32_t)MEM32(mot);
     p->frames = n;
     if (n < frame) frame = n ? frame % n : 0;
@@ -100,6 +104,7 @@ void d2s_fx_motion_step(D2SFxMotion *p, int n, int rewind)
 {
     for (; n > 0; n--, p++) {
         int32_t f;
+        if (!p->mot || !p->cur) continue;
         if (!rewind) {
             if (p->blend != 0 && --p->blend == 0) {
                 p->frame = p->blend_len + p->next_start;
@@ -200,13 +205,14 @@ static void pose(const D2SFxMotion *p, const D2SFxMotion *tw, uint32_t offs, int
     float twist = 0.0f;
     uint32_t r = (uint32_t)(part * 3 + 3) * 4u;
     D2SMat base, a, b;
+    if (!p->cur || !p->mot) return;
     if (parent && tw->twist_part == part) twist = (float)tw->twist * 9.58738e-05f;
     base = parent ? *parent : d2s_w;
     d2s_w = base;
     if (parent) d2s_w_translate(MEMF(offs + (uint32_t)part * 16u), MEMF(offs + (uint32_t)part * 16u + 4u), MEMF(offs + (uint32_t)part * 16u + 8u));
     else d2s_w_translate(MEMF(p->cur), MEMF(p->cur + 4u), MEMF(p->cur + 8u));
     rot_zyx(p->cur + r, twist);
-    if (p->blend == 0) return;
+    if (p->blend == 0 || p->blend_len <= 0) return;
     a = d2s_w;
     {
         uint32_t f = p->mot + 8u + (uint32_t)(((p->next_start - p->blend) + p->blend_len) * (p->bones + 1) * 12);
@@ -251,14 +257,17 @@ typedef struct {
     int mode;                   /* 0 callback (0x700), 1 alpha (0x400), 2 herd (opaque, no joints), 3 herd + joints */
 } Draw;
 
+static void (*s_sink)(uint32_t id, float a);
+void d2s_fx_motion_sink(void (*fn)(uint32_t obj_id, float a)) { s_sink = fn; }
 static void put(const Draw *d, int32_t id, int joint, float a)
 {
     if (id < 0) return;
+    if (s_sink) { if (a > 0.0f) s_sink((uint32_t)id, a); return; }
     if (d->mode == 1) {
         if (a == 1.0f) d2s_draw_opaque((uint32_t)id);
         else d2s_draw_alpha((uint32_t)id, a);      /* 0x400 / 0x401 */
     } else if (a == 1.0f) d2s_draw_opaque((uint32_t)id);   /* DrawOpaqueObject, 0x288C00(.., 1), 0x287DD0 */
-    else d2s_draw_alpha((uint32_t)id, a);          /* 0x700 / 0x701 */
+    else d2s_draw_ex((uint32_t)id, 0x700, a);      /* 0x700 / 0x701 */
     (void)joint;
 }
 
@@ -270,23 +279,92 @@ static float alpha_of(const Draw *d, int32_t id)
 }
 
 /* 0xE1E60 / 0xE2600 / 0xE1B50 / 0xE2360: part `part` and its children.
- * A joint object (DOA2U: skinned between BlendMatrices {the part, the
- * parent at the part's offset}, 0xE1E10) is drawn rigid with the part. */
-static void draw_part(const Draw *d, const D2SFxMotion *p, int part, const D2SMat *parent)
+ * A joint object is skinned between BlendMatrices {the part, the parent at
+ * the part's offset} (0xE1E10, D3DRS_VERTEXBLEND): joint_begin. */
+/* 2026-12-24: DOA3's object draw has no vertex blend, and an object is drawn
+ * several times a frame (a herd) from lists run later, so each draw gets its
+ * own vertices: p * w + p * (B * A^-1) * (1 - w) in the part's space, in the
+ * slot's scratch (the drawn memory must be under 64 MB), through its own
+ * vertex buffer header (never freed: the device keeps the last one set).
+ * The object's stream pointer is changed only while it is drawn: both the
+ * immediate draw and the lists copy it. */
+#define N_VBH 1024u
+static uint32_t s_jr_off, s_jr_size, s_jr_at, s_vbh, s_vbh_at;
+static unsigned s_jr_frame = ~0u;
+static int s_jr_owner = -1;
+void d2s_fx_motion_joint_room(uint32_t off, uint32_t size)
+{
+    s_jr_off = off; s_jr_size = size; s_jr_owner = d2s_current(); s_jr_at = 0; s_jr_frame = d2s_live_frames;
+}
+static uint32_t joint_begin(uint32_t o, const D2SMat *a, const D2SMat *b)
+{
+    uint32_t nv, vb, src, bytes, at, h, i;
+    float r[3][3], t[3], d[3];
+    int j, k;
+    if (!o || MEM32(o + 0x28u) != DOA2U_OBJ_WEIGHTS || !s_jr_size || s_jr_owner != d2s_current()) return 0;
+    if (s_jr_frame != d2s_live_frames) { s_jr_at = 0; s_jr_frame = d2s_live_frames; }
+    nv = MEM32(o + 0x10u); vb = MEM32(o + 0x14u);
+    if (!nv || !vb || nv > 0x1000u) return 0;
+    bytes = (nv * 0x20u + 0x7Fu) & ~0x7Fu;
+    if (bytes > s_jr_size) return 0;
+    if (s_jr_at + bytes > s_jr_size) s_jr_at = 0;
+    at = d2s_slot_scratch(s_jr_off, s_jr_size);
+    if (!s_vbh) {
+        s_vbh = xbox_HeapAllocHigh(N_VBH * 16u, 16);
+        for (i = 0; s_vbh && i < N_VBH; i++) {
+            MEM32(s_vbh + i * 16u) = MEM32(vb) & ~0x780000u;   /* not the device's own count */
+            MEM32(s_vbh + i * 16u + 4u) = MEM32(s_vbh + i * 16u + 8u) = 0;
+        }
+    }
+    if (!at || !s_vbh) return 0;
+    at += s_jr_at; s_jr_at += bytes;
+    h = s_vbh + (s_vbh_at++ % N_VBH) * 16u;
+    MEM32(h + 4u) = at;
+    /* B in A's space (both rigid; row vectors) */
+    for (k = 0; k < 3; k++) d[k] = b->m[12 + k] - a->m[12 + k];
+    for (j = 0; j < 3; j++) {
+        t[j] = d[0] * a->m[j * 4] + d[1] * a->m[j * 4 + 1] + d[2] * a->m[j * 4 + 2];
+        for (k = 0; k < 3; k++) r[j][k] = b->m[j * 4] * a->m[k * 4] + b->m[j * 4 + 1] * a->m[k * 4 + 1] + b->m[j * 4 + 2] * a->m[k * 4 + 2];
+    }
+    src = MEM32(vb + 4u) & 0x03FFFFFFu;
+    for (i = 0; i < nv; i++) {
+        const float *p = (const float *)XBOX_PTR(src + i * 0x20u);
+        float *q = (float *)XBOX_PTR(at + i * 0x20u), w = MEMF(src + nv * 0x20u + i * 4u), v = 1.0f - w;
+        for (k = 0; k < 3; k++) {
+            q[k] = p[k] * w + (p[0] * r[0][k] + p[1] * r[1][k] + p[2] * r[2][k] + t[k]) * v;
+            q[3 + k] = p[3 + k] * w + (p[3] * r[0][k] + p[4] * r[1][k] + p[5] * r[2][k]) * v;
+        }
+        q[6] = p[6]; q[7] = p[7];
+    }
+    MEM32(o + 0x14u) = h;
+    return vb;
+}
+static void joint_end(uint32_t o, uint32_t vb) { if (vb) MEM32(o + 0x14u) = vb; }
+static void draw_part(const Draw *d, const D2SFxMotion *p, int part, const D2SMat *parent, int depth)
 {
     D2SMat m;
     uint32_t list;
+    if (depth >= 32 || part < 0 || part >= p->bones) return;
     pose(p, d->tw, d->offs, part, parent);
     m = d2s_w;
     put(d, d->objs[part], 0, alpha_of(d, d->objs[part]));
     if (d->joints && d->joints[part] >= 0 && d->mode != 2) {
+        uint32_t o = d2s_obj_at((uint32_t)d->joints[part]), vb;
+        D2SMat b;
+        d2s_w = *parent;
+        d2s_w_translate(MEMF(d->offs + (uint32_t)part * 16u), MEMF(d->offs + (uint32_t)part * 16u + 4u), MEMF(d->offs + (uint32_t)part * 16u + 8u));
+        b = d2s_w;
+        vb = joint_begin(o, &m, &b);
         d2s_w = m;
         put(d, d->joints[part], 1, alpha_of(d, d->joints[part]));
+        joint_end(o, vb);
+        d2s_w = m;
     }
-    list = MEM32(d->tw->children + (uint32_t)part * 4u);
+    list = d->tw->children ? MEM32(d->tw->children + (uint32_t)part * 4u) : 0u;
     if (list) {
         int32_t c;
-        for (; (c = (int32_t)MEM32(list)) != -1; list += 4u) draw_part(d, p, c, &m);
+        int guard = 0;
+        for (; guard < 64 && (c = (int32_t)MEM32(list)) != -1; list += 4u, guard++) draw_part(d, p, c, &m, depth + 1);
     }
 }
 
@@ -294,13 +372,15 @@ static void draw_root(const Draw *d, const D2SFxMotion *p)
 {
     D2SMat m;
     uint32_t list;
+    if (!p->mot || !p->cur || p->bones <= 0) return;
     pose(p, d->tw, d->offs, 0, NULL);
     m = d2s_w;
     put(d, d->objs[0], 0, alpha_of(d, d->objs[0]));
-    list = MEM32(d->tw->children);
+    list = d->tw->children ? MEM32(d->tw->children) : 0u;
     if (list) {
         int32_t c;
-        for (; (c = (int32_t)MEM32(list)) != -1; list += 4u) draw_part(d, p, c, &m);
+        int guard = 0;
+        for (; guard < 64 && (c = (int32_t)MEM32(list)) != -1; list += 4u, guard++) draw_part(d, p, c, &m, 1);
     }
 }
 

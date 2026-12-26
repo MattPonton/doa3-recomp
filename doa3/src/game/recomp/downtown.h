@@ -19,8 +19,10 @@ void dt_event(int f, int kind, int wall2u);
  * panels' own grounds, Downtown_PatchPanelHeight 0x1466D0 and
  * Downtown_BlendPanelSeams 0x146BF0) */
 int  dt_height(float x, float z, float *y);
-/* GuestStage.replay: the replay word (DOA2U ReplayData +0x44) and the moving
- * scenery, D2S_REPLAY_BYTES a frame */
+/* GuestStage.replay: the replay word (DOA2U ReplayData +0x44), the moving
+ * scenery, the fences and the last panel / window break's seed and age,
+ * D2S_REPLAY_BYTES a frame (play 0: written after the frame's update; play 1:
+ * the played record, put in at the next draw; layout: downtown.c) */
 void dt_replay(uint8_t *bytes, int play);
 
 #endif

@@ -22,6 +22,7 @@ dip switch on), and fights run on it at full speed.
 | 6b Sound | done: DOA2U's stage bank (env_NC.wva + its footstep waves from game_se.wva, built from datahdd.afs), its ambience scripts (two loops, the river fading with distance) and wall-splat thud, its footsteps by surface | doa2u_stage.c `build_se_bank`, yozakura.c (sounds), recomp_manual.c 0x85C40 / 0x99B30 |
 | 6c Walls and floor | done: DOA2U's wall kinds (no-splat walls, full walls, the bridge's low rails cut from its posts at DOA2U's 1.2) and floor values (the paving inside the ring). The rails behave as DOA3's half-walls by the user's decision (2026-12-08): the first hit gives the close splat (slump), the next the bend over the rail; the earlier hand edit 0xA7EA7 (DOA2U's bend on every hit) is removed. Yozakura is in DOA2U's secondary fall-over group (0x101C00), so a thrown fighter meets its walls as there (`d2s_secondary`, gen edits in 0xA7990 / 0xA8B10 / 0xABA50) | doa2u_stage.c `ground_out`, d2s.c `d2s_secondary` |
 | 6d Danger zones / boundaries | done (2026-12-08) through DOA3's own rule 0xAA8C0. DOA2U's Yozakura case in `QueryStageBoundaryAndDangerWalls` 0x105380 is move-dependent only: polyline boundaries, wall type 0x11, picked by the opponent's move (5 sets at 0x440A38 for match 1, 4 at `*0x6A8070` for 2 / 3). DOA3's airborne-throw lists 0x2D2F40 / 0x2D2F90 stand in for DOA2U's lists. Air throws always meet the 2 / 3 group (the user's rule), so that group is ported: the 4 sets at `*0x6A8070` (0x440A40) are read from the player's DOA2.xbe at boot (d2s.c `move_bounds_src`, rollback.484). Their hit region is the band under the bridge (z -8.63..-2.53, x -4.8..5), the far edge (z < -21) and a post at x -12..-10.4. A forced test, with the lists skipped, stopped the fighters at z -2.50. A hand test with a listed air throw is still to do | d2s.c, gen 0xAA8C0, STAGE_IMPORT_GUIDE.md 0.1, 8.6 |
+| 6e Replays (guide rule 10, section 28) | done 2026-12-22: the core's reset at the KO replay's start; FUN_001E6E00's reset of the bone history and kicked petals on +0x87 (a round, the replay's start) and while the replay rewinds (0x8A7ED4); the blossom shower recorded (`yoz_replay`: state, tree, its random state, steps, alpha) and rebuilt from the played record, so a replayed trunk hit sets it off as the fight's did (DOA2U records no shower; its replay lets the last one run on). DOA2U's wall-splat thud bytes (+0x44 / +0x45) are DOA3's splat SE path here | yozakura.c |
 | 7 Online | off | |
 
 Still to do:
@@ -286,8 +287,9 @@ is off.
 * **Order.** Opaque objects go through DOA3's 0x17D900 (drawn there and
   then), so the stage is down before the fighters and their shadows, which
   land only where it wrote the stencil. Faded objects go through
-  DrawStageObject (0x17DD20) into the frame's last list. The effects (the
-  river surface 0xAA, kicked-up and falling petals) are queued into a list
+  DrawStageObject (0x17DD20) into the frame's last list. The river (0xA8, its
+  reflection and the surface 0xAA) comes before the fighters' hair (2026-12-23:
+  `d2s_draw_ex`, extra effect 1). The effects (kicked-up and falling petals) are queued into a list
   of their own and run after the frame's lists (0x180730 hook), as DOA2U's
   FlushRenderQueue effect slots run after the fighters.
 * **Camera.** The eye, target, view and projection DOA3's camera setter
@@ -313,7 +315,7 @@ is off.
        * c20-c23 W * V' * P, the target through the mirrored camera.
        Its states: stage 0 the target, stage 1 alpha * its texture, TFACTOR 0x48FFFFFF,
        blend SRCALPHA / INVSRCALPHA, no z writes, alpha GREATER, fog off.
-  * The target is registered with the host for Reflection resolution.
+  * The target follows Reflection resolution, as every offscreen buffer.
   * Until 2026-12-08 the river ran on DOA3's water pass 0xE31E0 and DOA3's water shader.
     That shader (0x299F40, 25 instructions) is not DOA2U's (30), and the pass mirrors the
     world under the real view (winding flipped; on Koku An the lit scene came out black).
@@ -339,7 +341,9 @@ is off.
   yozakura.c asks for it after the effects list with NOP marker 0xAE
   (threshold and TFACTOR, 8 bits each), which nv2a_pgraph_d3d11.c runs in
   order with the guest's draws (not in hidden replay frames). The
-  intermediate targets keep 160 / 80 lines whatever the host resolution.
+  intermediate targets are the Xbox's size times Reflection resolution:
+  480 x 160, 480 x 80, 240 x 80 (DOA2U's fights draw a 1440 x 480 frame,
+  2x supersampled across; STAGE_IMPORT_GUIDE.md, the glow's row).
   Only frames Yozakura was drawn in ask for it (the stage bank keeps the
   id after the fight, through the menus), and the host lets its targets go
   after a frame without it.
@@ -447,3 +451,11 @@ section is still has to be read from 2U's `InitStageCollisionData` 0x144F70 /
    overrides; the DOA2U engine pieces DOA3 lacks (post-FX glow, extra
    effect callbacks) carried over with them.
 7. Online: not offered (the dip switch is off in netplay sessions).
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * The river's mirror target, 256 x 256 (`d2s_mirror_create(.., 8, 8)`).
+* **Bloom**: DOA2U's {div 3, threshold 0.1, TFACTOR 0.8}, slot 5 (0x1E6C90). Ported.

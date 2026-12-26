@@ -138,6 +138,11 @@ typedef enum NV2ATextureMode {
     NV2A_TEXMODE_3D      = 1,  /* 3D / volume texture */
     NV2A_TEXMODE_CUBEMAP = 2,  /* Cube map */
     NV2A_TEXMODE_NONE    = 3,  /* No texture bound */
+    /* 2026-12-20: NV2A BUMPENVMAP (DOA2U's water, d2s_fx_rwater.c): a 2D
+     * texture at tc + M * (du, dv), (du, dv) the signed .rg of the stage's
+     * input texture (bump_src), M its 2x2 BUMP_ENV_MAT (the constants'
+     * bumpmat), as xemu's psh.c */
+    NV2A_TEXMODE_BUMPENV = 4,
 } NV2ATextureMode;
 
 /* ================================================================
@@ -182,6 +187,11 @@ typedef struct NV2ACombinerOutput {
     int                  cd_dot;     /* 1 = dot product for CD */
     int                  mux_sum;    /* 1 = mux(R0.a, AB, CD) instead of AB+CD */
     NV2AOutputMapping    output_map; /* Scale/bias applied to results */
+    /* 2026-12-20: RGB outputs, bits 19 / 18 (xemu psh.c AB_BLUE_TO_ALPHA /
+     * CD_BLUE_TO_ALPHA): the destination's alpha takes its blue as well
+     * (DOA2U's water: N.L dotted into r1, its alpha raised to the 8th) */
+    int                  ab_blue_alpha;
+    int                  cd_blue_alpha;
 } NV2ACombinerOutput;
 
 /* ================================================================
@@ -234,6 +244,7 @@ typedef struct NV2ACombinerState {
      * TEXCTL0 ALPHAKILLEN (bit 2), D3DTSS_ALPHAKILL; a pixel whose stage-i
      * texel has alpha 0 is discarded, as xemu's psh.c does */
     DWORD alpha_kill;
+    DWORD debug_out;   /* debug (DOA3_RWATER_VIEW): 1 t1, 2 t3, 3 alpha, 4 r0, 5 t0 */
 
     /* --- Projective stage 0 (2026-12-10) --- 1: stage 0 samples at
      * tc0 / tc1.y, q carried in T1's v (NV2A 2D-projective texture mode;
@@ -242,6 +253,10 @@ typedef struct NV2ACombinerState {
      * shimmer items' mask) and q is the clip w. s, t and q are
      * interpolated perspective-correctly and divided per pixel. */
     DWORD t0_proj;
+
+    /* --- Bump-env input (2026-12-20) --- the texture a BUMPENV stage takes
+     * (du, dv) from (NV097_SET_SHADER_OTHER_STAGE_INPUT; 0 for stage 1) */
+    DWORD bump_src[NV2A_MAX_TEXTURES];
 } NV2ACombinerState;
 
 /* ================================================================
@@ -261,6 +276,7 @@ typedef struct NV2APSConstants {
     UINT  alpha_func;                       /* D3DCMPFUNC enum value */
     UINT  alpha_test_enable;                /* 0 or 1 */
     UINT  fog_enable;                       /* 0 or 1 */
+    float bumpmat[NV2A_MAX_TEXTURES][4];    /* 2026-12-20: per stage BUMP_ENV_MAT {00, 01, 10, 11} (NV2A method order) */
 } NV2APSConstants;
 
 /* ================================================================
@@ -332,6 +348,9 @@ ID3D11PixelShader *d3d8_combiners_get_shader(const NV2ACombinerState *state);
 
 /** Use `st` (decoded from NV2A registers) for the next draws; NULL ends it. */
 void d3d8_combiners_set_direct(const NV2ACombinerState *st);
+
+/** 2026-12-20: the BUMPENV stages' matrices for the next draws (NULL: zero). */
+void d3d8_combiners_set_bumpmat(const float m[NV2A_MAX_TEXTURES][4]);
 
 /**
  * Prepare for a draw call using register combiners.

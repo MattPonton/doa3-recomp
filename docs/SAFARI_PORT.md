@@ -1,8 +1,11 @@
-# Safari (DOA2 Ultimate) as a DOA3 stage: research notes and port spec
+# Safari (DOA2 Ultimate) as a DOA3 stage: port notes
 
 Follows [STAGE_IMPORT_GUIDE.md](STAGE_IMPORT_GUIDE.md). Its shape follows
 [RAYHOUSE_PORT.md](RAYHOUSE_PORT.md); [KOKUAN_PORT.md](KOKUAN_PORT.md) is the precedent
-for multi-area stages. This is a research-complete port spec: nothing is implemented yet.
+for multi-area stages. The stage is ported (2026-12-24): safari.c and safari_actors.c, and is
+on Stage Select (the user, 2026-12-24).
+Sections 1-8 are the research the port was written from; "Status" says what was built and
+where it differs.
 Every Safari-specific DOA2U function and table named here is renamed and commented in the
 DOA2.xbe Ghidra project (`Safari_*`, `g_flSafari*`, `g_dwSafari*`). The plate comments
 end with "doa3-recomp: <plan>". Shared functions were not touched; section 9 lists what
@@ -35,20 +38,62 @@ everything Safari brings is new to DOA3:
 
 ## Status
 
-**Core (rollback.487, STAGE_IMPORT_GUIDE.md 23): built, but multi-tier work is PAUSED (the user, 2026-12-08), and nothing below is tested in a fight.** Built: up to 9 areas, the real area held host-side (`d2s_area`) while the tier byte stays 0 / 1, the per-area height scale (`g_d2s_hscale` in 0xDBE20 / 0xDBFF0 / 0xDC0E0). DOA2U's 0x21 cliff edges can map to DOA3's 0xE stage-fall-throw edge in the AreaDef; the default is off while paused. Multi-area data goes in `D2STiers` through `d2s_tiers_set` (next area, fall damage, landing, scripted fall shots, jump anchors, fall edges, stairs, immediate switch). Ready too: 4 areas. Not done: the host loader for sSV_mot.bin.
+DOA3 stage 0x5A (`D2S_SAFARI`), Stage Select row 0x1B. Code: `safari.c` (the stage, its
+water, effects, falls, props, events, replay), `safari_actors.c` (the animals), `safari.h`.
 
-| Step | State | Where |
-|---|---|---|
-| 1 Files, T: names, a DOA3 id in 0x4E-0x7F (0x57 / 0x58 taken), file row; **sSV_mot.bin (2 MB) as a third file** | not started | d2s.c, doa2u_stage.c |
-| 2 Ground, walls, floor (converter): 4 grounds + 9 extra dat sections (13 in all) | not started; **`at[8]` / `out_src[8]` and `D2S_AREAS` 2 are too small** (shared core) | doa2u_stage.c, doa2u_stage.h |
-| 3 Stage Select row (singles only, not Tag), art, flyby; reverb 81 / 155; lights, fog | not started; a third singles stage meets the 16-byte variant-array blocker ([STAGE_SELECTION_AND_REPLAY.md](STAGE_SELECTION_AND_REPLAY.md)) | d2s.c |
-| 4 Sound: env_SV.wva (42 waves, 614,396 bytes) + 54 SE records / 82 emitters | not started; **needs the bigger stage SE bank and SE_RECS >= 54, SE_EMS >= 82** (shared core) | d2s.c |
-| 5 Stage code: effect inventory (section 4) | not started | new safari.c |
-| 6 Props: 3 (one static post in area 2, two moving animals in area 3) | not started | safari.c, d2s.c (D2SProps) |
-| 7 Wall breaks | none (wall hits and prop hits fire animal "stage events" only: E17) | |
-| 8 Danger zones: the transitions (section 5), one move-boundary set (area 2), no damage floor | not started | d2s.c, recomp_manual.c, safari.c |
-| 9 Replays | not started (section 6) | safari.c |
-| 10 Online | off (as for the other imported stages) | |
+| Step | State |
+|---|---|
+| 1 Files, names, file row, sSV_mot.bin | done. The motion file and the tail of the original stage_SV.xpr are read on the host (safari_actors.c) |
+| 2 Ground, walls, floor: 4 areas, 13 dat sections | done |
+| 3 Stage Select row, art, flyby; reverb; lights, fog | done; on the singles list, as DOA2U (`stage_lists`, d2s.c), and in the random picks that follow it; not in Tag |
+| 4 Sound: 42 waves, 54 records, 82 emitters | done |
+| 5 Stage code (section 4) | done, except the rows marked in section 4 |
+| 6 Props: the post, the two hippos | done; the hippos' ovals turn with them (`d2s_prop_yaw`) |
+| 7 Wall breaks | none in DOA2U |
+| 8 Transitions, move boundary | done |
+| 9 Replays | done (`sf_replay`: area, event, scroll, the hippos' clips and places) |
+| 10 Online | off, as the other imported stages |
+
+### Tested (2026-12-24)
+
+In scripted runs, with the pictures and the log read:
+
+* All four areas with the fight camera, and fixed views of each group of animals.
+* Falls: 0 to 1 (branches, dust, sounds), 0 to 3 (both fall shots), 1 to 2 by Hayabusa's
+  stage-fall throw at the foot of the path.
+* Stage events 4, 8, 10, 15 (0xF) and 16 (0x10); the others share the same code and were
+  not each seen.
+* The KO replay in areas 2 and 3, the Stage Select reel (both shots), a pick from it, and
+  stage changes in both directions with `DOA3_YOZTEST_STATES=1`.
+* Frame time: about 2.8 ms of game work a frame.
+
+Not tested: Tag (DOA2U does not list Safari there), and a KO replay of a fall.
+
+### Found while building it
+
+* **Animals with joints are skinned.** 89 of the xpr's objects have 0x24-byte vertices
+  (position, weight, normal, uv; the object's +4 is 1). The converter packs them to 0x20
+  with the weights after them, and the motion player skins them on the CPU for each draw.
+  STAGE_IMPORT_GUIDE.md 24.1.
+* **0x700 and 0x702 draw on the spot.** Queued, the near ground's soft edges blended over
+  the empty background and showed black. STAGE_IMPORT_GUIDE.md 26.6d.
+* **The fades during a fall** (camera state 0x1B) have their own rules by the entry's mode:
+  1 fades only in a fall, 2 never in one, 3 only while the eye is not above y 1.4, 4 may
+  reach 0. A fighter stunned, thrown or lying down hides nothing then. Without this the
+  west cliff vanished as the second fighter stood behind its lip.
+* **A prop hit comes before the wall splat's event** in DOA2U. DOA3's order is the other
+  way round, so the prop hit takes over the event of the same contact.
+
+### Not as DOA2U
+
+* **Fall-throw sounds** play for every fighter. DOA2U leaves some out by FighterId.
+* **Bass's splash** (record 0x17A) is not ported: DOA3 has no move to hang it on.
+* **Win spots** (`Safari_SelectWinPosition*`, 0x14AD30) are not applied: DOA3 has no hook.
+* **Stage-fall throws** use DOA3's own throws and camera (the user's rule). As in DOA2U they
+  skip the path and its tumble: the pair lands in the river east (guide 23.5).
+* **A knock off the east edge** gives DOA2U's stair tumble down the path (guide 23.5), then
+  the other fighter jumps. The fall starts at the nearest of DOA2U's four points (0x69EED8).
+* **Every round starts in area 0**, as DOA3's tiered stages do.
 
 ## 1. Identity
 
@@ -189,8 +234,11 @@ dat (298,080 bytes) fits the 0x140000 slot / 1 MB region (guide section 5).
 
 Every call made by `Safari_UpdateAndDraw` 0x251340 and `Safari_Lifecycle` 0x251B40, by
 effect. Fight-cutscene column: "both" = the effect runs in fights and in cutscenes or the
-flyby. All entries are **not started**. Animal species are not identified from code; the
-names below are tentative (from size and behaviour).
+flyby. All are ported except E25 (online), E31 and what "Not as DOA2U" lists. The last
+column is the plan they were written from. The species below were guesses from the code;
+the pictures showed most of them: C28 elephants, BF8 / D18 lions, D9C vultures, B04 and
+C98 flamingos (C98 flying), B70 and C14 hippos (C14 the two in area 3's water). The
+giraffes, zebras and other birds are among C50, DBC and B38.
 
 | # | Effect | DOA2U | Fight-cutscene | Proposed DOA3-host mechanism |
 |---|---|---|---|---|
@@ -203,10 +251,10 @@ names below are tentative (from size and behaviour).
 | E7 | Fighter-in-water flags (areas 0-2: x > 12, z < 2.54; area 3: x -20.2..-5.4, z -9.65..10.1) | `Safari_ProcessFighterWaterZones` 0x2408E0 | fight | port 1:1 (feeds E9 / E15) |
 | E8 | Additive billboard pool, 300 entries (object +0x418) | `Safari_ResetBillboardPool` 0x241BC0, `Safari_DrawBillboardPool` 0x241C00 | both | host pool in safari.c |
 | E9 | Splash droplets, 200 (gravity 0.002, die below y -2.52; point sprites, texture 0x78D240, objects 0x78D23C) | `Safari_ResetSplashDroplets` 0x241D00, `Safari_CreateSplashDroplets` 0x241D70, `Safari_DrawSplashDroplets` 0x241E60 | fight | host pool; point sprites through the host's path |
-| E10 | Shader-drawn effect objects (+0x518 / 0x51C / 0x524, VS constant 0x71; 0x26C140 / 0x26C6C0 / 0x26C980 / 0x26CFE0) and the object list 0x1F, 0x2A-0x3A (0x240A10 -> 0x26BD20) | 0x240AC0, 0x240A10 | both | port; compile DOA2U's shaders from DOA2.xbe at boot (as d2s_mirror) |
+| E10 | Shader-drawn effect objects (+0x518 / 0x51C / 0x524, VS constant 0x71; 0x26C140 / 0x26C6C0 / 0x26C980 / 0x26CFE0) and the object list 0x1F, 0x2A-0x3A (0x240A10 -> 0x26BD20) | 0x240AC0, 0x240A10 | both | port with the shared `d2s_rwater` (d2s_mirror.c, done for Aerial Gardens 2026-12-20; AERIALGARDENS_PORT "The water") |
 | E11 | Heat shimmer (0x78D1B0) | 0x240BC0 -> shared 0x27ADB0 / 0x27BE10; created by 0x27AED0 in Init; pixel shader freed in Unload | both | the shared shimmer port (Miyama / Island notes) |
 | E12 | Lens flare (0x78D7C0: sun at (2800, 1473, -2754)) | shared 0x276910 (Init), 0x2775B0 (update), 0x276EE0 (draw) | both | the shared lens-flare port |
-| E13 | Occlusion fades, 35 PVX entries (0x78D24C): step 1.0 on a camera cut else 0.1, a per-area flag, camera state 0x1B special; also 0x245BD0 (0x14B400, `FUN_000622F0`, 0x102410) | `Safari_ProcessOcclusionFades` 0x249EA0; dat section 8; shared 0x14B4D0 / 0x14B5E0 | both | the shared PVX fades (d2s) |
+| E13 | Occlusion fades, 35 PVX entries (0x78D24C): step 1.0 on a camera cut else 0.1, a per-area flag, camera state 0x1B special (the rules: "Found while building it"); also 0x245BD0 (0x14B400, `FUN_000622F0` = the fighters' shadow fade: (on, frames, 0) into 0x854DA8, read by 0x62520; 0x102410) | `Safari_ProcessOcclusionFades` 0x249EA0; dat section 8; shared 0x14B4D0 / 0x14B5E0 | both | the shared PVX fades (d2s) |
 | E14 | **Animal actors** (0x1F-dword actors, baked-motion player 0xE1820 set clip / 0xE18C0 blend queue / 0xE1970 queue next / 0xE19B0 advance / 0xE2120, 0xE2AC0, 0xE2F60 matrices and draw; shared with Aquarium). Groups listed under the table | `Safari_CreateActors` 0x24B180, `Safari_ProcessActors` 0x24D920, 0x250E20 (0x2506F0 / 0x250B30 group behaviour), 0x2461B0 | both (larger in the flyby) | port the actor player once in the shared core (Aquarium needs it too); safari.c holds the groups; motions from sSV_mot.bin loaded by the host |
 | E15 | Head tracking: paired actors (list 0xE45BA0) look at the nearer fighter (+0x48 yaw, clamped) | `Safari_ProcessHeadTracking` 0x240230, `Safari_ApplyHeadTracking` 0x240040 | fight | port 1:1 |
 | E16 | Small particle group 0xE45C80 (18 x 0x24, about 6 per set), moves backwards in replay rewind | 0x245400, 0x245780 (draw 0x287DD0), 0x245880 | both | port 1:1 |
@@ -216,10 +264,10 @@ names below are tentative (from size and behaviour).
 | E20 | Extra-effect callbacks: slot 1 `LAB_0024ACB0` (not a function yet), slot 3 `StubbedOut`, slot 5 `Safari_DrawExtraEffects` 0x245F00 (shimmer, billboards, droplets, lens-flare draw after the fighters) | `SetExtraEffectFunc` x3 | both | host after-fighters hook |
 | E21 | 0x3C-slot callback table 0x78D558 over block 0xE45BB8 (+0xD20) | 0x2446E0 | both | port 1:1 |
 | E22 | Round reset: particles, actors, events | 0x24A1A0 (0x2445D0, 0x244650, 0x244970, 0x23F4C0, 0x2F0C0) | fight | safari.c reset hook |
-| E23 | 0x2458D0 (0x1023B0 with 0xE45B34 / 0xE45B94: a per-fighter wall query) | 0x2458D0 | fight | identify before porting (open) |
+| E23 | 0x2458D0 (0x1023B0 with 0xE45B34 / 0xE45B94: a per-fighter wall query) | 0x2458D0 | fight | for 40 frames after a prop hit, that fighter is left out of the animals' fades (`sfa_hide_frame`) |
 | E24 | Replay record / playback | `Safari_RecordReplayStageState` 0x243DE0, `Safari_ApplyReplayStageState` 0x243820 | replay | section 6 |
 | E25 | Online send / apply | `Safari_SendNetStageState` 0x2444C0, `Safari_ApplyNetStageState` 0x2443B0 | online | not ported (online off) |
-| E26 | Init: flyby flag, stage matrix 0xE45CC0 (translate y +1), actors, 0x250610, 0x249080, particles, water resets, shimmer, lens flare, fades = 1, `FUN_000622F0` | `Safari_Init` 0x2510A0 | both | safari.c init hook |
+| E26 | Init: flyby flag, stage matrix 0xE45CC0 (translate y +1), actors, 0x250610, 0x249080, particles, water resets, shimmer, lens flare, fades = 1, `FUN_000622F0` (the shadow fade, E13) | `Safari_Init` 0x2510A0 | both | safari.c init hook |
 | E27 | Load: work from `DAT_0087D0BC`, buffers 0xE45B08 (0xF160: +0x2000, +0x9D00, +0xD540), 0xE45BB8 (0xD24), 0xE45C80 (0x288), `FUN_00245F50` | `Safari_HandleLoad` 0x24AF50 | both | safari.c load hook (host heap) |
 | E28 | Unload: surface sims, shaders, shimmer pixel shader | `Safari_HandleUnload` 0x24B140 | both | safari.c unload hook |
 | E29 | Lights, fog, fighter lights, win-pose lights | rows in section 1 | both | d2s.c tables_load by id |
@@ -380,9 +428,7 @@ BATTLE_STATE_REPLAY or OVER with 0x875C10 == 4).
    is over the stage SE slot (0x36000). Both need the shared-core fixes in section 8.
 2. **SE limits.** 54 records / 82 emitters, against SE_RECS 8 / SE_EMS 12.
 3. **D2S_AREAS 2 -> 4**, and the converter's 8-section arrays.
-4. **Stair transition.** DOA3 has no immediate-switch tier change. The area 0 -> 1 drop
-   needs a new rule in the tier-switch override; the area 1 -> 2 drop needs a hook on
-   DOA3's stage-fall throw edge move.
+4. **Stair transition.** Done in the shared core (guide 23.5).
 5. **Not identified:**
    * what cutscene 0x8D shows;
    * extra-effect slot 1 `LAB_0024ACB0`;
@@ -393,27 +439,6 @@ BATTLE_STATE_REPLAY or OVER with 0x875C10 == 4).
    player** (0xE1820 family) are shared and unported. Safari cannot look right without
    both.
 7. **DOA3 floor 7 is a damage floor.** Never pass DOA2U 7 through.
-
-**Suggested build order**
-
-1. Files, id, the select row (singles only), lights / fog / reverb; area 0's ground and
-   walls (0x16 / 0x21 -> 0xE). A playable outcrop with no falls: falls stop at the edges
-   until step 2.
-2. Area 1 and the east drop (TransitionID 1): `D2S_AREAS` 4, the converter arrays, the
-   tier-switch rule with the immediate switch and the airborne fall, fall damage 20, the
-   camera state 6 follow shot.
-3. Area 3 and the west drop (TransitionID 3): the drop offset 1.0 at 0xA8420, the
-   landing points into 0xA1F00, fall damage 30.
-4. Area 2 and the throw drop from the foot of the path (floor 6 / 7 hook); the move
-   boundary (0xAA8C0); prop 0.
-5. Static scenery by area (E1-E3), sound (bank, SE limits, E19), footsteps.
-6. Water: the surface sims (dat 4-12), the water module, splashes (E4-E9).
-7. Shared modules: the actor player and sSV_mot.bin, then the herds (E14 / E15), the
-   particle emitters (E18), stage events (E17), props 1 / 2.
-8. Shimmer, lens flare, fades, billboards (E8, E11-E13, E16, E20-E22); replays (section 6).
-
-Effort: large. The transitions are about Koku An's size; the actor player and the
-particle system are new shared modules; the rest is 1:1 porting.
 
 ## 8. Notes for the shared core / other agents
 
@@ -495,3 +520,13 @@ particle system are new shared modules; the rest is 1:1 porting.
 * `g_flSafariWinPositions` 0x6E3840 (float[60]; the yaw and area fields are dwords).
 
 Saved with `save_all_programs`. No DOA3 (Default.xbe) writes.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * The water's mirror target, 256 x 256.
+  * The shimmer target, 256 x 256 (params 0x78D1F0).
+  * DOA3's own water pass (`d2s_fx_water_init`): its guest targets.
+* **Bloom**: none in DOA2U.

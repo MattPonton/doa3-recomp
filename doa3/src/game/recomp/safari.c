@@ -4,7 +4,7 @@
  * Safari_HandleLoad 0x24AF50, the extra effect slots 1 (0x24ACB0) and 5
  * (Safari_DrawExtraEffects 0x245F00)). Every table and draw list is read from
  * the player's DOA2.xbe at run time (guide 0); nothing of DOA2U's data is in
- * this source. docs/STAGE_IMPORT_GUIDE.md section 22, docs/SAFARI_PORT.md.
+ * this source. The animals are safari_actors.c. docs/STAGE_IMPORT_GUIDE.md section 22, docs/SAFARI_PORT.md.
  *
  * Four areas (DOA2U's SubStageID): 0 the rock outcrop, 1 the path down to
  * the bank, 2 the river east, 3 the river west. The falls between them are
@@ -39,6 +39,9 @@ void sub_00180730_gen(void);
 #define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
 #define A_SLOT_FILES       0x5A0D70u   /* per slot {xpr, dat, ?} */
 #define A_WORLD_MATRIX     0x5964B0u
+#define A_PHASE            0x596A37u   /* 1 fight, 2 KO, 3 the replay, then the end */
+#define A_SPLAT_ROW10      0x2D3C98u   /* g_awWallSplatMoves row 10 (a prop's): 4 u16 */
+#define A_WALL_THROW       0x9B2898u   /* byte a fighter: the wall-throw splat trigger */
 #define A_PAUSED           0x5A27A0u   /* 1 in the pause */
 #define A_GAME_MODE        0x5A2858u   /* 0 attract, 1 menus (the Stage Select reel), 2+ modes */
 #define A_RS_STENCIL       0x1EB164u   /* D3D__RenderState[STENCILENABLE] */
@@ -46,6 +49,10 @@ void sub_00180730_gen(void);
 #define A_RINGS            0x9BB908u   /* DOA3's water module: 12 bone-height rings, 0xF8 each */
 #define A_FALL_THROW_REQ   0xA96A0u    /* CheckStageFallThrowRequirement (cdecl fighter, kind) */
 #define P_IN_FALL          0x50u       /* Player +0x50: InStageFall */
+#define A_TIER_DONE        0xC59862u   /* a transition ran this round */
+#define A_GROUND_REF_Y     0x9B80ECu   /* the ground's reference y */
+#define P_MOVE             0x2Eu
+#define P_STATE            0x33u       /* 0xA thrown, 0xB held */
 
 /* ── DOA2.xbe ──────────────────────────────────────────────────────────── */
 #define X_LIST_A0       0x78A428u   /* 36 u16: area 0's opaque objects */
@@ -76,6 +83,11 @@ void sub_00180730_gen(void);
 #define X_FADE_A12_CUT  0x78D4E0u   /* 2 */
 #define X_FADE_A3       0x78D4E8u   /* 20 */
 #define X_PROP0         0x78D678u   /* prop 0's collider: {x, y, z, -, rx, h, rz, type, -, axis x, y, z, -} */
+#define X_PROP_C14      0x78D6BCu   /* props 1 / 2: {rx, h, rz}, 0x34 apart */
+#define X_DEB_OBJS      0x78D538u   /* the broken branches: 5 u16 objects by type */
+#define X_DEB_FROM      0x78D56Cu   /* 3 {x, y, z, w}: where they fall from, by the faller's place */
+#define X_DEB_TO        0x78D59Cu
+#define X_DEB_SE        0x78D5CCu   /* 7 u32: their splashes' records */
 #define X_LANDING       0x78D720u   /* g_flSafariFallLandingPoints: 10 {x, y, z, w} */
 #define X_SUNS          0x78D7C0u   /* the flare's sun (2800, 1473, -2754) */
 #define X_WATER_H_FN    0x240C10u   /* Safari's water height callback: fld [imm32]; ret */
@@ -86,7 +98,7 @@ void sub_00180730_gen(void);
 #define N_BB      300
 #define N_DROP    200
 #define SIM_MAX   2048
-#define REFL_LIST_SIZE 0x40000u
+#define REFL_LIST_SIZE 0xC0000u      /* the herds: up to ~300 parts */
 #define REFL_OBJ_ROOM  0x400u
 #define BB_DRAW_MAX    240u         /* DOA3's last list holds ~760 objects: a frame's billboards at most */
 
@@ -130,8 +142,15 @@ static unsigned rnd(void) { return d2s_fx_rand(); }
 static float rndf(void) { return (float)(int)rnd() * 3.0517578e-05f; }
 static float v3len(const float *v) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 
-/* DrawOpaqueObject / DrawObjectEx(.., 0x700, a) / 0x288C00(.., 0x702) /
- * DrawObjectIfVisible(.., 1): DOA3's stage draw at 1, its faded one below */
+/* DOA2U's four calls, by where its routing (0x7B0288) puts a blended part:
+ * put: DrawOpaqueObject (queued behind the solid stage), or below 1
+ * DrawObjectEx(.., 0x400, a); put_now: DrawObjectEx(.., 0x700, a) and the
+ * cutouts 0x288C00(.., 0x702), drawn there and then: the far ground must be
+ * down before the near ground's soft edges (2026-12-24: queued too, they
+ * blended over the black background); put_seen: DrawObjectIfVisible, all of
+ * it in the last list. */
+static void put_now(uint32_t id, float a) { if (id != 0xFFFFu && a > 0.0f) d2s_draw_ex(id, 0x700, a); }
+static void put_seen(uint32_t va, int n);
 static void put(uint32_t id, float a)
 {
     if (id == 0xFFFFu || a <= 0.0f) return;
@@ -141,6 +160,16 @@ static void put_list(uint32_t va, int n)
 {
     int i;
     for (i = 0; i < n; i++) put(xu16(va + (uint32_t)i * 2u), 1.0f);
+}
+static void put_now_list(uint32_t va, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) put_now(xu16(va + (uint32_t)i * 2u), 1.0f);
+}
+static void put_seen(uint32_t va, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) { uint32_t id = xu16(va + (uint32_t)i * 2u); if (id != 0xFFFFu) d2s_draw_alpha(id, 1.0f); }
 }
 /* SetFighterStencilMask(0 / 1) */
 static uint32_t s_stencil_saved;
@@ -178,16 +207,7 @@ static void bones_step(void)
 /* DOA3's CheckStageFallThrowRequirement 0xA96A0 kind 1 (no side effects):
  * fighter f in one of DOA3's stage-fall throws, DOA3's equivalent of
  * DOA2U's FUN_0010BA60 */
-static int in_fall_throw(int f)
-{
-    uint32_t sa = eax, sb = ebx, sc = ecx, sd = edx, ss = esi, sdi = edi, sp = esp, r;
-    PUSH32(esp, 1u); PUSH32(esp, (uint32_t)f);
-    PUSH32(esp, 0); sub_000A96A0();
-    r = eax & 0xFFu;
-    esp = sp;
-    eax = sa; ebx = sb; ecx = sc; edx = sd; esi = ss; edi = sdi;
-    return r != 0;
-}
+static int in_fall_throw(int f) { return d2s_fall_throw(f); }
 /* GetNextTransitionID 0x1441B0, Safari's case: from the outcrop, the east
  * (x > 5) is TransitionID 1 onto the path (area 1), the west 3 into the
  * river west (area 3) unless a stage-fall throw is on (then 1, as DOA2U);
@@ -204,11 +224,13 @@ static int sf_next_area(int f, float x, float z, int area, int *tid)
     return 2;
 }
 /* Safari_SelectFallLandingPoint 0x245DF0 (TransitionID 3 only): the nearest
- * of the 10 points 0x78D720 by (x, z); past z 5.5 the last */
-static int sf_landing(int f, float *xyz)
+ * of the 10 points 0x78D720 by (x, z); past z 5.5 the last. DOA2U's mode 2
+ * (the target only) */
+static int sf_landing(int f, float *wp, float *xyz)
 {
     float px, pz, best = 100000.0f;
     int i, k = 0;
+    (void)wp;
     if (d2s_tid(D2S_SAFARI) != 3 || f < 0 || f > 1) return 0;
     px = MEMF(D2S_PLAYERS + (uint32_t)f * 0x68u + 4u);
     pz = MEMF(D2S_PLAYERS + (uint32_t)f * 0x68u + 0xCu);
@@ -221,7 +243,7 @@ static int sf_landing(int f, float *xyz)
     xyz[0] = xf(X_LANDING + (uint32_t)k * 16u);
     xyz[1] = xf(X_LANDING + (uint32_t)k * 16u + 4u);
     xyz[2] = xf(X_LANDING + (uint32_t)k * 16u + 8u);
-    return 1;
+    return 2;
 }
 /* FUN_00101EC0: TransitionID 1 20 (DOA3's default), 2 / 3 30;
  * IsStairTransition 0x101D60: TransitionID 1 */
@@ -239,15 +261,46 @@ static void tiers_init(void)
 /* ── props (0x78D668: StageProps_Count3, Safari_GetPropCollider 0x24A8F0,
  * Safari_IsPropDisabled 0x245180, Safari_OnPropImpact 0x245290) ────────────
  * Prop 0: the post in the river east, an upright cylinder; props 1 / 2: the
- * two animals in the water of area 3 (DAT_00E45C14), not drawn here (the
- * actors are not ported), so disabled as DOA2U disables them when they are
- * away (NaN or beyond 30). */
+ * two animals in the water of area 3 (DAT_00E45C14), ovals turned with them
+ * (D2SProps.yaw), wider and higher unless a fighter is being thrown into a
+ * wall or a prop (0x245DA0); disabled when they are away (NaN or beyond
+ * 30). */
+/* DOA2U 0x245DA0, a fighter: in the splat of a prop (row 10) or thrown
+ * toward a wall */
+static int in_row10(int f)
+{
+    uint16_t mv = MEM16(D2S_PLAYERS + (uint32_t)f * 0x68u + P_MOVE);
+    int i;
+    for (i = 0; i < 4; i++) if (MEM16(A_SPLAT_ROW10 + (uint32_t)i * 2u) == mv) return 1;
+    return 0;
+}
+static int into_wall(void)
+{
+    int f;
+    for (f = 0; f < 2; f++) if (in_row10(f) || MEM8(A_WALL_THROW + (uint32_t)f)) return 1;
+    return 0;
+}
 static int s_ev, s_ev_count, s_ev_f = 0xFF, s_ev_prop;
+static int s_ev_splat_f = 0xFF, s_ev_dusted;   /* the running event is this fighter's splat's; its dust is out */
 static void handle_event(int f, int from_prop);
 static int sf_prop_count(void) { return d2s_current() == D2S_SAFARI && s_ready ? 3 : -1; }
 static int sf_prop_collider(unsigned i, uint32_t out)
 {
     float x, z;
+    uint32_t yaw;
+    if (i == 1 || i == 2) {
+        uint32_t e = X_PROP_C14 + (i - 1u) * 0x34u;
+        int wall = into_wall(), k;
+        if (!sfa_prop((int)i - 1, &x, &z, &yaw)) return 0;
+        MEMF(out + 0x00) = x;
+        MEMF(out + 0x04) = d2s_ground_height(x, z);
+        MEMF(out + 0x08) = z;
+        MEMF(out + 0x10) = xf(e) + (wall ? 0.0f : 0.1f);
+        MEMF(out + 0x14) = wall ? 1.0f : xf(e + 4u);
+        MEMF(out + 0x18) = xf(e + 8u) + (wall ? 0.0f : 0.35f);
+        for (k = 0; k < 3; k++) MEMF(out + 0x20u + (uint32_t)k * 4u) = xf(e + 0x14u + (uint32_t)k * 4u);
+        return 1;
+    }
     if (i != 0 || !xa(X_PROP0, 0x34)) return 0;
     x = xf(X_PROP0); z = xf(X_PROP0 + 8u);
     MEMF(out + 0x00) = x;
@@ -261,43 +314,62 @@ static int sf_prop_collider(unsigned i, uint32_t out)
     MEMF(out + 0x28) = xf(X_PROP0 + 0x2Cu);
     return 1;
 }
-static int sf_prop_disabled(unsigned i) { return i != 0; }
+static int sf_prop_disabled(unsigned i)
+{
+    float x, z;
+    uint32_t yaw;
+    return i == 0 ? 0 : !sfa_prop((int)i - 1, &x, &z, &yaw);
+}
+static uint32_t sf_prop_yaw(unsigned i)
+{
+    float x, z;
+    uint32_t yaw = 0;
+    return i != 0 && sfa_prop((int)i - 1, &x, &z, &yaw) ? yaw : 0u;
+}
 static void sf_prop_impact(unsigned i, unsigned f)
 {
-    s_ev_prop = (int)i;   /* _DAT_00E45C6C */
-    if (i <= 2) handle_event((int)f, 1);
+    s_ev_prop = (int)i;   /* _DAT_00E45C6C, kept until the next prop hit */
+    /* DOA2U runs the impact (UpdateWallAndFallingInteractions) before the
+     * wall splat's event, which then finds the countdown running. Here the
+     * splat's edge can come first: the impact takes that contact's event over */
+    if (i <= 2) {
+        int again = s_ev_splat_f == (int)f && s_ev_count >= 0xA;
+        if (again) { s_ev_count = 0; s_ev_dusted = s_ev; }
+        handle_event((int)f, 1);
+        s_ev_splat_f = 0xFF; s_ev_dusted = 0;
+    }
     if (d2s_test()) { fprintf(stderr, TAG " prop %u hit (fighter %u)\n", i, f); fflush(stderr); }
 }
 /* StartWallSplatReactions 0x107550 calls CallPropOnImpact on Safari for any
  * prop: each takes Lost World's prop reaction */
-const D2SProps sf_props = { sf_prop_count, sf_prop_collider, sf_prop_disabled, sf_prop_impact, 7u };
+const D2SProps sf_props = { sf_prop_count, sf_prop_collider, sf_prop_disabled, sf_prop_impact, 7u, sf_prop_yaw };
 
 /* ── stage events (Safari_HandleStageEvent 0x242030, the countdown of
  * Safari_ApplyStageEventToActors 0x250FC0) ──────────────────────────────
  * A wall splat (or a prop hit) picks event 1-0x10 by area and the
  * fighter's place (DAT_00E45DC8, countdown DAT_00E45DC4 = 0xC); events 1-4
- * also burst dust at the fighter (0x26E850). The animals' reactions (the
- * 16 handlers) need the actors, which are not ported; the event's sounds
- * and dust are. */
-static void ev_dust(int f) { d2s_fx_emit_at_fighter(f); }
+ * also burst dust at the fighter (0x26E850), now and at 9. The 16 handlers
+ * are sfa_react (safari_actors.c), run before each step, in replays too. */
+static void ev_dust(int f) { if (s_ev != s_ev_dusted) d2s_fx_emit_at_fighter(f); }
 static void handle_event(int f, int from_prop)
 {
     float p[3];
+    int area = d2s_area(D2S_SAFARI);
     if (f < 0 || f > 1 || s_ev_count != 0) return;
     if (!from_prop && MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x40u) != 1) return;   /* WallSplatState 1 */
     d2s_bone_pos(f, 0, p);   /* BoneWorldPositions[f][0] */
-    if (s_area == 0) {
+    if (area == 0) {
         s_ev_count = 0xC;
         if (p[2] < 0.0f) { s_ev_f = f; s_ev = -0.5f <= p[0] ? 6 : 5; return; }
         s_ev = 7;
-    } else if (s_area == 2) {
+    } else if (area == 2) {
         s_ev_count = 0xC;
         s_ev_f = f;
         if (p[2] < -10.0f) { s_ev = 1; ev_dust(f); }
         else if (p[2] < 5.0f) { s_ev = 3; ev_dust(f); }
         else if (p[2] < 15.0f) s_ev = 0xE;
         else s_ev = 15.0f <= p[0] ? 0xD : 8;
-    } else if (s_area == 3) {
+    } else if (area == 3) {
         s_ev_count = 0xC;
         s_ev_f = f;
         if (p[2] < -9.0f) { s_ev = 2; ev_dust(f); }
@@ -308,45 +380,66 @@ static void handle_event(int f, int from_prop)
         else if (s_ev_prop == 1) s_ev = 0xF;
         else if (s_ev_prop == 2) s_ev = 0x10;
     }
-    if (d2s_test()) { fprintf(stderr, TAG " stage event %d (fighter %d, area %d)\n", s_ev, f, s_area); fflush(stderr); }
+    if (d2s_test()) { fprintf(stderr, TAG " stage event %d (fighter %d, area %d)\n", s_ev, f, area); fflush(stderr); }
 }
 void sf_event(int f, int kind, int wall2u)
 {
     (void)wall2u;
     if (!s_ready || d2s_current() != D2S_SAFARI) return;
-    if (kind == D2S_EV_SPLAT) { s_ev_prop = 0; handle_event(f, 0); }
+    if (kind == D2S_EV_SPLAT && s_ev_count == 0) { handle_event(f, 0); s_ev_splat_f = f; }
 }
 static void events_step(void)
 {
-    if (s_ev_count != 0) s_ev_count--;
-    else s_ev = 0;
+    sfa_react(s_ev, s_ev_count, s_ev_f);
+    if (--s_ev_count == 0) s_ev = 0;
 }
 
-/* ── sounds (Safari_ProcessStageSEs 0x240C20) ─────────────────────────────
+/* ── sounds (Safari_ProcessStageSEs 0x240C20; the animals' are sfa_sounds) ─────────────────────────────
  * DOA2U's stage SE records (the core's interpreter runs them): the four
  * ambience records start on the first frame; an event's records restart
- * (0xB left) and play (10 left); a fall plays at the faller's hips. */
+ * (0xB left) and play (10 left); a fall plays at the faller's hips.
+ * DOA2U leaves some fighters out of the fall throws' sounds (by FighterId:
+ * those whose throws carry their own); DOA3's throws are not theirs, so here
+ * every stage-fall throw has them. Bass's 0x17A (his DOA2U move 0x177 over
+ * the river) has no DOA3 move to follow. */
 static uint32_t s_fall_se[2];   /* DAT_00E45C58 */
+static void fall_ses(int f)
+{
+    int fall = d2s_tumbling(f) != 0, thrown = in_fall_throw(f);   /* 0x10BB40, 0x10BA60 */
+    float p[3], b[3];
+    if (!fall && !thrown) return;
+    d2s_bone_pos(f, 0, p);
+    if (s_area == 1) {
+        if (fall && !thrown) {
+            if (s_fall_se[f] != 0x172u) d2s_se_trigger(0x172, p); else d2s_se_move(0x172, p);
+            s_fall_se[f] = 0x172u;
+        }
+        d2s_bone_pos(f, 9, b);
+        if (thrown && b[1] < 1.0f) {
+            if (s_fall_se[f] != 0x171u) { d2s_se_trigger(0x172, p); d2s_se_trigger(0x171, p); }
+            else { d2s_se_move(0x172, p); d2s_se_move(0x171, p); }
+            s_fall_se[f] = 0x171u;
+        }
+    } else {
+        if (thrown && !fall) {   /* the thrower's */
+            uint8_t st = MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + P_STATE);
+            if (st == 0xAu || st == 0xBu) return;
+        }
+        if (s_fall_se[f] != 0x170u) d2s_se_trigger(0x170, p); else d2s_se_move(0x170, p);
+        s_fall_se[f] = 0x170u;
+    }
+}
 static void ses_frame(void)
 {
     static const uint16_t ev_rec[8] = { 0x155, 0x156, 0x157, 0x158, 0x163, 0x167, 0x165, 0x169 };
-    int f;
-    float p[3];
     if (s_ev >= 1 && s_ev <= 4) {
         if (s_ev_count == 0xB) d2s_se_restart(ev_rec[s_ev - 1]);
         if (s_ev_count == 10) d2s_se_trigger(ev_rec[s_ev - 1], NULL);
     } else if (s_ev >= 5 && s_ev <= 8 && s_ev_count == 0xB) d2s_se_trigger(ev_rec[s_ev - 1], NULL);
     if (s_area == 0) s_fall_se[0] = s_fall_se[1] = 0;
-    else if (s_area == 1 || s_area == 2) {
-        for (f = 0; f < 2; f++) {
-            uint32_t rec = s_area == 1 ? 0x172u : 0x170u;
-            if (!MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + P_IN_FALL)) continue;   /* DOA2U FUN_0010BB40: the stage-fall moves */
-            d2s_bone_pos(f, 0, p);
-            if (s_fall_se[f] != rec) d2s_se_trigger(rec, p); else d2s_se_move(rec, p);
-            s_fall_se[f] = rec;
-        }
-    }
+    else if (s_area == 1 || s_area == 2) { fall_ses(0); fall_ses(1); }
     if (s_frames == 1) { d2s_se_trigger(0x151, NULL); d2s_se_trigger(0x152, NULL); d2s_se_trigger(0x153, NULL); d2s_se_trigger(0x154, NULL); }
+    sfa_sounds(s_ev, s_ev_count);
 }
 
 /* ── occlusion fades (Safari_ProcessOcclusionFades 0x249EA0; PVX occluders
@@ -382,28 +475,40 @@ static int pick_bone(int f)
     }
     return k[r];
 }
+/* DOA2U's camera state 0x1B (the fall's shots) */
+static int fall_camera(void)
+{
+    if (!d2s_replay()) return d2s_fall_shot();
+    return MEM8(A_TIER_DONE) != 0 && (MEM8(D2S_PLAYERS + P_IN_FALL) || MEM8(D2S_PLAYERS + 0x68u + P_IN_FALL));
+}
 static void fades_update(void)
 {
     uint32_t sec = d2s_fx_dat_section(8), n;
     float step = d2s_camera_cut() ? 1.0f : 0.1f, fp[2][3];
-    int use[2], f, i;
+    int use[2], f, i, fall = fall_camera();
     if (!sec) return;
     n = MEM32(sec + 0x10u);
     for (f = 0; f < 2; f++) {
         use[f] = d2s_fighter_shown(f);
         if (use[f]) d2s_bone_pos(f, pick_bone(f), fp[f]);
         else { fp[f][0] = 0.0f; fp[f][1] = 1.0f; fp[f][2] = 0.0f; }
+        if (fall) {   /* a fighter stunned, thrown or lying hides nothing during a fall */
+            uint8_t st = MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + P_STATE);
+            if (st == 9u || st == 0xAu || st == 0xCu) use[f] = 0;
+        }
     }
     for (i = 0; i < N_FADES; i++) {
         Fade *e = &s_fade[i];
         float a;
         e->clear = 1;
-        if (e->mode == 1) { e->a = 1.0f; continue; }
+        /* mode 1 fades in a fall only, 2 never in one, 3 only while the eye
+         * (0x87D488) is not above 1.4 */
+        if (fall ? e->mode == 2 || (e->mode == 3 && d2s_eye[1] > 1.4f) : e->mode == 1) { e->a = 1.0f; continue; }
         if (!(e->area < 0 || e->area == s_area) || e->occ < 0 || (uint32_t)e->occ >= n) { e->a = 1.0f; continue; }
         e->clear = (uint8_t)d2s_occluder_clear(sec + MEM32(sec + 0x14u + (uint32_t)e->occ * 4u), &s_stage, fp, use);
         a = e->a + (e->clear ? step : -step);
         if (a > 1.0f) a = 1.0f;
-        else if (a < e->min) a = e->min;
+        else if (a < (fall && e->mode == 4 ? 0.0f : e->min)) a = fall && e->mode == 4 ? 0.0f : e->min;
         e->a = a;
     }
 }
@@ -415,8 +520,7 @@ static void fade_pairs(uint32_t va, int n, int cut)
         uint32_t id = xu16(va + (uint32_t)i * 4u);
         int fi = (int16_t)xu16(va + (uint32_t)i * 4u + 2u);
         float a = fi < 0 ? 1.0f : fade_a(fi);
-        (void)cut;
-        put(id, a >= 1.0f ? 1.0f : a);
+        if (cut) put_now(id, a >= 1.0f ? 1.0f : a); else put(id, a >= 1.0f ? 1.0f : a);
     }
 }
 static void fade_draws(void)
@@ -437,7 +541,7 @@ static void fade_draws(void)
     } else {
         int i;
         for (i = 0; i < 4; i++) put(xu16(X_FADE_A0 + (uint32_t)i * 4u), 1.0f);
-        for (i = 0; i < 2; i++) put(xu16(X_FADE_A0_CUT + (uint32_t)i * 4u), 1.0f);
+        for (i = 0; i < 2; i++) put_now(xu16(X_FADE_A0_CUT + (uint32_t)i * 4u), 1.0f);
     }
     stencil_back();
 }
@@ -459,8 +563,8 @@ static void scroll_draw(void)
     set_voff(0x13B, fmodf(s_scroll * -0.0001f, 1.0f));
     set_voff(0x13C, fmodf(s_scroll * -0.0002f, 1.0f));
     at_stage();
-    put(0x13B, 1.0f);
-    put(0x13C, 1.0f);
+    put_now(0x13B, 1.0f);
+    put_now(0x13C, 1.0f);
 }
 
 /* ── the river's surfaces (Safari_CreateSurfaceSims 0x248960, the shared
@@ -672,7 +776,13 @@ static void rput(uint32_t id)
     d2s_w_apply();
     d2s_draw_object(d2s_obj_at(id), 1.0f);
 }
-/* 0x248B20: the sky and the far scenery (the herds are the actors') */
+static void rput_a(uint32_t id, float a)   /* the animals' parts */
+{
+    if (id == 0xFFFFu || MEM32(A_LIST_END) + REFL_OBJ_ROOM > s_refl_list + REFL_LIST_SIZE) return;
+    d2s_w_apply();
+    d2s_draw_object(d2s_obj_at(id), a > 1.0f ? 1.0f : a);
+}
+/* 0x248B20: the sky, the far scenery, the animals */
 static void refl_scene(void)
 {
     uint32_t saved_end = MEM32(A_LIST_END), end;
@@ -687,6 +797,7 @@ static void refl_scene(void)
         if (s_area < 3) for (i = 0; i < 3; i++) rput(xu16(X_REFL_A12 + (uint32_t)i * 2u));
         else rput(xu16(X_REFL_A3));
     }
+    sfa_reflect(s_plane, s_flyby ? s_frames : 0u, rput_a);
     end = MEM32(A_LIST_END);
     MEM32(A_LIST_END) = saved_end;
     if (end != s_refl_list) {
@@ -696,6 +807,7 @@ static void refl_scene(void)
         esp += 4;
     }
 }
+static void sf_fx1(void);
 static void river_reflect(void)
 {
     unsigned flags;
@@ -711,6 +823,34 @@ static void river_reflect(void)
     d2s_w = d2s_world; d2s_w_translate(0.0f, s_plane, 0.0f); w = d2s_w;
     if (s_area == 0 || s_area < 3) d2s_mirror_water(&s_mir, s_refl_vsh, d2s_obj_at(0x14B), &w);
     if (s_area == 0 || s_area == 3) d2s_mirror_water(&s_mir, s_refl_vsh, d2s_obj_at(0x14C), &w);
+}
+
+/* ── the water plants' surfaces (E10: 0x240AC0) ───────────────────────────
+ * DOA2U's reflective water (d2s_rwater) on the river's own target: 0x146,
+ * 0x147 lit from {0, 100, 0}, 0x149 from {0, 600, 300}; the environment 0x1F,
+ * the bump frames 0x2A.., two frames each. */
+static D2SRWater s_rw;
+static int s_rw_made;
+static void rw_load(void)
+{
+    D2SRWaterParams p;
+    int i;
+    d2s_rwater_defaults(&p);
+    p.tex[0] = 0x1F;
+    for (i = 0; i < 17; i++) p.tex[1 + i] = (uint16_t)(0x2A + i);
+    p.hold = 2;
+    p.y = s_plane;
+    p.lw = p.lh = 5;                                                /* its own target is not used */
+    if (!s_rw_made) s_rw_made = d2s_rwater_create(&s_rw, &p) ? 1 : -1;
+    if (s_rw_made > 0) d2s_rwater_reload(&s_rw);
+}
+static void rw_draw(void)
+{
+    static const float c_a[4] = { 0.0f, 100.0f, 0.0f, 0.5f }, c_b[4] = { 0.0f, 600.0f, 300.0f, 0.5f };
+    if (s_rw_made <= 0 || !s_refl_list) return;
+    d2s_rwater_draw_on(&s_rw, &s_mir, d2s_obj_at(0x146), &s_stage, c_a);
+    d2s_rwater_draw_on(&s_rw, &s_mir, d2s_obj_at(0x147), &s_stage, c_a);
+    d2s_rwater_draw_on(&s_rw, &s_mir, d2s_obj_at(0x149), &s_stage, c_b);
 }
 
 /* ── billboards (Safari_ResetBillboardPool 0x241BC0, the spawner
@@ -939,6 +1079,182 @@ static void drop_draw_points(void)   /* type 0: point sprites, in sf_late */
  * callback 0x240C10 returns the plane ─────────────────────────────────── */
 static float sf_water_height(float x, float z) { (void)x; (void)z; return s_plane; }
 
+/* ── the broken branches of a fall down the path (the pool 0x2445D0, the
+ * spawner 0x24A1A0 / 0x244970, the update 0x24A4A0, the draw 0x244830) ───
+ * Once the faller is below 1 in area 1, four throws of three pieces along
+ * the line the faller came down, and one big dust puff at a time (0x23F500).
+ * As DOA2U: a throw sets the count of pieces to 3, each end takes one off,
+ * and nothing moves or draws at 0. */
+#define N_DEB 60
+typedef struct { float a, p[3], v[3], rx, ry, drx, dry, s; int16_t life; int8_t hits, type, under, was; } Deb;
+static Deb s_deb[N_DEB];
+static int s_deb_n, s_deb_t, s_deb_k, s_deb_area;
+static uint32_t s_ripple_at;            /* guest {x, y, z} */
+static int deb_dust(const float *pos, const float *vel, float scale)   /* 0x23F500 */
+{
+    static const float v[3] = { 0.0f, 0.0005f, 0.0f };
+    (void)vel; (void)scale;
+    return d2s_fx_emit_spawn_one(pos, v, rndf() * 0.5f + 2.0f, 1.0f);
+}
+static void deb_clear(void)
+{
+    int i;
+    memset(s_deb, 0, sizeof s_deb);
+    for (i = 0; i < N_DEB; i++) s_deb[i].life = -1;
+    s_deb_n = 0;
+}
+static void deb_reset(void) { deb_clear(); s_deb_t = 0; s_deb_k = 0; d2s_fx_emit_set_spawner(NULL); }
+static void deb_throw(const float *at, const float *line)
+{
+    float dir[3], l = v3len(line), r;
+    int i, n = 0, k;
+    int32_t ang;
+    s_deb_n = 3;
+    for (k = 0; k < 3; k++) dir[k] = l > 0.0f ? line[k] * 0.25f / l : 0.0f;
+    for (i = 0; i < N_DEB && n < 3; i++) {
+        Deb *d = &s_deb[i];
+        if (d->life >= 0) continue;
+        r = (rndf() * 0.75f + 0.25f) * 0.5f;
+        ang = (int32_t)((rnd() & 0x7FFFu) << 1);
+        d->p[0] = cos16(ang) * r + at[0] + dir[0];
+        d->p[1] = at[1];
+        d->p[2] = sin16(ang) * r + at[2] + dir[2];
+        d->v[0] = (cos16((int32_t)((rnd() & 0x7FFFu) << 1)) * 0.05f + dir[0]) * 0.6f;
+        d->v[1] = 0.0f;
+        d->v[2] = (sin16((int32_t)((rnd() & 0x7FFFu) << 1)) * 0.05f + dir[2]) * 0.6f;
+        d->rx = rndf() * 60.0f; d->ry = rndf() * 20.0f;
+        d->drx = (rndf() + 1.0f) * 30.0f; d->dry = (rndf() + 1.0f) * 30.0f;
+        d->s = 0.85f; d->a = 1.0f;
+        d->life = 200; d->hits = 0; d->under = d->was = 0;
+        d->type = (int8_t)(rnd() & 3u);
+        n++;
+    }
+}
+static void deb_spawn(void)             /* 0x24A1A0 */
+{
+    float from[3], line[3], at[3], m = -1.0f;
+    int i;
+    if (s_area == 1 && s_deb_t == 0) {
+        uint8_t st = MEM8(D2S_PLAYERS + P_STATE);
+        int f = !(st == 0xAu || st == 0xBu || MEM8(D2S_PLAYERS + P_IN_FALL));   /* 0x2F0C0 */
+        float b[3], best = 1e6f;
+        d2s_bone_pos(f, 9, b);
+        if (b[1] < 1.0f) {
+            uint32_t pl = D2S_PLAYERS + (uint32_t)f * 0x68u + 4u;
+            deb_clear();
+            s_deb_t = 0x1E;
+            for (i = 0; i < 3; i++) {
+                float x = MEMF(pl) - xf(X_DEB_FROM + (uint32_t)i * 16u), y = MEMF(pl + 4u) - xf(X_DEB_FROM + (uint32_t)i * 16u + 4u), z = MEMF(pl + 8u) - xf(X_DEB_FROM + (uint32_t)i * 16u + 8u), d;
+                d = sqrtf(x * x + y * y + z * z);
+                if (d < best) { best = d; s_deb_k = i; }
+            }
+            d2s_fx_emit_set_spawner(deb_dust);
+            d2s_bone_pos(f, 0, b);
+            d2s_se_trigger(0x172, b);
+            if (d2s_test()) { fprintf(stderr, TAG " branches: line %d, fighter %d\n", s_deb_k, f); fflush(stderr); }
+        }
+    }
+    if (s_deb_area == 1 && s_area == 2) d2s_fx_emit_set_spawner(NULL);
+    if (s_deb_t == 0x1E) m = 0.0f; else if (s_deb_t == 0x14) m = 0.5f; else if (s_deb_t == 10) m = 1.0f; else if (s_deb_t == 2) m = 2.0f;
+    if (m >= 0.0f) {
+        for (i = 0; i < 3; i++) {
+            from[i] = xf(X_DEB_FROM + (uint32_t)s_deb_k * 16u + (uint32_t)i * 4u);
+            line[i] = xf(X_DEB_TO + (uint32_t)s_deb_k * 16u + (uint32_t)i * 4u) - from[i];
+            at[i] = from[i] + line[i] * m;
+        }
+        deb_throw(at, line);
+    }
+    if (MEM8(A_PAUSED) != 1 && s_deb_t != 0 && !(s_area == 1 && s_deb_t == 1)) s_deb_t--;
+    s_deb_area = s_area;
+}
+static void ripple(const float *c, float size)   /* DOA3's 0xE4E40, DOA2U's 0x27CAC0 */
+{
+    uint32_t sa = eax, sb = ebx, sc = ecx, sd = edx, ss = esi, sdi = edi, sp = esp;
+    if (!s_ripple_at) return;
+    memcpy((void *)XBOX_PTR(s_ripple_at), c, 12);
+    edi = s_ripple_at;
+    PUSH32(esp, d2s_f2u(size));
+    PUSH32(esp, 0); sub_000E4E40();
+    esp = sp;
+    eax = sa; ebx = sb; ecx = sc; edx = sd; esi = ss; edi = sdi;
+}
+static void deb_kill(Deb *d) { d->life = -1; if (s_deb_n > 0) s_deb_n--; }
+static void deb_update(void)            /* 0x24A4A0 */
+{
+    float dt = d2s_time_step(), g;
+    int i, k;
+    if (s_deb_n <= 0) return;
+    for (i = 0; i < N_DEB; i++) {
+        Deb *d = &s_deb[i];
+        if (d->life < 0) continue;
+        for (k = 0; k < 3; k++) d->p[k] += d->v[k] * dt;
+        d->life--;
+        d->v[1] -= dt * 0.01f;
+        d->rx += d->drx; d->ry += d->dry;
+        if (floor2u(d->p[0], d->p[2]) < 15) {
+            g = d2s_ground_height(d->p[0], d->p[2]) + 0.015f;
+            if (d->p[1] < g) {
+                float up = d->hits < 3 ? -0.5f : -0.125f, on = d->hits < 3 ? 0.85f : 0.5f;
+                d->p[1] = g;
+                d->v[1] *= up; d->v[0] *= on; d->v[2] *= on;
+                d->drx *= 0.5f; d->dry *= 0.5f;
+                if (d->hits < 100) d->hits++;
+            }
+        } else if (d->p[1] < MEMF(A_GROUND_REF_Y) - 10.0f) { deb_kill(d); continue; }
+        if (d->life < 0x28 && (d->a -= 0.025f) < 0.0f) { deb_kill(d); continue; }
+        d->under = d->p[1] < -2.6f;
+        if (d->under && !d->was) {
+            float v[3], l, c[3];
+            sim_drop(&s_sim[d->p[0] <= 0.0f], d->p[0], d->p[2], -0.25f);
+            v[0] = d->v[0]; v[1] = 0.0f; v[2] = d->v[2];
+            l = v3len(v);
+            if (0.075f < l) { v[0] *= 0.075f / l; v[2] *= 0.075f / l; }
+            v[0] *= 0.33f; v[2] *= 0.33f; v[1] = 0.0226875f;
+            l = v3len(v);
+            if (0.12f < l) { l = 0.12f / l; v[0] *= l; v[1] *= l; v[2] *= l; }
+            c[0] = d->p[0]; c[1] = -2.47f; c[2] = d->p[2];
+            drop_spawn(c, v, 0x58);
+            bb_spawn(c, 0.85f, 2.599998f, 0.05f);
+            ripple(c, 0.5f);
+            d->v[1] *= 0.3f;
+            d2s_se_trigger(xu32(X_DEB_SE + (uint32_t)((int)rnd() % 7) * 4u), d->p);
+        }
+        d->was = d->under;
+    }
+}
+static void deb_draw(void)              /* 0x244830 */
+{
+    int i;
+    if (s_deb_n == 0) return;
+    for (i = 0; i < N_DEB; i++) {
+        const Deb *d = &s_deb[i];
+        if (d->life < 0) continue;
+        d2s_w = d2s_world;
+        d2s_w_translate(d->p[0], d->p[1], d->p[2]);
+        d2s_w_rot_y((uint32_t)(int32_t)(d->ry * 182.04445f) & 0xFFFFu);
+        d2s_w_rot_x((uint32_t)(int32_t)(d->rx * 182.04445f) & 0xFFFFu);
+        d2s_w_scale3(d->s, d->s, d->s);
+        put(xu16(X_DEB_OBJS + (uint32_t)d->type * 2u), d->a);
+    }
+}
+
+/* ── the fighters' shadows (0x245BD0): off over the river, where both
+ * stand in the water or beside it; 10 frames each way (0x622F0) ─────── */
+static int s_sh_off, s_sh_left;
+static void shadows_frame(void)
+{
+    int f, off = s_area >= 2;
+    if (MEM8(A_PAUSED) == 1) return;
+    for (f = 0; f < 2 && off; f++) {
+        const float *b = s_bnow[f][2];
+        if (s_area == 2) off = b[2] < -2.0f || (b[2] < 0.5f && b[0] < 21.0f);
+        else off = wet(floor2u(b[0], b[2])) || (-8.3f < b[2] && b[2] < 7.3f && -9.5f < b[0]);
+    }
+    if (off != s_sh_off && s_sh_left == 0) { s_sh_off = off; s_sh_left = 10; }
+    if (s_sh_left) s_sh_left--;
+    d2s_shadow_scale(D2S_SAFARI, s_sh_off ? (float)s_sh_left * 0.1f : 1.0f - (float)s_sh_left * 0.1f);
+}
+
 /* ── the lens flare and the shimmer (extra effect slot 5) ──────────────── */
 static D2SFxFlare s_flare;
 static int s_flare_ok;
@@ -970,15 +1286,37 @@ static void load_init(void)
     render_flags(0x106);                                            /* Safari_ResetBillboardPool */
     render_flags(xu16(X_DROP_OBJS)); render_flags(xu16(X_DROP_OBJS + 2u));   /* Safari_ResetSplashDroplets */
     render_flags(0xFF); render_flags(0x100);
+    render_flags(0x146); render_flags(0x147); render_flags(0x149);
+    rw_load();
+    sfa_load();
+    s_sim[0].dat = s_sim[1].dat = 0;
     sim_setup(0); sim_setup(1);
     shimmer_ok();
-    if (!s_wcb_h) s_wcb_h = d2s_guest_fn_f(sf_water_height);
+}
+static int s_rp_playing;
+/* DOA2U's reset flag (+0x87) alone, as the replay begins: the leaves, the
+ * dust, the water module, the branches; the animals' clips again */
+static void replay_reset(void)
+{
+    s_rp_playing = 0;
+    d2s_fx_emit_reset();
+    d2s_fx_water_reset();
+    deb_reset();
+    sfa_replay_jump();
 }
 /* Safari_Init 0x2510A0: a round */
+static int s_made_fly;
 static void round_init(void)
 {
     int i;
-    s_flyby = flyby();
+    s_flyby = s_made_fly = flyby();
+    sfa_round();
+    sfa_create(s_flyby);
+    if (!s_flyby) sfa_restart();                                    /* the introduction begins */
+    deb_reset();
+    s_deb_area = 0;
+    s_sh_off = s_sh_left = 0;
+    d2s_shadow_scale(D2S_SAFARI, 1.0f);
     d2s_fx_emit_init(0xFF, 0x100, 0x101, 1.0f);                     /* PrepareGroundDustPool */
     d2s_fx_water_init(s_wcb_h, 0, 0);                               /* 0x27D7E0 (0 / 1) .. 0x27DB70(0x240C10) */
     d2s_fx_water_reset();
@@ -1013,6 +1351,8 @@ int sf_boot(void)
     tiers_init();
     d2s_tiers_set(D2S_SAFARI, &s_tiers);
     s_pts_buf = xbox_HeapAllocHigh(2000u * 16u, 16);
+    s_ripple_at = xbox_HeapAllocHigh(16, 16);
+    s_wcb_h = d2s_guest_fn_f(sf_water_height);
     if (!d2s_fx_list_create(&s_list1, 64) || !d2s_fx_list_create(&s_list5, 640)) {
         fprintf(stderr, TAG " no memory for the effects' lists: the late effects are off\n");
         fflush(stderr);
@@ -1044,19 +1384,39 @@ static void stage_matrices(void)
     s_bb = d2s_w;
 }
 
+static void ev_splash(const float *c) { bb_spawn(c, 2.5f, 2.999998f, 0.05f); }   /* 0x24D330 -> 0x2494D0 */
+static uint8_t s_rec[D2S_REPLAY_BYTES];
+static void rec_make(void)
+{
+    s_rec[0] = (uint8_t)s_area;
+    s_rec[1] = (uint8_t)s_ev; s_rec[2] = (uint8_t)s_ev_count; s_rec[3] = (uint8_t)s_ev_f;
+    memcpy(s_rec + 4, &s_scroll, 4);
+    if (!d2s_replay()) sfa_replay_save(s_rec + 8, s_area);
+}
+
 /* Safari_UpdateAndDraw 0x251340 (the cutscene-only parts aside: object
  * 0x167 in cutscene 0x73, the dust's fade off there) */
 void sf_draw(int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
     static uint32_t s_last_xpr;
-    int fight = d2s_live_fight();
+    static uint8_t s_phase;
+    uint8_t phase = MEM8(A_PHASE);
+    int fight = d2s_live_fight(), run, rs;
     if (!xpr || !s_ready) return;
     if (d2s_take_load(D2S_SAFARI)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
+    rs = d2s_take_reset(D2S_SAFARI);
     if (xpr != s_last_xpr) { s_last_xpr = xpr; load_init(); round_init(); }
-    else if (d2s_take_reset(D2S_SAFARI)) round_init();
+    else if (rs) { if (d2s_replay()) replay_reset(); else round_init(); }
+    if (!d2s_fx_emit_mine(0xFF)) d2s_fx_emit_init(0xFF, 0x100, 0x101, 1.0f);
+    if (!d2s_fx_water_mine(D2S_SAFARI)) d2s_fx_water_init(s_wcb_h, 0, 0);
     s_live = live;
     s_flyby = flyby();
+    if (s_flyby != s_made_fly) { s_made_fly = s_flyby; sfa_create(s_flyby); }
+    if (phase != s_phase) {                               /* DOA2U: the replay's start (above) and the fight's end */
+        if (phase > 3 || (s_phase == 3 && phase != 0)) { sfa_restart(); s_ev = s_ev_count = 0; }
+        s_phase = phase;
+    }
     s_area = d2s_area(D2S_SAFARI);
     if (s_area < 0 || s_area > 3) s_area = 0;
     if (live) s_frames++;
@@ -1080,35 +1440,44 @@ void sf_draw(int live)
         put_list(X_LIST_A3, 11);
         if (fade_a(11) < 1.0f) put_list(X_LIST_A3_F, 3);
     }
-    put(0x169, 1.0f);
+    put_now(0x169, 1.0f);
     scroll_draw();
     at_stage();
-    put(0x181, 1.0f); put(0x10E, 1.0f); put(0x11F, 1.0f); put(0x120, 1.0f); put(0x121, 1.0f);
+    put_now(0x181, 1.0f); put_now(0x10E, 1.0f); put_now(0x11F, 1.0f); put_now(0x120, 1.0f); put_now(0x121, 1.0f);
     d2s_draw_alpha(0x171, 1.0f);                          /* DrawObjectEx(.., 0x400, 1) */
     if (!s_flyby) {
-        if (s_area == 0) put_list(X_VIS_A0, 6);           /* DOA2U's draw budget is never over on PC */
-        else if (s_area < 3) put_list(X_VIS_A12, 2);
-        else put_list(X_VIS_A3, 2);
+        if (s_area == 0) put_seen(X_VIS_A0, 6);           /* DOA2U's draw budget is never over on PC */
+        else if (s_area < 3) put_seen(X_VIS_A12, 2);
+        else put_seen(X_VIS_A3, 2);
     } else {
-        put_list(X_VIS_A0, 6); put_list(X_VIS_A12, 2); put_list(X_VIS_A3, 2);
-        put(0x143, 1.0f); put(0x144, 1.0f);
+        put_seen(X_VIS_A0, 6); put_seen(X_VIS_A12, 2); put_seen(X_VIS_A3, 2);
+        d2s_draw_alpha(0x143, 1.0f); d2s_draw_alpha(0x144, 1.0f);
     }
     at_stage();
-    if (s_area == 0 && !s_flyby) put_list(X_CUT_A0, 12);
+    if (s_area == 0 && !s_flyby) put_now_list(X_CUT_A0, 12);
     else {
-        put_list(X_CUT_ALL, 12);
-        if (s_area == 3) put(0x172, 1.0f);
+        put_now_list(X_CUT_ALL, 12);
+        if (s_area == 3) put_now(0x172, 1.0f);
     }
     stencil_off();
-    put(s_area == 3 || s_flyby ? 0x14D : 0x14E, 1.0f);
+    if (s_area != 1 && s_area != 2) put_now(0x14D, 1.0f);
+    if (s_area < 3) put_now(0x14E, 1.0f);
     stencil_back();
     if (live) sims_frame();
+    run = live && MEM8(A_PAUSED) != 1;
+    sfa_begin(s_area, s_flyby, run);
+    sfa_events(&s_ev, &s_ev_count, s_ev_f, ev_splash);    /* 0x24D330 */
+    stencil_off();
+    sfa_step();
+    sfa_draw(fade_a);
+    stencil_back();
+    sfa_leaves(s_ev, s_ev_count, live);
     fade_draws();                                         /* 0x243400 */
+    rec_make();                                           /* Safari_RecordReplayStageState */
     /* the stage events' countdown, the dust */
-    if (live && fight) {
-        if (s_ev_count == 0) d2s_fx_emit_ground();        /* EmitGroundDustFromFootfalls */
-        else events_step();                               /* Safari_ApplyStageEventToActors (the actors aside) */
-        if (s_ev_count == 0 && s_ev) s_ev = 0;
+    if (live) {
+        if (s_ev_count != 0) events_step();               /* Safari_ApplyStageEventToActors */
+        else if (fight) d2s_fx_emit_ground();             /* EmitGroundDustFromFootfalls */
     }
     if (live) d2s_fx_emit_update();                       /* StepGroundDustEmitters */
     at_stage();
@@ -1123,27 +1492,45 @@ void sf_draw(int live)
         bb_update();
         drop_update();
         if (MEM8(A_PAUSED) != 1) s_scroll += d2s_replay() ? d2s_time_step() : 1.0f;
+        if (!s_flyby) deb_spawn();
+        deb_update();
+        if (s_rw_made > 0) d2s_rwater_step(&s_rw, 1);
     }
+    deb_draw();
+    d2s_set_blend(0x302, 0x303);
     if (live && fight && MEM8(A_PAUSED) != 1) ses_frame();
+    if (run && !s_flyby) {
+        int in10[2];
+        in10[0] = in_row10(0); in10[1] = in_row10(1);
+        sfa_hide_frame(in10);                             /* 0x2458D0 */
+        shadows_frame();                                  /* 0x245BD0 */
+    }
     if (s_sh_ok > 0 && live) d2s_fx_shimmer_step(&s_sh, 0);
     /* slot 1's objects (0x24ACB0) and slot 5's billboards, after the
      * fighters: into this file's lists, run by sf_late */
-    d2s_fx_list_begin(&s_list1);
-    at_stage();
-    d2s_draw_alpha(0x14F, 1.0f); d2s_draw_alpha(0x148, 1.0f); d2s_draw_alpha(0x14A, 1.0f);
-    {
-        static const uint16_t cuts[4] = { 0x11B, 0x11C, 0x11D, 0x11E };
-        static const uint16_t objs[12] = { 0x10F, 0x112, 0x115, 0x118, 0x110, 0x113, 0x116, 0x119, 0x111, 0x114, 0x117, 0x11A };
-        int i;
-        for (i = 0; i < 4; i++) d2s_draw_alpha(cuts[i], 1.0f);
-        for (i = 0; i < 12; i++) d2s_draw_alpha(objs[i], 1.0f);
+    if (s_list1.base) {
+        d2s_fx_list_begin(&s_list1);
+        at_stage();
+        if (d2s_fx_list_room(&s_list1)) d2s_draw_alpha(0x14F, 1.0f);
+        if (d2s_fx_list_room(&s_list1)) d2s_draw_alpha(0x148, 1.0f);
+        if (d2s_fx_list_room(&s_list1)) d2s_draw_alpha(0x14A, 1.0f);
+        {
+            static const uint16_t cuts[4] = { 0x11B, 0x11C, 0x11D, 0x11E };
+            static const uint16_t objs[12] = { 0x10F, 0x112, 0x115, 0x118, 0x110, 0x113, 0x116, 0x119, 0x111, 0x114, 0x117, 0x11A };
+            int i;
+            for (i = 0; i < 4 && d2s_fx_list_room(&s_list1); i++) d2s_draw_alpha(cuts[i], 1.0f);
+            for (i = 0; i < 12 && d2s_fx_list_room(&s_list1); i++) d2s_draw_alpha(objs[i], 1.0f);
+        }
+        d2s_fx_list_end(&s_list1);
     }
-    d2s_fx_list_end(&s_list1);
-    d2s_fx_list_begin(&s_list5);
-    bb_draw();
-    drop_draw_objects();
-    d2s_set_blend(0x302, 0x303);
-    d2s_fx_list_end(&s_list5);
+    d2s_extra_effect(1, sf_fx1);
+    if (s_list5.base) {
+        d2s_fx_list_begin(&s_list5);
+        bb_draw();
+        drop_draw_objects();
+        d2s_set_blend(0x302, 0x303);
+        d2s_fx_list_end(&s_list5);
+    }
     lights_base();
     d2s_pop_matrix();
     s_drawn = 1;
@@ -1155,22 +1542,36 @@ void sf_draw(int live)
             for (k = 0; k < N_DROP; k++) nd += s_drop[k].life > 0;
             fprintf(stderr, TAG " frame %u: area %d (TID %d), billboards %d, droplets %d, event %d/%d, dust %d, fades %.2f %.2f %.2f\n",
                     s_n, s_area, d2s_tid(D2S_SAFARI), nb, nd, s_ev, s_ev_count, d2s_fx_emit_live(), s_fade[0].a, s_fade[4].a, s_fade[14].a);
+            {
+                char l[320];
+                sfa_test_line(l, sizeof l);
+                fprintf(stderr, TAG " %s, branches %d, shadows %s\n", l, s_deb_n, s_sh_off ? "off" : "on");
+            }
             fflush(stderr);
         }
     }
 }
 
-/* extra effect slots 1 (0x24ACB0: the reflection and the waters, then its
- * objects) and 5 (Safari_DrawExtraEffects 0x245F00: the shimmer, the lens
- * flare, the billboards, the droplets), after the fighters */
+/* extra effect slot 1 (0x24ACB0: the reflection and the waters, then its
+ * objects), in DOA3's hook before the depth-sorted list: round the
+ * fighters' hair a water drawn after it is refused */
+static void sf_fx1(void)
+{
+    d2s_push_matrix();
+    river_reflect();
+    rw_draw();                                            /* 0x240AC0 */
+    lights_base(); fog_stage();
+    d2s_fx_list_run(&s_list1);
+    d2s_pop_matrix();
+}
+/* slot 5 (Safari_DrawExtraEffects 0x245F00: the shimmer, the lens flare,
+ * the billboards, the droplets), after the fighters */
 void sf_late(void)
 {
     if (!s_ready || !s_drawn || d2s_current() != D2S_SAFARI) { s_drawn = 0; return; }
     s_drawn = 0;
     d2s_push_matrix();
-    river_reflect();
     lights_base(); fog_stage();
-    d2s_fx_list_run(&s_list1);
     if (s_sh_ok > 0 && !(d2s_dbg() & 0x20000u)) d2s_fx_shimmer_draw(&s_sh, &s_sh_item, 1);   /* 0x240BC0 */
     at_stage();
     fog_stage();
@@ -1196,25 +1597,24 @@ int sf_surface(float x, float z)
 /* ── replays (Safari_RecordReplayStageState 0x243DE0 / _Apply 0x243820) ──
  * DOA3's replay re-runs the fight, falls included; the stage keeps its
  * area (the replay's first frame puts it back: a KO replay may start after
- * a fall), its event (the dust bursts again, the sounds are off in
- * replays) and the river's counter. */
+ * a fall), its event (the dust bursts and the animals react again, the
+ * sounds are off in replays), the river's counter and the animals the
+ * fighters can stir. */
 void sf_replay(uint8_t *b, int play)
 {
-    static int s_playing;
     int s = D2S_SAFARI;
     if (!s_ready || d2s_current() != s) return;
     if (!play) {
-        b[0] = (uint8_t)d2s_area(s);
-        b[1] = (uint8_t)s_ev; b[2] = (uint8_t)s_ev_count; b[3] = (uint8_t)s_ev_f;
-        memcpy(b + 4, &s_scroll, 4);
-        s_playing = 0;
+        memcpy(b, s_rec, sizeof s_rec);
+        s_rp_playing = 0;
         return;
     }
-    if (!s_playing) {
-        s_playing = 1;
+    if (!s_rp_playing) {
+        s_rp_playing = 1;
         if (b[0] <= 3 && (int)b[0] != d2s_area(s)) d2s_set_area(s, b[0]);
         memcpy(&s_scroll, b + 4, 4);
     }
     if (b[1] && b[2] == 0xC && (s_ev != b[1] || s_ev_count != 0xC) && b[3] <= 1 && b[1] <= 4) d2s_fx_emit_at_fighter(b[3]);
     s_ev = b[1]; s_ev_count = b[2]; s_ev_f = b[3];
+    sfa_replay_load(b + 8, b[0]);
 }

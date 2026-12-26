@@ -24,7 +24,7 @@ is 2.8 times DOA3's slot buffer, which blocks the port as the code stands.
 | 4 Interaction: the eave boundary through DOA3 0xAA8C0 | done in the core (`move_bounds_src` case 0x29: 0x440C50, 1 set); not hand-tested | d2s.c `move_bounds_src` |
 | 5 Stage code: the effect inventory below | **implemented 2026-12-08** (buraizenin.c, `bz_boot` returns 1: the stage is on). Every fight / flyby row of the inventory is ported; the cutscene-only row 28 is left out. Slots 1 / 5 need `bz_late` in the k_g row to draw after the fighters; until then they draw from `bz_draw` (see "Core changes needed"). Compiles clean (standalone cl /W3); the full build was blocked by other files in progress; not run in game | buraizenin.c |
 | 6 Sound: bank (env_TE.wva 30 waves + footsteps), 15 SE records, 127 emitters (125 view-space), thunder triggers | thunder triggers done (`bolts_update` -> `d2s_se_trigger(0xEF.., NULL)`); ResetStageSounds is the core's `se_reset` (it cuts every emitter and rewinds every record on StageWorkReset); the bank / records / emitters are the core's | doa2u_stage.c, d2s.c, buraizenin.c |
-| 7 Replays | done locally: the replay's start (d2s_replay() rising) resets the lightning state and the bolts, as Init; the splash emit skips that frame; thunder is refused by `d2s_se_trigger` in replays (DOA2U's guard). No `bz_replay` bytes needed (nothing gameplay-relevant) | buraizenin.c |
+| 7 Replays | done 2026-12-22 (see Replays): the core's replay-start reset is taken as DOA2U's +0x87 only (the core's SE reset, no splash block that frame); no Init, the lightning / rain / ripples / splashes run on, as DOA2U; the splashes come again from the replayed bones. No `bz_replay` record (DOA2U keeps none for the stage); the k_g row needs no replay field | buraizenin.c |
 | 8 Online | off | |
 
 **rollback.491: the rain.** The rain lines did not show: the host's inline path drew
@@ -43,12 +43,14 @@ the top-left corner. The host now transforms them and draws each segment as a qu
 * **Frame (`bz_draw`).** DOA2U's UpdateAndDraw order. Per-frame updates that DOA2U runs
   even while frozen (wind shift, fades) run once a frame. The ones gated by
   StageAnimFrozen run on `live`. The splash system runs in fights only (scene byte
-  0x598E80 == 1), and not on a reset or replay-start frame (DOA2U's flag +0x87).
+  0x598E80 == 1); the emit not on a reset frame (DOA2U's flag +0x87), the whole block
+  not on the replay's first frame (DOA2U's battle-state edge, StageWork +0x72).
 * **Lists.**
   * Main-body draws use the frame's last list (`d2s_draw_alpha`) or draw now
     (`d2s_draw_opaque`).
-  * The late objects (additive water, eave drips), slot 1 (wind-anim objects,
-    billboards, droplets) and slot 5's crowns and ripples go to this file's own list
+  * Before the fighters' hair (2026-12-23, `d2s_draw_ex` 0x100): the sky, bolts, cloud
+    flashes, emissive objects, texture animations, eave drips, billboards, droplets.
+  * The late additive water, slot 1's wind-anim objects and slot 5's crowns and ripples go to this file's own list
     (1 MB, `xbox_HeapAllocHigh`). The screen flash goes to a second part of that list.
   * `bz_late` runs part 1 (stencil off), then the rain, then part 2 (ZEnable 0), then the
     glow.
@@ -121,8 +123,8 @@ vertices; DOA3's droplet is/is not DOA2U's template` confirms the load. With
    * With the eye past x +-12.5, the side buildings fade.
 7. **Footsteps:** stone paths (floor 6) give surface 0, the rest surface 5.
 8. **Round 2:** the rain and lightning restart (Init), and the ambience keeps playing.
-9. **KO replay:** lightning without thunder, no bolt carried over, splashes on the replayed
-   motion.
+9. **KO replay:** see Replays, "Test". The rain and lightning carry on from the KO
+   without a jump; splashes on the replayed motion.
 10. **Pause:** rain, ripples, bolts and drips freeze.
 11. **After the core row has `late` / `fighter_lights`:**
     * The rain is drawn over the fighters, and the glow is soft and over everything.
@@ -298,7 +300,7 @@ converter keeps.
 | 4 | Proximity fades: 4 objects fade by the camera's closeness to the fighters | `BuraiZenin_FadeNearFighterObjects` 0x2549B0, `g_awBuraiZeninProxFadeObjs` 0x78DA60 / 0x78DA70 | fight (cutscene 0x10 special case left out) | host port, d2s_bone_pos / fighter positions, d2s_eye | done: `prox_update` / `prox_draw` (DOA3 Player records' x / z) |
 | 5 | Side buildings: 8 instances of object 0x1A4 (byte offset 0x690) + 5 objects, faded by the camera x beyond +-12.5 | `BuraiZenin_DrawSideBuildings` 0x2539F0, `g_flBuraiZeninSideInst` 0x78F78C, 0x78F944 | fight + flyby | host port (d2s_eye) | done: `side_update` / `side_draw` |
 | 6 | Lightning bolts: 13 slots, random bolt every 200-599 frames (near / far, facing, direction 0-3), bolt life 45 / glow 75 frames, drawn as stage objects | `BuraiZenin_TickLightning` 0x253EB0, `BuraiZenin_StartRandomBolt` 0x2521D0, `BuraiZenin_ResetBolts` 0x252310, `BuraiZenin_UpdateBoltsAndThunder` 0x252340, `BuraiZenin_DrawBolts` 0x2524E0, `g_flBuraiZeninBoltPos` 0x78DB20 | fight + flyby (scripted bolts `BuraiZenin_StartScriptedBolt` 0x2520E0: cutscene only, left out) | host state machine, host RNG (visual only, rule 10: not in DOA3's replay record, see Replays) | done: `lightning_tick`, `bolt_start`, `bolts_update`, `bolts_draw` (`d2s_fx_rand`) |
-| 7 | Thunder: when a bolt's delay ends, record 0xEF-0xF2 (near, by direction) or 0xF6-0xF3 (far); a second delay plays a random far one | inside 0x252340 -> GetStageSERecord + TriggerStageSERecord 0x26A730 | fight + flyby; **DOA2U's trigger refuses while a replay is watched** | `d2s_se_trigger(rec, NULL)`: needs a NULL position (the records select their own view-space emitters) and DOA2U's replay guard (shared notes) | done: `bolts_update` -> `d2s_se_trigger(rec, NULL)` |
+| 7 | Thunder: when a bolt's delay ends, record 0xEF-0xF2 (near, by direction) or 0xF6-0xF3 (far); a second delay plays a random far one | inside 0x252340 -> GetStageSERecord + TriggerStageSERecord 0x26A730 | fight + flyby; DOA2U's trigger refuses while a replay jumps or rewinds (Replays) | `d2s_se_trigger(rec, NULL)`: needs a NULL position (the records select their own view-space emitters) and DOA2U's replay guard (shared notes) | done: `bolts_update` -> `d2s_se_trigger(rec, NULL)` |
 | 8 | Lightning light and fog: the 4 active lights blended toward the flash set, the fog toward the flash fog, by the flash weights 0xE478A8 / 0xE478A4 (from the 90-frame flash counters 0xE47898..0xE4789E and curve 0x78DC48); also run in slot 1 so the fighters get it | `BuraiZenin_BlendLightningLightsFog` 0x252670, `g_flBuraiZeninFlashLights` 0x78E3D4 (4 x 0x14 dwords), `g_flBuraiZeninFlashFog` 0x78E3B8 (8 dwords) | fight + flyby | d2s_apply_lights (DOA2U layout, `full` 0) each frame from the blended set; k_g.fog = bz_fog returning the blended fog; read both flash sets from DOA2.xbe at boot | done: `lights_frame` / `lights_back` (stage lights and fog blended in `bz_draw`; not via k_g.fog) |
 | 9 | Fighter lights under lightning | 0x252670 from slot 1 (after the fighters' lights are loaded) | fight | k_g.fighter_lights = bz_fighter_lights (blend DOA2U's fighter rows with the flash set) | implemented: `bz_fighter_lights`; **not wired** (k_g row). DOA3 loads the fighters' lights every frame (0xBD5B0 -> 0xBC680), so wiring it is enough |
 | 10 | Screen flash: object 0x5E (0x178 / 4) scaled 75 x 48 in front of the camera, additive, alpha 0xE478B8 | `BuraiZenin_UpdateScreenFlash` 0x254210, `BuraiZenin_DrawScreenFlash` 0x256090 | fight + flyby | late list; d2s_set_blend(SRCALPHA, ONE) | done: `screen_flash_draw` (fx list part 2, run with ZEnable 0 by `bz_late`). **2026-12-12:** DOA2U's sizing (75 x 48 by sin(fov / 2), 0.301 before the eye, yaw / pitch only) is for its own 4:3 picture, FOV and near plane; under DOA3's camera it left parts of the screen bare (widening x alone was not enough). `d2s_screen_quad` (d2s.c) now builds the matrix from what DOA3 hands D3D: the view matrix's axes (roll included), a depth of twice the near plane (at least 0.301), and scales from the projection (depth / P11, depth / P22, x 1.25) over the object's own half extent. Miyama's sky flash uses it too |
@@ -373,23 +375,53 @@ Reuse these:
 ## Replays
 
 DOA3 records per-frame state; it does not re-simulate (STAGE_SELECTION_AND_REPLAY.md 5).
+Done 2026-12-22, from DOA2.xbe (Ghidra):
 
-* **Nothing gameplay-relevant needs rewinding.** There are no breakables, props, areas,
-  transitions or surface changes. The ground and walls are static.
-* **Visual state** is random and host-side: the rain, ripples, lightning bolts and flash,
-  cloud flashes, splashes, wind objects and texture animations. It need not match the
-  fight frame for frame. DOA2U's own replays re-roll it too (Core::Math::Random).
-* At a replay's start, reset the pools as Init does: lightning counters 0, sky alpha 1,
-  glow 0.5, bolt timer 200-599. That avoids a bolt or flash carried over from the fight's
-  last frame.
-* **Thunder in replays.** DOA2U's TriggerStageSERecord 0x26A730 returns without
-  triggering while a replay is watched (BATTLE_STATE_REPLAY, or OVER with 0x875C10 == 4,
-  when 0x8A7BE1 or 0x8A7ED4 is set). So **DOA2U's replays have lightning but no thunder**.
-  Match this in `d2s_se_trigger`, keyed on DOA3's replay phase 0x596A37 == 3.
+* **No stage state in DOA2U's records.** Nothing in Burai Zenin's code (0x251B70-0x256FBF)
+  or its splash pieces (0x27D710, 0x27D840, 0x27DBC0-0x27DDD0, 0x27F700) reads the played
+  record DAT_008A7EDC, Stage_IsReplayPlayback 0x18E360, Stage_IsLiveBattleNotReplay
+  0x14F0A0, the seek flags 0x8A7BE1 / 0x8A7ED4 / 0x8A7C92 or the stage time step
+  (g_flStageFrameStep 0x6E3094). RecordReplayFrame 0xE6C40 has no stage callback. So
+  `bz_replay` is not written and the k_g row needs no replay field.
+* **The replay's start.** ResetStageFrameFlags 0x14C280 sets StageWork +0x87 when the
+  battle state turns to REPLAY. That flag is not StageWorkReset: StageUpdateTask 0x14C610
+  calls StageWorkReset (and so BuraiZenin_Init) only on StageWork +0x86 (a load or slot
+  change, RequestStageReinit 0x14A640 from the loader). For Burai Zenin +0x87 does only:
+  * BuraiZenin_ResetStageSounds 0x2546B0: the 100 SEs of 0x78FB40 stopped, the thunder
+    records 0xEF-0xF6 rewound (the core's SE reset, raised by `replay_start`);
+  * no BuraiZenin_EmitSplashes that frame. The battle-state edge (StageWork +0x72 against
+    CurrentBattleStateBak 0x878394) skips the whole splash block that frame (0x27D840 x 2,
+    the emit, AgeCrowns, MoveDroplets); the water UVs and waves still run.
+  `bz_draw` takes the core's `d2s_take_reset` during a replay (same xpr) as exactly that
+  (`edge`): no `stage_init`. The lightning, flash, rain, ripples, drips, cloud flashes,
+  crowns and droplets in the air run on, as DOA2U. (Until 2026-12-22 the file reset the
+  lightning at the replay's start on the belief that DOA2U ran StageWorkReset there; it
+  does not. With the core's new reset that would also have re-spawned the rain at y 10-12
+  and emptied the ripples: a visible gap.)
+* **Splashes** are made again from the replayed bones (DOA3's bone lines 0x596AE0), as
+  DOA2U makes them from its replayed fighters: they build up from the replay's start.
+  A repeated record (the 0.5 speed ramp) leaves the bones still, so no crossing and no
+  splash fires twice. DOA2U ages crowns and moves droplets a frame a draw, not by the time
+  step: the same here. Rewinding runs the emit on the reversed motion, as DOA2U (no
+  backwards test in its emit). Nothing writes guest fighter state.
+* **Ambient state** (lightning, rain, wind objects, texture animations) is random and
+  not fight-driven: it runs on, as DOA2U's (Core::Math::Random).
+* **Thunder in replays (correction).** DOA2U's TriggerStageSERecord 0x26A730 refuses only
+  when the replay's play jumped ahead (g_bReplayPlayJumped 0x8A7BE1) or goes backwards
+  (g_bReplayPlayBackwards 0x8A7ED4), in REPLAY or OVER with 0x875C10 == 4
+  (ProcessReplayPlaybackFrame 0xE7780 sets them). A forward replay plays the thunder.
+  The core's `d2s_se_trigger` refuses every stage SE in a replay: a core matter, reported.
 * The ambience loops (records 0xE8-0xEE) keep running in a replay, as DOA2U.
-* Splashes need live bone motion. In a replay DOA3 plays back the fighters' recorded
-  poses, so the emit can run on the played-back bones exactly as in a fight. Check that
-  `d2s_bone_pos` reads the replayed skeleton.
+* **Test.** A fight on Burai Zenin, with test logging on. Win a round by a knockdown in
+  the puddles (a throw or a launcher, so a body hits the water). In the KO replay:
+  * the log shows `the KO replay starts: DOA2U's +0x87 ...` once;
+  * the rain keeps falling without a gap at the replay's start, the ripples go on;
+  * a flash in progress at the KO fades out; bolts keep coming at random;
+  * the splashes, crowns and droplets appear where the replayed fighters hit the water,
+    once each, also through the slow start;
+  * hold the rewind: no crash, splashes on the reversed motion;
+  * the next round starts with the rain falling in from the top (Init, the port's round
+    reset).
 
 ## Risks and open questions
 
@@ -446,8 +478,8 @@ DOA3 records per-frame state; it does not re-simulate (STAGE_SELECTION_AND_REPLA
 8. **Lightning**: bolts, flash weights, light / fog blend, screen flash, cloud flashes,
    thunder triggers, glow.
 9. **Splashes**: the emit / age / move port and the draw with DOA3's splash art.
-10. **Flyby parity pass** against DOA2U screenshots (guide 10.4), then replay checks:
-    no thunder in replays, pools reset at the replay's start.
+10. **Flyby parity pass** against DOA2U screenshots (guide 10.4), then the replay checks
+    (Replays, "Test").
 11. The dip switch, random and automatic picks (singles pools), and the netplay table off.
 
 **Effort.** Steps 1-2 are shared and the larger risk: 2-3 sessions, mostly sound. The
@@ -473,8 +505,9 @@ These are notes on shared functions whose Ghidra plates I did not touch.
 * **FUN_0014C0B0** (a surface-6 stage switch): 0x29 returns with no effect.
 * **IsFighterOnSlipFloor 0x104AE0**: 6 and 9 are both slip floors on this stage -> DOA3 6.
 * **FUN_000C89D0** (BGM): 0x29 -> track 0x2C (0x2A too). DOA3 picks its own.
-* **TriggerStageSERecord 0x26A730**: refuses while a replay is watched. `d2s_se_trigger`
-  should do the same, and should accept a NULL position (keep the record's own emitter).
+* **TriggerStageSERecord 0x26A730**: refuses in a replay only while its play jumped or
+  goes backwards (0x8A7BE1 / 0x8A7ED4; corrected 2026-12-22). `d2s_se_trigger` should
+  accept a NULL position (keep the record's own emitter).
   Burai Zenin's thunder needs both.
 * **TickStageSoundScriptsAndEmitters 0x26AA10**: emitter +0x35 = view space (the position
   goes through the inverse of the view matrix, so the sound follows the camera). 125 of
@@ -506,3 +539,11 @@ These are notes on shared functions whose Ghidra plates I did not touch.
   * Tag / Team use span 1 (entries 16-20: ids 0x09, 0x38, 0x37, 0x33, 0x36).
 
   This decides every DOA2U stage's category, so the other agents can use it.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None besides the bloom's.
+* **Bloom**: DOA2U's {div 3, threshold 0.1, TFACTOR 0.5 (0xE478B4 outside cutscenes)}, slot 5 (0x256970). Init's {5, 5, 0.1, 1.0} is replaced by it every frame. Ported.

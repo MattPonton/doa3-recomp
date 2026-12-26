@@ -39,6 +39,7 @@ static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] 
  * (>= 0) or area -1 - out_src[k]'s ground in DOA3's form {grid, wall
  * vertices (x, z), wall definitions, end}. */
 #define CUT 0xFFu   /* wall type: cut where its height crosses LOW_WALL_TOP into 0x14 (low) and 10 (full) */
+#define RAIL 0xFDu  /* a fall-over wall (0x14), cut the same way into 0xD (a low rail: DOA3's half wall, d2s_low_rail) and 0x18 (full) */
 typedef struct { uint8_t from, to; } Map;
 typedef struct {
     uint32_t va, len;            /* the ground setup (DOA2.xbe) */
@@ -54,7 +55,6 @@ typedef struct {
     int8_t out_src[D2S_SECTIONS];
     uint8_t nsurf;
     int8_t surf[D2S_STEP_SURFACES];   /* DOA2U's footstep surfaces on the stage */
-    uint8_t name_last_word;           /* the Stage Select name: 1 drop "THE " (the last word only); 2 the first word only (rollback.495) */
 } StageDef;
 /* a map's end. Never list { 0, 0 } as an entry ("0 stays 0", which an
  * unlisted value does anyway): map_value stops there. Downtown, Island,
@@ -72,7 +72,7 @@ static const StageDef k_stage[D2S_COUNT] = {
       { { 0x140FA0u, 0x170u, 0, 0, 0, { { 16, 8 }, { 18, 10 }, { 23, CUT }, END }, { { 8, 0 }, { 15, 8 }, END } },
         { 0x140FA0u, 0x170u, 1, 0, 3, { { 16, 8 }, { 18, 10 }, { 23, 20 }, END }, { END } } },
       7, { -1, 1, 2, 3, 4, 5, -2 },
-      3, { 0, 2, 5 }, 1 },
+      3, { 0, 2, 5 } },
     /* Koku An: STAGE_ID_KOKU_AN 0x13, datahdd.afs 178 / 179, two areas
      * (SetupGround_KokuAnUpper 0x13F870 / ...Lower 0x13F950), each a dat
      * section of its own. Upper: 0x10 no splat, 0x12 full, 0x14 (the
@@ -90,11 +90,11 @@ static const StageDef k_stage[D2S_COUNT] = {
      * and body falls keep reading DOA2U's 5 / 6. docs/KOKUAN_PORT.md */
     { { "KOKUAN", 0x57, 0x13, "@2stgNK.xpr", "@2sNK_dat.bin", "@2envNK.wva", 2 },
       "stage_NK.xpr", "sNK_dat.bin", "env_NK.wva",
-      { { 0x13F870u, 0xE0u, 0, 0, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, END },
+      { { 0x13F870u, 0xE0u, 0, 0, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, END },
           { { 15, 8 }, END } },
         { 0x13F950u, 0xE0u, 0, 1, 0, { { 0x17, CUT }, { 0x1A, 0x14 }, END }, { { 5, 6 }, { 6, 6 }, { 15, 8 }, END } } },
       4, { -1, -2, 2, 3 },
-      3, { 0, 1, 8 }, 0 },
+      3, { 0, 1, 8 } },
     /* The nine stages of the shared-core pass (docs/<STAGE>_PORT.md). The
      * ground setups' lengths are their Ghidra bodies; out_src keeps DOA2U's
      * section numbers where it can (the ground in its own place), so a
@@ -106,7 +106,7 @@ static const StageDef k_stage[D2S_COUNT] = {
       "stage_SEA.xpr", "sSEA_dat.bin", "env_SEA.wva",
       { { 0x1438B0u, 0xBCu, 0, 0, 0, { { 0x12, 10 }, { 0x1A, 0x14 }, END }, { { 1, 0 }, { 4, 0 }, { 15, 8 }, END } } },
       20, { -1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 },
-      1, { 0 }, 0 },
+      1, { 0 } },
     /* Biolab 0x18: SetupGround_Biolab 0x1417E0 sets both blocks; the other
      * ground (Ground::OtherData, section 0 entry 3) is area 1's slot, kept as
      * LNK section 2 (biolab.c uses it; info.areas stays 1) */
@@ -115,45 +115,45 @@ static const StageDef k_stage[D2S_COUNT] = {
       { { 0x1417E0u, 0x171u, 0, 0, 0, { { 0x12, 10 }, { 0x14, CUT }, { 0x1F, CUT }, { 0x1A, 0x14 }, END }, { { 8, 0 }, { 15, 8 }, END } },
         { 0x1417E0u, 0x171u, 1, 0, 3, { { 0x12, 10 }, { 0x14, CUT }, { 0x1F, CUT }, { 0x1A, 0x14 }, END }, { { 8, 0 }, { 15, 8 }, END } } },
       3, { -1, 1, -2 },
-      3, { 0, 3, 4 }, 0 },
+      3, { 0, 3, 4 } },
     /* Burai Zenin 0x29: SetupGround_BuraiZenin 0x13F350 */
     { { "BURAIZENIN", 0x50, 0x29, "@2stgTE.xpr", "@2sTE_dat.bin", "@2envTE.wva", 1 },
       "stage_TE.xpr", "sTE_dat.bin", "env_TE.wva",
       { { 0x13F350u, 0xD6u, 0, 0, 0, { { 0x12, 10 }, { 0x17, CUT }, { 0x1A, 0x14 }, END }, { { 6, 6 }, { 9, 6 }, { 15, 8 }, END } } },
       2, { -1, 1 },
-      2, { 0, 5 }, 0 },
+      2, { 0, 5 } },
     /* Cyclotron 0x38: Cyclotron_SetupGround 0x143A40 */
     { { "CYCLOTRON", 0x51, 0x38, "@2stgSP.xpr", "@2sSP_dat.bin", "@2envSP.wva", 1 },
       "stage_SP.xpr", "sSP_dat.bin", "env_SP.wva",
       { { 0x143A40u, 0xC1u, 0, 0, 0, { { 0x14, 0x0C }, END }, { { 15, 8 }, END } } },
       2, { -1, 1 },   /* sSP_dat.bin has two sections (CYCLOTRON_PORT.md said four) */
-      1, { 0 }, 0 },
+      1, { 0 } },
     /* Danger Zone 0x09: 0x140ED0; sections 1-9 as they are (10 is Survival's) */
     { { "DANGERZONE", 0x52, 0x09, "@2stgDS1.xpr", "@2sDS1_dat.bin", "@2envDS.wva", 1 },
       "stage_DS1.xpr", "sDS1_dat.bin", "env_DS.wva",
       { { 0x140ED0u, 0xC1u, 0, 0, 0, { { 0x14, 0x0C }, { 0x12, 0x0A }, END }, { { 15, 8 }, END } } },
       10, { -1, 1, 2, 3, 4, 5, 6, 7, 8, 9 },
-      1, { 4 }, 0 },
+      1, { 4 } },
     /* Downtown 0x37: Downtown_SetupFloorAndWalls 0x1434C0, its ground in
      * section 3 (section 6 dropped) */
     { { "DOWNTOWN", 0x53, 0x37, "@2stgDT.xpr", "@2sDT_dat.bin", "@2envDT.wva", 1 },
       "stage_DT.xpr", "sDT_dat.bin", "env_DT.wva",
       { { 0x1434C0u, 0xC2u, 0, 3, 0, { { 0x12, 0x0A }, { 0x1F, 0x0A }, END }, { { 8, 0 }, { 15, 8 }, END } } },
       6, { 0, 1, 2, -1, 4, 5 },
-      1, { 0 }, 0 },
+      1, { 0 } },
     /* Island 0x31: 0x141960, its ground in section 1 */
     { { "ISLAND", 0x54, 0x31, "@2stgBC.xpr", "@2sBC_dat.bin", "@2envBC.wva", 1 },
       "stage_BC.xpr", "sBC_dat.bin", "env_BC.wva",
       { { 0x141960u, 0xD7u, 0, 1, 0, { { 0x10, 8 }, { 0x1C, 8 }, END }, { { 6, 6 }, { 8, 0 }, { 15, 8 }, END } } },
       3, { 0, -1, 2 },
-      3, { 0, 6, 10 }, 0 },
+      3, { 0, 6, 10 } },
     /* Miyama 0x12 (dark; the seasons 0x3F-0x41 share the dat, MIYAMA_PORT.md):
      * SetupGround_Miyama 0x13FA30 */
     { { "MIYAMA", 0x55, 0x12, "@2stgMI.xpr", "@2sMI_dat.bin", "@2envMI.wva", 1 },
       "stage_MI.xpr", "sMI_dat.bin", "env_MI.wva",
       { { 0x13FA30u, 0xD6u, 0, 0, 0, { { 0x10, 8 }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, 0x14 }, END }, { { 8, 0 }, { 15, 8 }, END } } },
       2, { -1, 1 },
-      2, { 5, 8 }, 0 },   /* rollback.487: 8 winter's snow (MIYAMA_PORT.md: its second body-fall sound, game SE 84) */
+      2, { 5, 8 } },   /* rollback.487: 8 winter's snow (MIYAMA_PORT.md: its second body-fall sound, game SE 84) */
     /* Ray House 0x33: SetupGround_RayHouse 0x1437F0 (0x14 -> 10 here, which
      * ground_out's danger-group rule turns into DOA3's danger wall 0xC,
      * 2026-12-20) */
@@ -161,7 +161,7 @@ static const StageDef k_stage[D2S_COUNT] = {
       "stage_LT.xpr", "sLT_dat.bin", "env_LT.wva",
       { { 0x1437F0u, 0xBCu, 0, 0, 0, { { 0x14, 10 }, { 0x1A, 0x14 }, END }, { { 15, 8 }, END } } },
       7, { -1, 1, 2, 3, 4, 5, 6 },
-      1, { 0 }, 0 },
+      1, { 0 } },
     /* The remaining stages: placeholders (identity, files) for the stage
      * agents to fill in (areas, ground setups, maps, sections, surfaces).
      * Each stage agent owns its own rows. */
@@ -181,7 +181,7 @@ static const StageDef k_stage[D2S_COUNT] = {
         { 0x141CA0u, 0xD7u, 0, 2, 0, { { 0x10, 8 }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END }, { { 15, 8 }, END } },
         { 0x141A40u, 0x171u, 1, 0, 3, { END }, { { 15, 8 }, END } } },
       9, { -1, -2, -3, 3, 4, 5, 6, 7, -4 },
-      1, { 2 }, 1 },
+      1, { 2 } },
     /* Safari  0x34 (SAFARI): docs/SAFARI_PORT.md */
     /* Safari_CreateGroundArea0-3 0x1428E0 / 0x1429B0 / 0x142A90 / 0x142B70,
      * dat sections 0-3; 4-12 kept (surface sims 4-7 / 9-12, occluders 8);
@@ -193,7 +193,7 @@ static const StageDef k_stage[D2S_COUNT] = {
         { 0x142A90u, 0xD7u, 0, 2, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x17, CUT }, { 0x1F, CUT }, END }, { { 15, 8 }, END } },
         { 0x142B70u, 0xD7u, 0, 3, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x17, CUT }, { 0x1F, CUT }, END }, { { 15, 8 }, END } } },
       13, { -1, -2, -3, -4, 4, 5, 6, 7, 8, 9, 10, 11, 12 },
-      2, { 5, 6 }, 0 },
+      2, { 5, 6 } },
     /* Prairie  0x1F (PRAIRIE): docs/PRAIRIE_PORT.md */
     /* rollback.489: six areas (Prairie_ApplyGroundArea0-5 0x141120 + k *
      * 0xE0, area k = dat section k; areas 3-5 height scale 512, the core's
@@ -216,7 +216,7 @@ static const StageDef k_stage[D2S_COUNT] = {
         { 0x141580u, 0xD7u, 0, 5, 0, { { 0x16, 0x0E }, { 0x21, 0x0E }, { 0x10, 8 }, { 0x1A, 0x14 }, { 0x17, CUT }, { 0x1C, 8 }, END },
           { { 8, 0 }, { 15, 8 }, { 6, 0 }, { 7, 0 }, END } } },
       8, { -1, -2, -3, -4, -5, -6, 6, 7 },
-      2, { 5, 9 }, 0 },
+      2, { 5, 9 } },
     /* Great Wall  0x35 (GREATWALL): docs/GREATWALL_PORT.md 3. rollback.489:
      * nine areas (GreatWall_ApplyGroundArea0-8 0x142C50..0x143340, area k =
      * dat section k; scales 256 / 512 / 204.8 on the stairs and area 6);
@@ -245,18 +245,18 @@ static const StageDef k_stage[D2S_COUNT] = {
         { 0x143340u, 0x172u, 0, 8, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, { 0x21, 0x0E }, END },
           { { 15, 8 }, { 6, 0 }, END } } },
       11, { -1, -2, -3, -4, -5, -6, -7, -8, -9, 9, 10 },
-      1, { 0 }, 0 },
+      1, { 0 } },
     /* Suspension Bridge  0x39 (SUSPBRIDGE): docs/SUSPENSIONBRIDGE_PORT.md */
     { { "SUSPBRIDGE", 0x5D, 0x39, "@2stgSB.xpr", "@2sSB_dat.bin", "@2envSB.wva", 5 },
       "stage_SB.xpr", "sSB_dat.bin", "env_SB.wva",
       { /* 0 the bridge (its ground rewritten live: suspbridge.c), 1 the ledge, 2 the slope, 3 the riverbank, 4 the riverbed (T9 only) */
-        { 0x142480u, 0xE0u, 0, 0, 0, { { 0x14, 0x18 }, { 0x16, 0x0E }, END }, { { 15, 8 }, END } },
+        { 0x142480u, 0xE0u, 0, 0, 0, { { 0x14, 0x0D }, { 0x16, 0x0E }, END }, { { 15, 8 }, END } },   /* DOA2U gives these rails 1.0 (0x1473E0): low */
         { 0x142560u, 0xE0u, 0, 1, 0, { { 0x12, 10 }, { 0x17, CUT }, { 0x1F, CUT }, { 0x21, 0x0E }, END }, { { 15, 8 }, END } },
         { 0x142640u, 0xE0u, 0, 2, 0, { { 0x10, 8 }, END }, { { 6, 0 }, { 7, 0 }, END } },
         { 0x142720u, 0xE0u, 0, 3, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x17, CUT }, END }, { END } },
         { 0x142800u, 0xE0u, 0, 4, 0, { { 0x12, 10 }, END }, { { 5, 0 }, END } } },
       9, { -1, -2, -3, -4, -5, 5, 6, 7, 8 },
-      2, { 0xC, 5 }, 0 },
+      2, { 0xC, 5 } },
     /* Crimson the top 0x08 (CRIMSON): docs/CRIMSON_PORT.md 2.1 / 2.2. Three
      * areas (0x13FBB0 the terrace, 0x13FE10 / 0x13FC90 the courtyard whole /
      * with the pair broken), each its own dat section (1-3, as DOA2U's);
@@ -269,14 +269,14 @@ static const StageDef k_stage[D2S_COUNT] = {
      * the platform's 10 / 13 plain. Lower tier 0x5F. */
     { { "CRIMSON", 0x5E, 0x08, "@2stgKL1.xpr", "@2sKL1_dat.bin", "@2envKL.wva", 3, 0x5F },
       "stage_KL1.xpr", "sKL1_dat.bin", "env_KL.wva",
-      { { 0x13FBB0u, 0xD7u, 0, 1, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, 10 }, END },
+      { { 0x13FBB0u, 0xD7u, 0, 1, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, 10 }, END },
           { { 4, 0 }, { 8, 0 }, { 15, 8 }, END } },
         { 0x13FE10u, 0x172u, 0, 2, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x1A, 0x14 }, { 0x1F, 10 }, END }, { { 6, 6 }, { 15, 8 }, END } },
         { 0x13FC90u, 0x172u, 0, 3, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x1A, 0x14 }, { 0x1F, 10 }, END }, { { 6, 6 }, { 15, 8 }, END } },
         { 0x13FE10u, 0x172u, 1, 2, 3, { END }, { { 10, 0 }, { 13, 0 }, { 15, 8 }, END } },
         { 0x13FC90u, 0x172u, 1, 3, 3, { END }, { { 10, 0 }, { 13, 0 }, { 15, 8 }, END } } },
       7, { 0, -1, -2, -3, 4, -4, -5 },
-      3, { 0, 3, 4 }, 0 },
+      3, { 0, 3, 4 } },
     /* Crimson the lower stage 0x21 (CRIMSON2): docs/CRIMSON_PORT.md. Two
      * areas (Crimson::SetupCrimsonLower0 0x13FF90, 0x140070), dat sections 1
      * / 2; sections 3 (the morph block), 4 (PVX), 5 / 6 (tracks) as they are.
@@ -286,19 +286,19 @@ static const StageDef k_stage[D2S_COUNT] = {
       { { 0x13FF90u, 0xD7u, 0, 1, 0, { { 0x12, 10 }, { 0x14, 10 }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, 10 }, END }, { { 15, 8 }, END } },
         { 0x140070u, 0xD7u, 0, 2, 0, { { 0x12, 10 }, { 0x14, 10 }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, 10 }, END }, { { 15, 8 }, END } } },
       7, { 0, -1, -2, 3, 4, 5, 6 },
-      1, { 0 }, 0 },
+      1, { 0 } },
     /* Demon's Church the upper tier 0x0C (DEMONSCHURCH): docs/DEMONSCHURCH_PORT.md */
     { { "DEMONSCHURCH", 0x60, 0x0C, "@2stgSN.xpr", "@2sSN_dat.bin", "@2envSN.wva", 1, 0x61 },
       "stage_SN.xpr", "sSN_dat.bin", "env_SN.wva",
-      { { 0x13F190u, 0xD6u, 0, 0, 0, { { 0x12, 10 }, { 0x14, 0x18 }, { 0x17, CUT }, { 0x1F, CUT }, END }, { { 15, 8 }, END } } },
+      { { 0x13F190u, 0xD6u, 0, 0, 0, { { 0x12, 10 }, { 0x14, RAIL }, { 0x17, CUT }, { 0x1F, CUT }, END }, { { 15, 8 }, END } } },
       3, { -1, 1, 2 },
-      2, { 4, 0 }, 0 },
+      2, { 4, 0 } },
     /* Demon's Church the lower tier 0x0D (DEMONSCHURCH2): docs/DEMONSCHURCH_PORT.md */
     { { "DEMONSCHURCH2", 0x61, 0x0D, "@2stgSN2.xpr", "@2sSN2_dat.bin", "@2envSN.wva", 1 },
       "stage_SN2.xpr", "sSN2_dat.bin", "env_SN.wva",
       { { 0x13F270u, 0xD6u, 0, 0, 0, { { 0x12, 10 }, { 0x17, CUT }, { 0x1F, 10 }, END }, { { 15, 8 }, END } } },
       3, { -1, 1, 2 },
-      2, { 4, 0 }, 0 },
+      2, { 4, 0 } },
     /* Dragon Hill the upper tier 0x15 (DRAGONHILL): STAGE_ID_DRAGON_HILL_UPPER,
      * datahdd.afs 172 / 173, seven areas (SubStageID = TransitionID), the
      * setups CreateGround_DragonHillUpperArea0..6 (0x140150 + a * 0xE0),
@@ -313,32 +313,32 @@ static const StageDef k_stage[D2S_COUNT] = {
      * needed"); grounds stop at area 6. docs/DRAGONHILL_PORT.md */
     { { "DRAGONHILL", 0x62, 0x15, "@2stgPO.xpr", "@2sPO_dat.bin", "@2envPO.wva", 9, 0x63 },
       "stage_PO.xpr", "sPO_dat.bin", "env_PO.wva",
-      { { 0x140150u, 0xE0u, 0, 2, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
+      { { 0x140150u, 0xE0u, 0, 2, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
           { { 15, 8 }, END } },
-        { 0x140230u, 0xE0u, 0, 3, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
+        { 0x140230u, 0xE0u, 0, 3, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
           { { 15, 8 }, END } },
-        { 0x140310u, 0xE0u, 0, 4, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
+        { 0x140310u, 0xE0u, 0, 4, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
           { { 7, 0 }, { 15, 8 }, END } },
-        { 0x1403F0u, 0xE0u, 0, 5, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
+        { 0x1403F0u, 0xE0u, 0, 5, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
           { { 6, 0 }, { 7, 0 }, { 15, 8 }, END } },
-        { 0x1404D0u, 0xE0u, 0, 6, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
+        { 0x1404D0u, 0xE0u, 0, 6, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
           { { 15, 8 }, END } },
-        { 0x1405B0u, 0xE0u, 0, 7, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
+        { 0x1405B0u, 0xE0u, 0, 7, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
           { { 6, 0 }, { 7, 0 }, { 15, 8 }, END } },
-        { 0x140690u, 0xE0u, 0, 8, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
+        { 0x140690u, 0xE0u, 0, 8, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
           { { 15, 8 }, END } } },
       9, { 0, 1, -1, -2, -3, -4, -5, -6, -7 },
-      2, { 0, 3 }, 0 },
+      2, { 0, 3 } },
     /* Dragon Hill the lower tier 0x1E (DRAGONHILL2): STAGE_ID_DRAGON_HILL_LOWER,
      * datadvd.afs 212 / 213, one area (CreateGround_DragonHillLower 0x140770,
      * dat section 2), reached only by TransitionID 7 / 8; walls as the
      * upper's. docs/DRAGONHILL_PORT.md */
     { { "DRAGONHILL2", 0x63, 0x1E, "@2stgPO2.xpr", "@2sPO2_dat.bin", "@2envPO.wva", 1 },
       "stage_PO2.xpr", "sPO2_dat.bin", "env_PO.wva",
-      { { 0x140770u, 0xE0u, 0, 2, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
+      { { 0x140770u, 0xE0u, 0, 2, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END },
           { { 15, 8 }, END } } },
       3, { 0, 1, -1 },
-      2, { 0, 3 }, 0 },
+      2, { 0, 3 } },
     /* White Storm the upper tier 0x00 (WHITESTORM): docs/WHITESTORM_PORT.md */
     /* rollback.489: WHITESTORM_PORT.md 3. Area 0 the peak (0x13EEF0), area 1
      * the ledge (0x13EFD0: scale 512, no walls, its count stored through
@@ -352,7 +352,7 @@ static const StageDef k_stage[D2S_COUNT] = {
           { { 6, 6 }, { 15, 8 }, END } },
         { 0x13EFD0u, 0xD1u, 0, 1, 0, { END }, { { 7, 0 }, { 15, 8 }, END } } },
       3, { -1, -2, 2 },
-      1, { 8 }, 0 },
+      1, { 8 } },
     /* White Storm the lower tier 0x03 (WHITESTORM2): docs/WHITESTORM_PORT.md.
      * One ground (0x13F0B0, dat section 0), section 1 (PVX) kept; 0x1F cut,
      * floor 6 ice. */
@@ -360,7 +360,7 @@ static const StageDef k_stage[D2S_COUNT] = {
       "stage_GL2.xpr", "sGL2_dat.bin", "env_GL.wva",
       { { 0x13F0B0u, 0xD6u, 0, 0, 0, { { 0x1F, CUT }, END }, { { 6, 6 }, { 15, 8 }, END } } },
       2, { -1, 1 },
-      1, { 0 }, 0 },
+      1, { 0 } },
     /* Opera Burning Opera 0x0A (OPERA): docs/OPERA_PORT.md. rollback.489:
      * three areas (0x13F4F0 / 0x13F5D0 / 0x13F6B0, dat sections 0-2);
      * sections 3-5 kept (opera.c reads 4 / 5). */
@@ -370,7 +370,7 @@ static const StageDef k_stage[D2S_COUNT] = {
         { 0x13F5D0u, 0xD7u, 0, 1, 0, { { 0x10, 8 }, END }, { { 6, 6 }, { 7, 6 }, { 15, 8 }, END } },
         { 0x13F6B0u, 0xD7u, 0, 2, 0, { { 0x10, 8 }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END }, { { 15, 8 }, END } } },
       6, { -1, -2, -3, 3, 4, 5 },
-      1, { 0 }, 0 },
+      1, { 0 } },
     /* Opera Opera (not burning) 0x0B (OPERA2): the same grounds; its dat
      * has one section fewer. */
     { { "OPERA2", 0x67, 0x0B, "@2stgOH2.xpr", "@2sOH2_dat.bin", "@2envOH.wva", 3 },
@@ -379,39 +379,39 @@ static const StageDef k_stage[D2S_COUNT] = {
         { 0x13F5D0u, 0xD7u, 0, 1, 0, { { 0x10, 8 }, END }, { { 6, 6 }, { 7, 6 }, { 15, 8 }, END } },
         { 0x13F6B0u, 0xD7u, 0, 2, 0, { { 0x10, 8 }, { 0x17, CUT }, { 0x1A, 0x14 }, { 0x1F, CUT }, END }, { { 15, 8 }, END } } },
       5, { -1, -2, -3, 3, 4 },
-      1, { 0 }, 0 },
+      1, { 0 } },
     /* Aerial Gardens the upper stage by day 0x0F (AERIAL): docs/AERIALGARDENS_PORT.md */
     { { "AERIAL", 0x68, 0x0F, "@2stgAG1D.xpr", "@2sAG1D_dat.bin", "@2envAG.wva", 2, 0x69 },
       "stage_AG1D.xpr", "sAG1D_dat.bin", "env_AG.wva",
-      { { 0x140BD0u, 0x170u, 0, 0, 0, { { 0x12, 10 }, { 0x14, 0x18 }, { 0x17, CUT }, { 0x1F, CUT }, END }, { { 8, 0 }, { 15, 8 }, END } },
+      { { 0x140BD0u, 0x170u, 0, 0, 0, { { 0x12, 10 }, { 0x14, RAIL }, { 0x17, CUT }, { 0x1F, CUT }, END }, { { 8, 0 }, { 15, 8 }, END } },
         { 0x140850u, 0xD6u, 0, 1, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, END },
           { { 6, 6 }, { 8, 0 }, { 9, 6 }, { 15, 8 }, END } } },
       5, { -1, -2, 2, 3, 4 },
-      4, { 0, 1, 5, 6 }, 2 },   /* rollback.495: "THE AERIAL GARDENS" without "THE" */
+      4, { 0, 1, 5, 6 } },
     /* Aerial Gardens the lower stage by day 0x10 (AERIAL2): docs/AERIALGARDENS_PORT.md */
     { { "AERIAL2", 0x69, 0x10, "@2stgAG2.xpr", "@2sAG2_dat.bin", "@2envAG.wva", 2 },
       "stage_AG2.xpr", "sAG2_dat.bin", "env_AG.wva",
-      { { 0x140AF0u, 0xD5u, 0, 0, 0, { { 0x12, 10 }, { 0x14, 0x18 }, { 0x17, CUT }, { 0x22, 10 }, END }, { { 8, 0 }, { 15, 8 }, END } },
-        { 0x140930u, 0xD6u, 0, 1, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, END },
+      { { 0x140AF0u, 0xD5u, 0, 0, 0, { { 0x12, 10 }, { 0x14, RAIL }, { 0x17, CUT }, { 0x22, 10 }, END }, { { 8, 0 }, { 15, 8 }, END } },
+        { 0x140930u, 0xD6u, 0, 1, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, END },
           { { 6, 6 }, { 8, 0 }, { 9, 6 }, { 15, 8 }, END } } },
       10, { -1, -2, 2, 3, 4, 5, 6, 7, 8, 9 },
-      3, { 0, 5, 6 }, 0 },
+      3, { 0, 5, 6 } },
     /* Aerial Gardens the upper stage by night 0x01 (AERIALN): docs/AERIALGARDENS_PORT.md */
     { { "AERIALN", 0x6A, 0x01, "@2stgAG1N.xpr", "@2sAG1N_dat.bin", "@2envAG.wva", 2, 0x6B },
       "stage_AG1N.xpr", "sAG1N_dat.bin", "env_AG.wva",
-      { { 0x140BD0u, 0x170u, 0, 0, 0, { { 0x12, 10 }, { 0x14, 0x18 }, { 0x17, CUT }, { 0x1F, CUT }, END }, { { 8, 0 }, { 15, 8 }, END } },
+      { { 0x140BD0u, 0x170u, 0, 0, 0, { { 0x12, 10 }, { 0x14, RAIL }, { 0x17, CUT }, { 0x1F, CUT }, END }, { { 8, 0 }, { 15, 8 }, END } },
         { 0x140850u, 0xD6u, 0, 1, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, END },
           { { 6, 6 }, { 8, 0 }, { 9, 6 }, { 15, 8 }, END } } },
       5, { -1, -2, 2, 3, 4 },
-      4, { 0, 1, 5, 6 }, 2 },
+      4, { 0, 1, 5, 6 } },
     /* Aerial Gardens the lower stage by night 0x1A (AERIALN2): docs/AERIALGARDENS_PORT.md */
     { { "AERIALN2", 0x6B, 0x1A, "@2stgAG2N.xpr", "@2sAG2N_dat.bin", "@2envAG.wva", 2 },
       "stage_AG2N.xpr", "sAG2N_dat.bin", "env_AG.wva",
-      { { 0x140AF0u, 0xD5u, 0, 0, 0, { { 0x12, 10 }, { 0x14, 0x18 }, { 0x17, CUT }, { 0x22, 10 }, END }, { { 8, 0 }, { 15, 8 }, END } },
-        { 0x140930u, 0xD6u, 0, 1, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, 0x18 }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, END },
+      { { 0x140AF0u, 0xD5u, 0, 0, 0, { { 0x12, 10 }, { 0x14, RAIL }, { 0x17, CUT }, { 0x22, 10 }, END }, { { 8, 0 }, { 15, 8 }, END } },
+        { 0x140930u, 0xD6u, 0, 1, 0, { { 0x10, 8 }, { 0x12, 10 }, { 0x14, RAIL }, { 0x16, 0x0E }, { 0x17, CUT }, { 0x1A, 0x14 }, END },
           { { 6, 6 }, { 8, 0 }, { 9, 6 }, { 15, 8 }, END } } },
       10, { -1, -2, 2, 3, 4, 5, 6, 7, 8, 9 },
-      3, { 0, 5, 6 }, 0 },
+      3, { 0, 5, 6 } },
 };
 #undef END
 
@@ -593,7 +593,15 @@ static int strips_for(uint32_t start, uint32_t count, uint32_t stride, uint32_t 
  * DOA3 draws with mode 2. The mode is DOA3's lighting (0x17E8F0): 0 lit +
  * specular, 4 / 6 lit, 2 unlit; stream-0 materials take it from DOAU's
  * SpecularityType (rollback.494; before, 0 / 4 / 6 were read as unlit / lit
- * / lit + specular, which lit the unlit ones and dropped every highlight). */
+ * / lit + specular, which lit the unlit ones and dropped every highlight).
+ *
+ * 2026-12-24, skinned pieces (DOAU +0x04 = 1: Safari's and Suspension
+ * Bridge's animals): a vertex has its weight after the position (0x24 bytes,
+ * 0x1C with colours), the material's stride still says 0x20. DOA3's object
+ * draw has no such format, and read at 0x20 they were shards: the vertices
+ * are packed to 0x20 / 0x18 where they are and the weights (a float each)
+ * put after them, with DOA2U_OBJ_WEIGHTS at +0x28 (stream 1, never used
+ * here). d2s_fx_motion.c skins them; drawn as they are, they are rigid. */
 static const int k_stream_map[4] = { 0, 2, -1, -1 };
 
 int doa2u_stage_convert_xpr(const uint8_t *d, size_t n, uint8_t **out, size_t *out_n, char *err, size_t errlen)
@@ -743,6 +751,31 @@ int doa2u_stage_convert_xpr(const uint8_t *d, size_t n, uint8_t **out, size_t *o
             for (k = 0; k < 4; k++) {
                 uint8_t *s = o.p + obj_at[i] + 0x10 + 16 * k;
                 if (rd32(s)) wr32(s + 4, rd32(s + 4) + new_dbo);
+            }
+        }
+        for (i = 0; i < nobj; i++) {   /* skinned pieces: the weights after the vertices */
+            uint32_t ob = rd32(d + 0x28 + 4 * i), k, j, v;
+            if (rd32(d + ob + 4) == 0) continue;
+            if (rd32(d + ob + 4) != 1) FAIL("object %u has %u weights a vertex", i, rd32(d + ob + 4));
+            for (k = 0; k < 2; k++) {
+                uint32_t nv = rd32(d + ob + 0x20 + 16 * k), at = rd32(d + ob + 0x24 + 16 * k), to = k ? 0x18u : 0x20u;
+                const uint8_t *src = d + at;
+                uint8_t *dst;
+                if (!nv) continue;
+                if (at < dbo) FAIL("object %u: vertices at 0x%X", i, at);
+                NEED(at, nv * (size_t)(to + 4));
+                for (j = 0; j < i; j++) {
+                    uint32_t oj = rd32(d + 0x28 + 4 * j);
+                    if (rd32(d + oj + 0x20) && rd32(d + oj + 0x24) == at) break;
+                }
+                dst = o.p + new_dbo + (at - dbo);
+                if (j == i)
+                    for (v = 0; v < nv; v++) {
+                        memcpy(dst + v * to, src + v * (to + 4), 12);
+                        memcpy(dst + v * to + 12, src + v * (to + 4) + 16, to - 12);
+                        memcpy(dst + nv * to + v * 4, src + v * (to + 4) + 12, 4);
+                    }
+                if (k == 0) wr32(o.p + obj_at[i] + 0x28, DOA2U_OBJ_WEIGHTS);
             }
         }
     }
@@ -912,7 +945,7 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
      * plain splat (Ray House's breaks missed hits and took others). Low cut
      * pieces stay DOA3's low wall 0x14. */
     int danger = doa2u_danger_group(k_stage[s].info.doa2u_id, a);
-    uint32_t ndanger = 0;
+    uint32_t ndanger = 0, nrail = 0;
     NEED(base + sub[0], 2 * (size_t)cells);
     if (sub[2] < sub[1]) FAIL("dat: wall vertices");
     NEED(base + sub[1], sub[2] - sub[1]);
@@ -963,7 +996,7 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
     xv = (float (*)[2])malloc(sizeof *xv * ((size_t)walls * 64 + 1));
     if (!wd || !xv) FAIL("out of memory");
     for (i = 0; i < walls; i++) {
-        uint8_t w[8], to_type, full;
+        uint8_t w[8], to_type, full, lowt = 20;
         uint32_t va_, vb;
         float pa[3], pb[3];
         memcpy(w, d + base + sub[2] + 8 * (size_t)i, 8);
@@ -988,7 +1021,13 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
         full = danger && doa2u_fallover_wall(w[6]) ? 0x0C : 10;
         if (to_type == 10 && full == 0x0C) to_type = 0x0C;
         if (to_type == 0x0C && full == 0x0C) ndanger++;
-        if (to_type == CUT && va_ < nv && vb < nv) {
+        /* 2026-12-24: DOA2U tests a fall-over wall's height as well (IsLowWallSplat
+         * 0x1062E0, IsWallTallEnough 0x106360): Aerial Gardens' railings are
+         * 0.5-1.0 tall. As 0x18 throughout, DOA3 took them for full walls and
+         * gave every wall throw. A low piece is 0xD: still a fall-over wall
+         * (state 4), and low for the splat and the wall throws (d2s_low_rail) */
+        if (to_type == RAIL) { full = 0x18; lowt = 0x0D; }
+        if ((to_type == CUT || to_type == RAIL) && va_ < nv && vb < nv) {
             /* the height over the ground along the wall, 32 steps */
             enum { STEPS = 32 };
             float h[STEPS + 1], t0 = 0.0f;
@@ -1017,8 +1056,9 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
                     memcpy(wd + wn, w, 8);
                     wd[wn] = (uint8_t)from; wd[wn + 1] = (uint8_t)(from >> 8);
                     wd[wn + 2] = (uint8_t)to; wd[wn + 3] = (uint8_t)(to >> 8);
-                    wd[wn + 6] = low ? 20 : full;
+                    wd[wn + 6] = low ? lowt : full;
                     if (!low && full == 0x0C) ndanger++;
+                    if (low && lowt == 0x0D) nrail++;
                     wn += 8;
                     from = to; t0 = t;
                 }
@@ -1027,12 +1067,13 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
             /* the last piece, up to b */
             memcpy(wd + wn, w, 8);
             wd[wn] = (uint8_t)from; wd[wn + 1] = (uint8_t)(from >> 8);
-            wd[wn + 6] = low ? 20 : full;
+            wd[wn + 6] = low ? lowt : full;
             if (!low && full == 0x0C) ndanger++;
+            if (low && lowt == 0x0D) nrail++;
             wn += 8;
             continue;
         }
-        w[6] = to_type == CUT ? full : to_type;
+        w[6] = to_type == CUT || to_type == RAIL ? full : to_type;
         memcpy(wd + wn, w, 8);
         wn += 8;
     }
@@ -1053,6 +1094,7 @@ static int ground_out(int s, int a, Out *o, const uint8_t *d, size_t n, uint32_t
     fprintf(stderr, "[%s] area %d: %u x %u cells, walls: %u of DOA2U's (%u cut at %.1f), %u after cutting, height scale %g%s\n",
             k_stage[s].info.tag, a, g->count_x, g->count_z, walls, ncut, LOW_WALL_TOP, (unsigned)(wn / 8), g->hscale,
             g->hscale != 0.0f && g->hscale != 1024.0f && g->hscale != 1.0f / 1024.0f ? " (not DOA3's 1024: the area's own step, g_d2s_hscale)" : "");
+    if (nrail) fprintf(stderr, "[%s] area %d: %u low fall-over wall piece(s) -> DOA3 0xD (a half wall)\n", k_stage[s].info.tag, a, nrail);
     if (ndanger) fprintf(stderr, "[%s] area %d: %u wall piece(s) DOA2U fall-over -> DOA3 danger wall 0xC (DOA2U's danger group)\n",
                          k_stage[s].info.tag, a, ndanger);
     fflush(stderr);
@@ -1170,6 +1212,7 @@ int doa2u_stage_remove(char *err, size_t errlen)
 #define F_PER 3
 #define F_SEL (D2S_COUNT * F_PER)
 #define F_SE  (F_SEL + 1)
+#define F_EFC (F_SEL + 2)   /* 2026-12-20: efc0.xpr, DOA2U's effect objects (the slot before F_VAR, padding until then) */
 /* rollback.487: the variants (Miyama's seasons, MIYAMA_PORT.md "Core
  * changes"), each its own xpr, dat and env slots after the shared ones; the
  * stage's T: names serve the current variant's. The dats are DOA2U's same
@@ -1183,7 +1226,8 @@ static const VariantDef k_var[] = {
 };
 #define N_VAR ((int)(sizeof k_var / sizeof k_var[0]))
 #define F_VAR ((F_SE + F_PER) / F_PER * F_PER)   /* a multiple of F_PER: a slot's kind is k % F_PER */
-#define F_COUNT (F_VAR + N_VAR * F_PER)
+#define F_LOGO (F_VAR + N_VAR * F_PER)   /* 2026-12-23: spLogo.xpr, DOA2U's logo (Stage Select, not served) */
+#define F_COUNT (F_LOGO + 1)
 static int8_t s_variant[D2S_COUNT];
 static int var_index(int s, int v)
 {
@@ -1222,6 +1266,8 @@ static void files_setup(void)
     }
     s_file[F_SEL].afs_name = "spStgsel.xpr"; s_file[F_SEL].name = ""; s_file[F_SEL].stage = -1;
     s_file[F_SE].afs_name = "game_se.wva"; s_file[F_SE].name = ""; s_file[F_SE].stage = -1;
+    s_file[F_EFC].afs_name = "efc0.xpr"; s_file[F_EFC].name = ""; s_file[F_EFC].stage = -1;
+    s_file[F_LOGO].afs_name = "spLogo.xpr"; s_file[F_LOGO].name = ""; s_file[F_LOGO].stage = -1;
     for (s = 0; s < N_VAR; s++) {   /* rollback.487: no T: name of their own */
         int b = F_VAR + s * F_PER, st = k_var[s].stage;
         s_file[b + F_XPR].afs_name = k_var[s].afs_xpr;
@@ -1302,6 +1348,38 @@ static uint8_t *read_entry(int k)
     if (!s_file[k].size || s_file[k].size > (64u << 20) || !arch_path(s_file[k].arch, p, MAX_PATH) || _wfopen_s(&f, p, L"rb") || !f) return NULL;
     b = (uint8_t *)malloc(s_file[k].size);
     if (b && (_fseeki64(f, s_file[k].off, SEEK_SET) || fread(b, 1, s_file[k].size, f) != s_file[k].size)) { free(b); b = NULL; }
+    fclose(f);
+    return b;
+}
+/* 2026-12-20: a datahdd.afs entry by name (DOA2U's common animation files,
+ * anime_cm.bin and comon.mot, for d2s_vault.c), read whole; malloc'd, NULL
+ * when the archive is not imported or the entry is missing. Needs no stage
+ * setup (read at boot). */
+uint8_t *doa2u_hdd_file(const char *name, uint32_t *n)
+{
+    wchar_t p[MAX_PATH];
+    FILE *f;
+    uint32_t hdr[2], *tab = NULL, nt[2], i;
+    char *names = NULL;
+    uint8_t *b = NULL;
+    *n = 0;
+    if (!doa2u_stage_archive_imported() || !hdd_path(p, MAX_PATH) || _wfopen_s(&f, p, L"rb") || !f) return NULL;
+    if (fread(hdr, 1, 8, f) != 8 || hdr[0] != 0x00534641u || !hdr[1] || hdr[1] > 100000) goto out;
+    tab = (uint32_t *)malloc((size_t)hdr[1] * 8 + 8);
+    if (!tab || fread(tab, 1, (size_t)hdr[1] * 8 + 8, f) != (size_t)hdr[1] * 8 + 8) goto out;
+    nt[0] = tab[hdr[1] * 2]; nt[1] = tab[hdr[1] * 2 + 1];
+    if (!nt[0] && tab[0] >= 8) { _fseeki64(f, tab[0] - 8, SEEK_SET); if (fread(nt, 1, 8, f) != 8) goto out; }
+    if (!nt[0] || nt[1] < hdr[1] * 0x30u || nt[1] >= 0x1000000u) goto out;
+    names = (char *)malloc(nt[1]);
+    if (!names || _fseeki64(f, nt[0], SEEK_SET) || fread(names, 1, nt[1], f) != nt[1]) goto out;
+    for (i = 0; i < hdr[1]; i++)
+        if (!_strnicmp(names + 0x30 * i, name, 32)) break;
+    if (i == hdr[1] || !tab[2 * i + 1] || tab[2 * i + 1] > (64u << 20)) goto out;
+    b = (uint8_t *)malloc(tab[2 * i + 1]);
+    if (b && (_fseeki64(f, tab[2 * i], SEEK_SET) || fread(b, 1, tab[2 * i + 1], f) != tab[2 * i + 1])) { free(b); b = NULL; }
+    if (b) *n = tab[2 * i + 1];
+out:
+    free(names); free(tab);
     fclose(f);
     return b;
 }
@@ -1495,6 +1573,29 @@ static const unsigned char *provide(const char *xbox_path, uint32_t *size)
     return s_file[k].data;
 }
 int doa2u_stage_ready(int s) { return s_ok == 1 && s >= 0 && s < D2S_COUNT && s_stage_ok[s]; }
+/* 2026-12-20: DOA2U's efc0.xpr (datahdd.afs; DOA2U loads it at boot and
+ * keeps its objects in g_EFCModelDefinitionObjects 0xEB31A0) converted as a
+ * stage xpr, once: the effect sprites the stages draw (Aerial Gardens' mist,
+ * object 81; Downtown's smoke and dust; Island's and Safari's). NULL if the
+ * file is missing or does not convert. */
+const uint8_t *doa2u_efc_xpr(uint32_t *n)
+{
+    static uint8_t *s_cv;
+    static size_t s_cn;
+    static int s_tried;
+    if (!s_tried && s_ok == 1) {
+        uint8_t *raw;
+        char err[256] = "could not read it from " DOA2U_HDD_NAME;
+        s_tried = 1;
+        raw = read_entry(F_EFC);
+        if (raw && !doa2u_stage_convert_xpr(raw, s_file[F_EFC].size, &s_cv, &s_cn, err, sizeof err)) { s_cv = NULL; s_cn = 0; }
+        free(raw);
+        fprintf(stderr, "[DOA2U STAGES] efc0.xpr: %s%s (%u bytes)\n", s_cv ? "converted" : "not loaded: ", s_cv ? "" : err, (unsigned)s_cn);
+        fflush(stderr);
+    }
+    *n = (uint32_t)s_cn;
+    return s_cv;
+}
 int doa2u_stage_se_ready(int s)
 {
     uint32_t n;
@@ -1595,53 +1696,18 @@ int doa2u_stage_select_art(int s, uint8_t name_a8[D2S_NAME_W * D2S_NAME_H], uint
     if (r == X_STAGE_SELECT_COUNT || !(x = read_entry(F_SEL))) return 0;
     memset(name_a8, 0, D2S_NAME_W * D2S_NAME_H);
     memset(preview_bgra, 0, D2S_PREV_W * D2S_PREV_H * 4);
-    /* the name: DOA3's names have no "THE", so for a stage whose DOA2U name
-     * has one (name_last_word: "THE YOZAKURA") the last word only (after the
-     * widest run of empty columns); right-aligned where DOA3's names end
-     * (x 147 of 149) and at most 14 rows as theirs */
+    /* the name: DOA2U's own strip, whole ("THE AERIAL GARDENS"), at its own
+     * size (the user, 2026-12-23: full names; before, some had only their
+     * last words and those past DOA3's 149 columns were squeezed). One
+     * column left, so the letters end two columns before the strip's end as
+     * DOA3's do (147 of 149), and at most 14 rows as theirs. */
     if (xpr_p8(x, s_file[F_SEL].size, nm.tex, &w, &h, &px, &pal) && nm.x1 <= w && nm.y1 <= h) {
-        unsigned start = nm.x0, end = nm.x1, gap = 0, run = 0, seen = 0, rows = nm.y1 - nm.y0 < 14 ? nm.y1 - nm.y0 : 14;
-        for (u = nm.x0; u < nm.x1; u++) {
-            int empty = 1;
-            for (v = nm.y0; v < nm.y1 && empty; v++) if (pal[px[swz(u, v, w, h)] * 4 + 3]) empty = 0;
-            if (empty) { run++; continue; }
-            if (!seen) start = k_stage[s].name_last_word ? start : u;
-            if (seen && run > gap && k_stage[s].name_last_word) { gap = run; start = u; }
-            seen = 1; run = 0;
-        }
-        /* rollback.495: name_last_word 2, the first word dropped only ("THE
-         * AERIAL GARDENS"): after the first run of empty columns at least
-         * half as wide as the widest (a word space, not letter spacing) */
-        if (k_stage[s].name_last_word == 2 && gap) {
-            seen = 0; run = 0;
+        unsigned rows = nm.y1 - nm.y0 < 14 ? nm.y1 - nm.y0 : 14;
+        for (v = 0; v < rows; v++)
             for (u = nm.x0; u < nm.x1; u++) {
-                int empty = 1;
-                for (v = nm.y0; v < nm.y1 && empty; v++) if (pal[px[swz(u, v, w, h)] * 4 + 3]) empty = 0;
-                if (empty) { run++; continue; }
-                if (seen && run >= 3u && run * 2u >= gap) { start = u; break; }
-                seen = 1; run = 0;
+                unsigned du = u + D2S_NAME_COLS - 1u - nm.x1;   /* (wraps past the left edge: skipped) */
+                if (du < D2S_NAME_COLS) name_a8[v * D2S_NAME_W + du] = pal[px[swz(u, nm.y0 + v, w, h)] * 4 + 3];
             }
-        }
-        if (end - start <= 148u) {
-            for (v = 0; v < rows; v++)
-                for (u = start; u < end; u++) {
-                    unsigned du = u + 148u - end;
-                    if (du < D2S_NAME_W) name_a8[v * D2S_NAME_W + du] = pal[px[swz(u, nm.y0 + v, w, h)] * 4 + 3];
-                }
-        } else {
-            /* rollback.495: a name wider than DOA3's 148 columns (Aerial
-             * Gardens) was cut on the left: squeezed to fit instead, each
-             * column the average of its share of the strip */
-            unsigned sw = end - start, du;
-            for (v = 0; v < rows; v++)
-                for (du = 0; du < 148u; du++) {
-                    unsigned a = start + du * sw / 148u, b = start + (du + 1u) * sw / 148u, sum = 0, n = 0;
-                    if (b <= a) b = a + 1u;
-                    for (u = a; u < b && u < end; u++, n++) sum += pal[px[swz(u, nm.y0 + v, w, h)] * 4 + 3];
-                    name_a8[v * D2S_NAME_W + du] = (uint8_t)(n ? (sum + n / 2u) / n : 0);
-                }
-            fprintf(stderr, "[%s] stage select: the name strip (%u columns) squeezed to 148\n", k_stage[s].info.tag, sw);
-        }
         ok |= 1;
     }
     /* the preview, at most 128 x 64 */
@@ -1654,6 +1720,64 @@ int doa2u_stage_select_art(int s, uint8_t name_a8[D2S_NAME_W * D2S_NAME_H], uint
     free(x);
     fprintf(stderr, "[%s] stage select art from spStgsel.xpr: %s%s\n", k_stage[s].info.tag, ok & 1 ? "name " : "", ok & 2 ? "preview" : "");
     fflush(stderr);
+    return ok == 3;
+}
+
+/* DOA2U's small logo (0x9D540, on its menus): "ULTIMATE" (sprite 0x20005, a
+ * green glow around black letters on black) and "DEAD OR ALIVE 2" (0x20004,
+ * with alpha) over it, both from the same corner. As one image here: the
+ * glow's alpha is the brightest texel around it, so that the letters and
+ * the gaps in the glow stay as dark over a bright stage as over DOA2U's
+ * black, and the black further out is clear. */
+int doa2u_stage_logo_art(uint8_t bgra[D2S_LOGO_W * D2S_LOGO_H * 4])
+{
+    enum { R = 5 };
+    static uint8_t top[D2S_LOGO_W * D2S_LOGO_H];
+    const uint8_t *px, *pal, *t;
+    uint8_t *x;
+    unsigned w, h, c;
+    int u, v, du, dv, ok = 0;
+    Sprite ul = { 0 }, dead = { 0 };
+    if (!s_file[F_LOGO].size || !xbe_sprite(0x20005u, &ul) || !xbe_sprite(0x20004u, &dead) || !(x = read_entry(F_LOGO))) return 0;
+    memset(bgra, 0, D2S_LOGO_W * D2S_LOGO_H * 4);
+    memset(top, 0, sizeof top);
+    if (xpr_p8(x, s_file[F_LOGO].size, ul.tex, &w, &h, &px, &pal) && ul.x1 <= w && ul.y1 <= h) {
+        for (v = 0; v < D2S_LOGO_H && ul.y0 + v + D2S_LOGO_TOP < ul.y1; v++)
+            for (u = 0; u < D2S_LOGO_W && ul.x0 + u < ul.x1; u++) {
+                t = pal + px[swz(ul.x0 + u, ul.y0 + v + D2S_LOGO_TOP, w, h)] * 4;
+                memcpy(bgra + (v * D2S_LOGO_W + u) * 4, t, 3);
+                for (c = 0; c < 3; c++) if (t[c] > top[v * D2S_LOGO_W + u]) top[v * D2S_LOGO_W + u] = t[c];
+            }
+        for (v = 0; v < D2S_LOGO_H; v++)
+            for (u = 0; u < D2S_LOGO_W; u++) {
+                uint8_t *o = bgra + (v * D2S_LOGO_W + u) * 4;
+                unsigned a = top[v * D2S_LOGO_W + u];
+                for (dv = -R; dv <= R; dv++)
+                    for (du = -R; du <= R; du++) {
+                        unsigned d2 = (unsigned)(du * du + dv * dv), n;
+                        if (d2 > R * R || u + du < 0 || u + du >= D2S_LOGO_W || v + dv < 0 || v + dv >= D2S_LOGO_H) continue;
+                        n = top[(v + dv) * D2S_LOGO_W + u + du] * ((R + 1) * (R + 1) - d2) / ((R + 1) * (R + 1));   /* fading with the distance */
+                        if (n > a) a = n;
+                    }
+                for (c = 0; c < 3; c++) o[c] = a ? (uint8_t)(o[c] * 255u / a) : 0;   /* drawn times its alpha: back to DOA2U's colour */
+                o[3] = (uint8_t)a;
+            }
+        ok |= 1;
+    }
+    if (xpr_p8(x, s_file[F_LOGO].size, dead.tex, &w, &h, &px, &pal) && dead.x1 <= w && dead.y1 <= h) {
+        for (v = 0; v < D2S_LOGO_H && dead.y0 + v + D2S_LOGO_TOP < dead.y1; v++)
+            for (u = 0; u < D2S_LOGO_W && dead.x0 + u < dead.x1; u++) {
+                uint8_t *o = bgra + (v * D2S_LOGO_W + u) * 4;
+                unsigned a, b, s;
+                t = pal + px[swz(dead.x0 + u, dead.y0 + v + D2S_LOGO_TOP, w, h)] * 4;
+                s = t[3]; b = o[3] * (255u - s) / 255u; a = s + b;
+                if (!s) continue;
+                for (c = 0; c < 3; c++) o[c] = (uint8_t)((t[c] * s + o[c] * b) / a);
+                o[3] = (uint8_t)a;
+            }
+        ok |= 2;
+    }
+    free(x);
     return ok == 3;
 }
 

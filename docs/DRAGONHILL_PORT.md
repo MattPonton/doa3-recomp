@@ -16,26 +16,87 @@ DOA2U 0x102DC0, with the same 20-byte transition records). The plan below gives 
 machinery Dragon Hill's data (rule 0: feed DOA3 DOA2U's data rather than reimplementing).
 It does not hand-write a second transition system.
 
-Research only: nothing is implemented. All addresses are DOA2.xbe unless marked "DOA3"
+**Ported and on Stage Select since 2026-12-24** (the upper tier, singles only as in DOA2U; the
+lower tier is reached by falling). The Status section says what runs and what is left out; the
+sections after it are the research the port was made from, so their "plan" columns are
+history. All addresses are DOA2.xbe unless marked "DOA3"
 (Default.xbe). The Ghidra changes made for this document are listed at the end.
 
 ## Status
 
-**Core (rollback.487, STAGE_IMPORT_GUIDE.md 23): built, but multi-tier work is PAUSED (the user, 2026-12-08), and nothing below is tested in a fight.** Built: up to 9 areas, the real area held host-side (`d2s_area`) while the tier byte stays 0 / 1, the per-area height scale (`g_d2s_hscale` in 0xDBE20 / 0xDBFF0 / 0xDC0E0). DOA2U's 0x21 cliff edges can map to DOA3's 0xE stage-fall-throw edge in the AreaDef; the default is off while paused. Multi-area data goes in `D2STiers` through `d2s_tiers_set` (next area, fall damage, landing, scripted fall shots, jump anchors, fall edges, stairs, immediate switch). Ready too: 7 areas, the scale of 256, and the lower's files from datadvd.afs. The stair tumble (moves 0x234-0x23A) is not yet checked against DOA3's common motions.
+Code: `dragonhill.c` (both tiers), with the shared core (`d2s.c`, `d2s_tiers.c`, `d2s_tumble.c`).
 
-| Step | Upper 0x15 (PO) | Lower 0x1E (PO2) | Where |
-|---|---|---|---|
-| 1 Files, T: names, DOA3 id, file row | not started; needs a DOA3 id (the coordinator assigns one from 0x4E-0x5D) | not started; needs **its own DOA3 id**, because DOA3's tier pairs are two stage ids; the files are in **datadvd.afs**, which the archive code does not read yet | d2s.c, doa2u_stage.c |
-| 2 Ground, walls, floor (converter) | not started; **7 areas** (D2S_AREAS is 2), **9+ LNK sections** (`out_src[8]`); areas 3 and 5 use **HeightScaleFactor 256**, which the replayer and DOA3's ground code do not support | not started; one area, 140 x 143, 84 walls (0x1F cut at 1.2) | doa2u_stage.c, d2s.c |
-| 3 Stage Select row, art, flyby; reverb; lights, fog | not started; row 7 of DOA2U's list, flyby 1 entry, reverb 50 / 124 | no select row and no flyby: it is never selected; reverb 59 / 133 | d2s.c |
-| 4 Sound: env bank + SE records | not started; env_PO.wva **611,932 bytes** (over SE_BANK_MAX 0x36000), **28 records** (SE_RECS 8), **34 emitters** (SE_EMS 12), 6 of them camera-relative (view 1) | not started; shares env_PO.wva; 8 records, 29 emitters (8 view 1) | d2s.c |
-| 5 Stage code: the effect inventory below | not started; ~90 functions, 0x1FBBE0-0x2059C0 | not started; ~82 functions, 0x2059D0-0x20D770 | new dragonhill.c |
-| 6 Props | none (0x6E3480[0x15] = 0) | none (0x6E3480[0x1E] = 0) | |
-| 7 Wall breaks | not started: 7 breakable sections (WallSplatState 4 over a fall-over wall) and 10 rope sections (swing; 2 can break) | not started: 2 hanging pieces that drop when a fighter falls past them; 7 braziers that flare on a wall hit; 2 burst points | dragonhill.c, d2s wall-event hook |
-| 7b Tier transitions | not started: T1-T6 inside the upper tier (area changes), T7 / T8 to the lower tier, through DOA3's own 0xA8510 with Dragon Hill's records | destination of T7 / T8 | d2s.c, gen hooks (below) |
-| 8 Danger zones | move boundaries for areas 0, 1, 4, 6 (DOA3 0xAA8C0 via `move_bounds_src`); fall-over walls 0x14; danger floor 15; fall edges 6 / 7 (stairs) | none in 0x105380; floor 15 outside | d2s.c |
-| 9 Replays | not started; record bytes +0x40, +0x44, +0x47, +0x48 | not started; +0x44-+0x49 | dragonhill.c |
-| 10 Online | off (as the other imported stages) | off | |
+| Step | Upper 0x15 = DOA3 0x62 | Lower 0x1E = DOA3 0x63 |
+|---|---|---|
+| Files, ground, walls, floor | done: 7 areas, the scale of 256 on the stairs | done (datadvd.afs) |
+| Stage Select, art, flyby, reverb, lights, fog, sound | done | done (never on a list) |
+| Transitions | done: T1-T6 in place, T7 / T8 to the lower tier; the stairs (T3 / T5) with DOA2U's tumble, cliff throws skip them | arrival by T7 and T8 |
+| Wall breaks | done: 7 breakable sections with debris and dust; 10 ropes swing, 2 can break | done: 2 hanging baskets that a falling fighter breaks, with their embers; 7 candle groups a wall hit blows out; a burst of sparks, embers and smoke from a torch when a wall is hit beside it |
+| Scenery | done: ropes, links, posts, lamps, smoke, water scrolls, fades, all 27 list callbacks | done: the torches' and hanging baskets' fire with its embers, candles, light glows, light beams, 8 chains, the shaft's bars that fall after T7 |
+| Move boundaries, fall damage, fall camera | done | done |
+| KO replays | done, also across a fall between the tiers | done |
+| Online | off, as the other imported stages | off |
+
+**How the tiers are joined**
+
+* DOA2U indexes the ExtraInfo rows by TransitionID, the shared core by area. T7 and T8 both lead
+  to the lower's area 0, so `up_next_area` calls `d2s_trans_row_put(ST, 0, tid)` first. Without
+  it DOA3 read row 0 and the fighters stayed on the upper tier.
+* **The shaft (area 2) is a passage.** DOA2U's `DetectStageFall` 0x107FD0 ends with a case that DOA3's
+  0xA77B0 lacks (0x1081E9): in SubStageID 2 with the faller at y <= -17.5 it calls the switch
+  0x102DC0 again, clears the air velocity x / z of the faller (and of the other fighter if in
+  a stage fall) and sets the transition phase. Here: `D2STiers.pass` (area 2, -17.5),
+  `d2s_pass_through` and the 0xA77B0 override in recomp_manual.c.
+* **T7 has its own camera shot** (0x64A560 rows 87 / 88). DOA2U asks for camera state 0x1B again when the
+  stage id changes during a transition (0x3C8D0); `d2s_fall_camera` restarts its shot then.
+
+**Left out** (small effects; everything else of section 5 is in):
+
+* upper: the lake's sun glitter (0x201EB0 -> 0x201800 / 0x201B70, 0x202340), the cloth banners' sway (0x2038C0,
+  0x1FD5A0), the palm-shadow texture (0x2030F0), the particle pools 0x203E70 / 0x1FE2C0;
+* lower: the candle wisps' texture steps, the light flicker of the hanging pieces.
+
+**The hall's fire** (2026-12-24; it was first left out as "wandering particles", which it is not)
+
+| Part | DOA2U | Here |
+|---|---|---|
+| Flames of 2 torches and 2 hanging baskets | reset 0x2079F0 / 0x20CD20, step 0x20D150 -> 0x20C4A0, 0x20B890; draw 0x20B2A0 / 0x20AC00 | `fires_reset`, `fires_step`, `fires_draw` |
+| Embers | 0x208290, 0x20B6B0; a broken basket's 0x20C250; draw 0x2080C0 | `ember_acc`, `ember_emit`, `embers_burst`, `embers_drop`, `embers_draw` |
+| Burst: a wall hit within 1.4 of a torch (±2.21, -5.85), 20 frames | 0x20BCA0; flash 0x2094C0, sparks 0x2099A0, smoke 0x209F20; steps 0x209750, 0x209E00, 0x20A410 | `bursts_near` (from `dh2_event`), `burst_go`; `flash_draw`, `sparks_draw`, `smoke2_draw` |
+| Splash of the arrival debris | 0x2075F0, draw 0x205B40 | `splash_put`, `splash_draw` |
+
+* The draws are DOA2U's extra effects 1 (0x20C0B0) and 3 (0x20C100). They must be registered with
+  `d2s_extra_effect(1 / 3, ..)`, so that DOA3's flush hooks draw them after the scenery.
+* Replays: `dh2_replay` b[1] bits 5-6 say that a burst has just started (DOA2U +0x49).
+* The pale ball next to a torch is the dragon's pearl, held in its claw: scenery, not a glow.
+
+**Where the fighters land** (2026-12-24)
+
+* T1: `up_landing` is DOA2U's 0x202F90. T2: no stage answer in DOA2U either, but the switch in
+  0xF55A0 (0xF57EA): the middle of the shaft, (0, -17.225, 17.4), 0.5 to a side when both
+  fall. Shared code: `landing_by_stage`.
+* T8's ExtraInfo row {0, 50, 0} has +0x10 set. See the import guide, 23.4: the faller is
+  put at (0, 50, 0) and the other fighter moves by as much. Before 2026-12-24 the other fighter
+  was sent some 25 to a side.
+* **Difference kept:** in the lower tier DOA2U's wall push 0xF63F0 also uses a box of its own
+  (0x106880, half sizes 3.0 / 10.0). Here DOA3's push is used (gameplay defers to DOA3).
+
+**Tests** (DOA3_YOZTEST_STAGE=62, `DOA3_D2S_HIT="60,x,z,x2,z2"`: the victim's and the attacker's places):
+
+| Fall | AREA | HIT |
+|---|---|---|
+| summit panel, T8 | 0 | 60,3.42,-3.8,3.42,-2.8 |
+| terrace edge, T1 | 0 | 60,0,3.2,0,2.2 |
+| roof edge, T2 then T7 | 1 | 60,-2.1,8.6,-2.1,7.6 |
+| roof side, T3 (stairs tumble) then T4 | 1 | 60,5.9,8.4,4.9,8.4 |
+| landing right, T8 (two sides) | 4 | 60,8.3,16.4,9.3,16.4 / 60,31.8,9.84,30.8,9.84 |
+| landing left, T8 | 6 | 60,-29.2,8.25,-28.2,8.25 |
+
+A wall burst in the hall: the T8 line above and `DOA3_D2S_HIT2=2.2,-4.8,2.2,-3.8`; the log says
+"a burst at torch 0".
+
+`DOA3_D2S_HP=1` leaves the falling fighter 1 health, so the landing is the KO and the replay has
+the fall in it.
 
 ## 1. Identity
 
@@ -224,7 +285,7 @@ DOA3 ported the same code:
 | `GetNextTransitionID` 0x1441B0 | **FUN_000DBCC0** (switch on `StageBank[StageBankIndex]`: Lorelei FUN_00104760 by zone, DOATEC HK inside, Lost World, Beach / Aqua toggle, Azuchi; default 0; then FUN_000A8460) | a case for the upper id: a port of 0x203170 (table above). For the lower id: DOA2U also goes through 0x203170 (result 8). It must keep the tier from going back up |
 | FUN_00102DC0 (the switch) | `ApplyStageTierSwitch` **0xA8510** (comment: DOA2U 0x102DC0) | nothing new: with the rows above, T1-T6 are area changes in place (zero records; `SetupFloorAndWalls` -> `d2s_after_floor` picks the area from 0xC59863 if `area_follows_tier` is true for Dragon Hill upper: area = min(TID, 6)), and T7 / T8 do `WaitForTierPartnerLoad` 0x7D4F0 and `StageBankIndex ^= 1` |
 | `CompanionStages` 0x695978, `LoadStageAndCompanionStage` 0xC90D0, `WaitUntilCompanionStagesLoaded` 0xC91E0 | `g_abStageTierPartner` **0x2FF818** (0x4E bytes, needs relocation for ids >= 0x4E: STAGE_SELECTION_AND_REPLAY.md 6.2), `AssignStageToSlots` 0x7CBA0, `IsTierPartnerLoaded` 0x7D660 | partner[upper] = lower; the lower's file row; the loader then puts the lower into the second slot as for DOA3's own pairs (0x34/0x42, 0x35/0x3C, 0x36/0x40, 0x3F/0x43, 0x49/0x4D) |
-| `DetectStageFall` 0x107FD0 | `DetectStageFall` 0xA77B0 | the shaft's early fall (area 2, y <= -17.5): a hook, or let the faller land at -68 if the timing is acceptable |
+| `DetectStageFall` 0x107FD0 | `DetectStageFall` 0xA77B0 | the shaft's early fall (area 2, y <= -17.5): `D2STiers.pass`, the 0xA77B0 override (Status) |
 | `IsStageFallOverWallAllowed` 0x101B80, `IsFallOverWallType` 0x102480 | 0xABAE0 / 0xABB80 (hits), 0xABB40 (wall throws), `ClassifyWallSplatOnWallHit` 0xA8EC0 (0xC, 0xD, 0x18) | approve the upper id in 0xABAE0 / 0xABB40, as done for Koku An's 0x57 |
 | `StartWallSplatReactions` 0x107550 | `StartWallSplatReactions` **0xA7990** (per DOA3 id; Lorelei's branch, row 1) | run the upper id as Lorelei's branch (Koku An's approach: row 2 in row 1's place, if Dragon Hill's DOA2U row differs; check 0x107550's 0x15 case) |
 | low / full split by height | `IsFullWallSplatType` **0xAB240** (0x14 / 0x15 low, 0xA full) | nothing: the converter's CUT does it |
@@ -325,7 +386,7 @@ Order per frame:
 | Over-the-wall fall on 0x14 walls (areas 0, 1, 4, 6) | 0x101B80 (0x15), 0x102480 | 0xABAE0 / 0xABB40 / 0xABB80, 0xA8EC0, 0xA7990 | approve the upper id; walls 0x14 -> 0x18 |
 | Open edges 0x16 (areas 0, 1) | pass-through (`ClassifyWallSplatOnWallHit` 0x103E30 with FUN_001025D0) | 0xE (0xA8EC0 with FUN_000A6D90) | 0x16 -> 0xE |
 | Danger floor (15) -> stage fall | `CollideWithStages` 0xEA080, `DetectStageFall` 0x107FD0 | 0x93210 -> Player +0x51, `DetectStageFall` 0xA77B0 | floor 15 -> 8 |
-| Shaft early fall (area 2, y <= -17.5) | 0x107FD0 | 0xA77B0 | hook or accept |
+| Shaft early fall (area 2, y <= -17.5) | 0x107FD0 | 0xA77B0 | done: `D2STiers.pass` |
 | Stairs (areas 3 / 5, floors 6 / 7) | 0x10EBE0, 0x101D60 | to locate | d2s hook |
 | Wall events | FUN_0014A380 -> 0x200530 / 0x20C090 | none | shared d2s wall-event hook on DOA3's splat (0xA8B10 / 0xA7990) |
 | Fall damage | FUN_00101EC0 | 0xA68C0 | cases |
@@ -439,3 +500,11 @@ Functions renamed, with plates ending "doa3-recomp: <plan>":
 | 0x20A960 | `PlayDragonHillLowerJumpSE` |
 
 `StageTransition_SelectByFighterZone` 0x203170 kept its name and got a plate. Saved with `/save_all_programs`. No globals were typed and no shared plates were touched.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None besides the bloom's.
+* **Bloom**: the lower stage only: DOA2U's {div 4, threshold 0.1315, TFACTOR 1.0}, slot 5 (0x2059F0, Init 0x20CF66). Ported.

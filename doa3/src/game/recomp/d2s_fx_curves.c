@@ -62,7 +62,7 @@ void d2s_fx_curve_init(D2SFxCurve *c, const D2SFxCurveSrc *src)
 {
     c->active = 0;
     c->loop = 0;
-    if (!src) return;
+    if (!src || !src->keys || src->n < 2) { c->keys = 0; c->nkeys = 0; return; }
     c->keys = src->keys;
     c->nkeys = (int16_t)src->n;
     c->time = 0.0f;
@@ -79,6 +79,7 @@ void d2s_fx_curve_start(D2SFxCurve *c, const D2SFxCurveSrc *src, float t)
 {
     int n, next = 0, i;
     float end;
+    if (!src || !src->keys || src->n < 2) { c->active = 0; c->keys = 0; c->nkeys = 0; return; }
     if (0.0f <= t) c->active = 1;
     else { c->active = 0; t = 0.0f; }
     c->keys = src->keys;
@@ -97,13 +98,15 @@ void d2s_fx_curve_start(D2SFxCurve *c, const D2SFxCurveSrc *src, float t)
     } else {
         /* the segment holding t (none found: the frame's [esp+0xC]: t's bits,
          * which DOA2U then uses as an index; never reached for valid keys) */
+        c->seg = 0;
+        c->seg_t = 0.0f;
         next = 1;
         for (i = 0; i < n - 1; i++)
             if (KT(c, i) <= t && t < KT(c, i + 1)) { c->seg = (int16_t)i; c->seg_t = t - KT(c, i); next = i + 1; break; }
     }
     c->delta = KV(c, next) - KV(c, c->seg);
     c->seg_len = (int16_t)(int)(KT(c, next) - KT(c, c->seg));
-    c->value = c->seg_t / (float)c->seg_len * c->delta + KV(c, c->seg);
+    c->value = c->seg_len ? (c->seg_t / (float)c->seg_len * c->delta + KV(c, c->seg)) : KV(c, c->seg);
     c->length = (int16_t)(int)KT(c, n - 1);
     if ((float)c->length <= t) {
         float d = (float)c->length - t;
@@ -124,13 +127,13 @@ static int curve_find(D2SFxCurve *c)
 {
     float t = c->time;
     int i = 0, n = c->nkeys;
-    if (n != 1 && n - 1 >= 0)
-        for (i = 0; i < n - 1; i++) if (KT(c, i) <= t && t < KT(c, i + 1)) break;
+    if (!c->keys || n < 2) return 0;
+    for (i = 0; i < n - 2; i++) if (KT(c, i) <= t && t < KT(c, i + 1)) break;
     c->seg = (int16_t)i;
     c->seg_t = t - KT(c, i);
     c->delta = KV(c, i + 1) - KV(c, i);
     c->seg_len = (int16_t)(int)(KT(c, i + 1) - KT(c, i));
-    c->value = c->seg_t / (float)c->seg_len * c->delta + KV(c, i);
+    c->value = c->seg_len ? (c->seg_t / (float)c->seg_len * c->delta + KV(c, i)) : KV(c, i);
     return 1;
 }
 
@@ -138,8 +141,8 @@ static int curve_find(D2SFxCurve *c)
 int d2s_fx_curve_step(D2SFxCurve *c, float dt)
 {
     float t, st, dir;
-    int seg;
-    if (!c->active) return 0;
+    int seg, iter;
+    if (!c->active || !c->keys || c->nkeys < 2) return 0;
     if (c->time <= -2595.0f) { c->active = 0; return 0; }
     if (!(0.0f <= c->time)) {
         /* finished: only a negative step (a rewind) brings it back */
@@ -179,19 +182,19 @@ int d2s_fx_curve_step(D2SFxCurve *c, float dt)
         return 1;
     }
     if (0.0f <= st && st < (float)c->seg_len) {
-        c->value = st / (float)c->seg_len * c->delta + KV(c, c->seg);
+        c->value = c->seg_len ? (st / (float)c->seg_len * c->delta + KV(c, c->seg)) : KV(c, c->seg);
         return 1;
     }
     /* walk to the segment holding it: back while st < 0, on while st >= 1 */
     dir = st < 0.0f ? 1.0f : -1.0f;
-    for (;;) {
+    for (iter = 0; iter < c->nkeys + 2; iter++) {
         if (dir <= 0.0f) {
             seg = c->seg;
-            if (seg + 1 >= c->nkeys) {
+            if (seg + 2 >= c->nkeys) {
                 /* past the last key: DOA2U's length here is two values' difference */
-                c->value = KV(c, seg);
+                c->value = KV(c, c->nkeys - 1);
                 c->time = 0.0f - st;
-                c->seg_len = (int16_t)(int)(KV(c, seg) - KV(c, seg - 1));
+                c->seg_len = (int16_t)(int)(KV(c, c->nkeys - 1) - KV(c, c->nkeys - 2));
                 c->seg_t = (float)c->seg_len;
                 return 1;
             }
@@ -208,8 +211,11 @@ int d2s_fx_curve_step(D2SFxCurve *c, float dt)
         }
     }
     seg = c->seg;
+    if (seg < 0) seg = 0;
+    if (seg + 1 >= c->nkeys) seg = c->nkeys - 2;
+    c->seg = (int16_t)seg;
     c->seg_t = st;
     c->delta = KV(c, seg + 1) - KV(c, seg);
-    c->value = st / (float)c->seg_len * c->delta + KV(c, seg);
+    c->value = c->seg_len ? (st / (float)c->seg_len * c->delta + KV(c, seg)) : KV(c, seg);
     return 1;
 }

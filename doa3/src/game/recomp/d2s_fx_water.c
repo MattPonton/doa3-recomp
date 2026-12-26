@@ -28,6 +28,10 @@
 #define W_BONES     0x596AE4u   /* fighter 0's bone positions' y, 0x20 a bone; fighter 1 + 0x1E0 */
 #define W_FROZEN    0x596AA5u   /* the frame is held: nothing moves */
 
+static int s_water_owner = -1;
+int d2s_fx_water_mine(int stage) { return stage >= 0 && s_water_owner == stage && d2s_current() == stage; }
+void d2s_fx_water_disown(void) { s_water_owner = -1; }
+
 /* Beach's setup (0xEA640): 0xE7980(0), 0xE7980(1), 0xE4BB0, 0xE5380,
  * 0xE61E0, the callbacks, 0xE7020. A callback of 0 keeps the default. */
 void d2s_fx_water_init(uint32_t height_va, uint32_t low_va, uint32_t floor_va)
@@ -37,10 +41,11 @@ void d2s_fx_water_init(uint32_t height_va, uint32_t low_va, uint32_t floor_va)
     PUSH32(esp, 0); sub_000E4BB0();
     PUSH32(esp, 0); sub_000E5380();
     PUSH32(esp, 0); sub_000E61E0();
-    if (low_va) MEM32(W_LOW_CB) = low_va;
+    MEM32(W_LOW_CB) = low_va ? low_va : 0x00036C00u;   /* 0xE61E0 does not reset W_LOW_CB */
     if (height_va) MEM32(W_HEIGHT_CB) = height_va;
     if (floor_va) MEM32(W_FLOOR_CB) = floor_va;
     PUSH32(esp, 0); sub_000E7020();
+    s_water_owner = d2s_current();
 }
 
 /* Beach's round reset (0xEA7B0 on its reset flag +0x97) */
@@ -66,10 +71,12 @@ void d2s_fx_water_update(void)
     if (MEM8(W_FROZEN)) return;
     for (k = 0; k < 12; k++) {
         uint32_t r = W_RINGS + k * 0xF8u, head = MEM32(r + 0xF4u), tail;
+        if (head >= 0x3Cu) head = 0;
         MEM32(r + head * 4u) = MEM32(W_BONES + (k / 6u) * 0x1E0u + (uint32_t)MEM8(W_BONE_IDS + k % 6u) * 0x20u);
         if (0x3Bu < ++head) head = 0;
         MEM32(r + 0xF4u) = head;
         tail = MEM32(r + 0xF0u);
+        if (tail >= 0x3Cu) tail = 0;
         if (tail == head) tail++;
         if (0x3Bu < tail) tail = 0;
         MEM32(r + 0xF0u) = tail;

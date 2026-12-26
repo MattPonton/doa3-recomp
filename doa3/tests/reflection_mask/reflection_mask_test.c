@@ -16,7 +16,7 @@
 #include "pixel_generator.h"
 static uint32_t regs[0x2000/4];
 #define NVREG(x) regs[(x)/4]
-static struct {uint32_t shader_prog; struct {int enabled;} tex[4];} g_pg;
+static struct {uint32_t shader_prog; struct {int enabled; uint32_t control0;} tex[4];} g_pg;
 #include "registers.h"
 #define CHECK(c) do { if (!(c)) {fprintf(stderr,"line %d: %s\n",__LINE__,#c);exit(1);} } while(0)
 static ID3D11Device *dev;

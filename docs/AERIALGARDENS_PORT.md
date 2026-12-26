@@ -25,6 +25,29 @@ distinct.
 
 ## Status
 
+**2026-12-24, later: the basin's posts and chains** (the user: one post showed, the chains went wild). Three transcription errors in aerialgardens.c, checked against the disassembly:
+
+* **Posts** (0x15A9C0, object 0x42, 9 at 0x6E9E90): the records are 0x18 apart, not 0x20, so only the first was in place. They now stand at the chains' ends.
+* **Chains** (0x15E010): a splat's push is added to the sway angles (+0x20 / +0x24); the port added it to their speeds (+0x28 / +0x2C), which swings a chain 9.6 times as far, several times round. Demon's Church's ropes already had it right.
+* **Ring railing debris** (0x150130, 31 offsets at 0x6E54B8): 0x18 apart, not 0x10, so the pieces started from the wrong places.
+
+The strides of 16 other object, debris and prop tables in this file were compared with DOA2U's and agree. Tested in scripted basin fights: all 9 posts stand and hold the chains; pushes of 30-70 degrees (from a test hook, as no fight splatted a fighter at the railing) peak at 123 degrees and settle; the ring's and the basin's railings still break in a fall.
+
+**2026-12-24: the railings are half walls** (the user). DOA2U's fall-over walls 0x14 here are low: the ring's railing 1.01 (three pieces of a few centimetres reach 3.65), the balcony's edge 0.54 between its 0x22 posts, the basin's railing 0.7-1.0. They were all DOA3 0x18, which DOA3 takes for a full wall on this stage. Now (guide 8.4, "Low fall-over walls") the low pieces are DOA3 0xD:
+
+* only DOA3's low-wall throws connect; the ordinary ones play as plain throws;
+* a hit into them still goes over (state 4), and one that does not gives the low wall's bend over it;
+* a low-wall throw goes over the railing (0xABB40), as in DOA2U's 0x106050;
+* DOA2U's 0x101CE0 rule for this stage: a throw in DOA3's list 0x2D33A0 (Leon's 0x15D / 0x17D) drops the victim over it, and the stage-fall throws take a railing as an open edge.
+
+Tested in scripted fights: hits over the ring's, balcony's and basin's railings; on the ring, Leon's 0x15D (over it at once), 0x173 (wall throw 0x175, then over it) and 0x181 (refused at the railing, its wall throw 0x15F at the full wall). Not provoked: a stage-fall throw at a railing, and any of the throws on the lower stage (same code).
+
+**2026-12-23: on Stage Select again** (the user): the day upper only; the lower tier is reached by falling, the night ids stay off. Tested: picked from the menu, and a scripted railing fall to the basin.
+
+**2026-12-20, later: off Stage Select again** (the user; `stage_lists` returns D2S_LIST_NONE for it, with every multi-tier stage, so it is in no random pick either). Earlier that day:
+
+**2026-12-20: back on Stage Select** (the lists DOA2U's select table gives it; the user; it was taken off on 2026-12-10). Only the day upper is listed; the lower and both night ids stay off.
+
 **rollback.495 (2026-12-09): the day upper stage is selectable again** (the only multi-tier stage on the lists: `stage_lists` in d2s.c lets `D2S_AERIAL_DAY` through; its lower tier is reached by falling; the night ids stay off, their code is not ported and they draw with `d2s_draw_fallback`). Tested in scripted Story fights (`DOA3_YOZTEST_STAGE=68`, `DOA3_D2S_HIT="200,-26.4,-0.9,-25.4,0.1"`): no crash; a fighter knocked into the ring's railing breaks it, flips over it and falls to the lower stage's basin, and the other fighter jumps down after them and the fight goes on.
 
 * **The railing fall.** Before, DOA3 turned state 4 back into an ordinary splat, because its StartWallSplatReactions 0xA7990 has an over-the-rail case only for its own stages and Koku An. Now the shared `d2s_fall_reaction_row` / `d2s_fall_kept` (d2s.c) give DOA2U's 0x107550 / 0x107B60 behaviour to every imported stage that 0x101B80 approves, Koku An excepted. 0x107550 gives such a stage FallingState FALLING, 30 degrees from the wall, and splat row 2 (Opera and Demon's Church's upper row 1; Suspension Bridge left out). The keep rule is 0x107B60's. They are wired in the 0xA7990 override (recomp_manual.c) and the 0xA8B10 hand edit.
@@ -37,8 +60,8 @@ distinct.
   * fountain and waterfall UV scrolls (0x14CBA0 / 0x14D830) and the waterfalls' draw (0x14D930);
   * the pond's splash rings and drops (Island's system; water at 1.045, 0x1567E0);
   * lantern hits, swing and SE 0x73 (0x150660 / 0x1504B0; the flag comes from the stage event 0x150EC0, i.e. `ag_event` on any slam or splat);
-  * ambience records 0x6F-0x72 kept on, and SE 0x75 on a landing (0x14F2F0; `d2s_se_resume`);
-  * mist (0x151D30 / 0x1518B0 / 0x14DB30).
+  * ambience records 0x6F-0x72 kept on (0x14F2F0; `d2s_se_resume`). Record 0x75 (sound 0x4016) is the wall splat, triggered from the splat rows (`k_g` rows 0x29 / 0x2B), not on a landing; 0x74 (0x400E) is the railing break;
+  * mist (0x151D30 / 0x1518B0 / 0x14DB30), drawn with efc0.xpr's object 81 (`d2s_efc_obj`).
 * **rollback.496 (2026-12-10): the lower stage's frame (0x160750) and the upper's 0xA5 wander. Built; not tested in a fight yet.**
   * **Fixes to the shared parts.**
     * The lower's occlusion fades read dat section 2, which holds the stones' ground. They now read section 3 (`occ_fades(..., sec_k)`).
@@ -67,9 +90,32 @@ distinct.
     * its pose is damped after it (Core::Math::Damp 0x2ECE0) and banked (DampAngle 0x2ED80, an integer step clamped to [0, 0x71C]);
     * it stops in the replay.
   * **Left out:** a balcony piece's splash in the basin (0x27CFF0 has no DOA3 counterpart), and Bass's throw splash 0x84 (0x27FE10, no DOA3 move).
+* **2026-12-20: day stages tested in scripted fights (`DOA3_D2S_HIT`, and `DOA3_D2S_HIT2` for a second fall in the same round; `DOA3_YOZTEST_AREA` now works on tiered stages).**
+  * **efc0.xpr.** The core now loads it (`doa2u_efc_xpr` in doa2u_stage.c reads and converts it from datahdd.afs; `d2s_efc_obj` in d2s.c copies it into guest memory and registers its 90 objects, 61 textures and their vertex and index buffers as 0x86F90 / 0x87100 / 0x87310 would, kind 1). The mist draws on both tiers. Downtown's smoke and dust use the same call.
+  * **SE trigger queue.** A trigger made while the deferred SE reset is pending (the arrival records 133 / 135 on the transition frame) is queued and replayed after the reset, as in DOA2U's order. 133 / 135 only place the sound; 134 / 136 play 0x4018 after 39 / 49 frames.
+  * **Passed:**
+    * the gong walls (type 0x1F, #11 / #61): a splat swings the lantern with record 0x73 (0x400D) and the wall splat 0x75 (0x4016);
+    * the ring's south-east railing (#110-#119): it breaks with 0x74 and the fighter falls to the garden (TID 1, area 1);
+    * the garden to the basin (TID 5), and the whole chain ring, garden, basin in one round;
+    * the ring to the lower stage (TIDs 2 / 4), with 0x4018 on arrival;
+    * the lower: falling stones (127-129), the balcony break (124, TID 10), the basin splash (131).
+  * Railing wall #97 (0x17) is a CUT wall, so no fall goes through it.
+* **The water (2026-12-20).** The user: "aerial gardens is missing its water, both in upper and lower levels". The surfaces 0x95 (the upper's pond) and 0x8D (the lower's basin) are DOA2U's reflective water, the shared pass 0x26BD20 / 0x26D610 / 0x26C140 / 0x26D3E0 / 0x26C980 / 0x26CFE0 (Ghidra plates written). Ported as the shared `d2s_rwater` (d2s_mirror.c, d2s.h):
+  * Upper: textures 0x2D and 0x90-0xA0, plane 1.0, light (0.74, 0.525, -0.4215), refresh every 10 frames in area 0, else every frame. The reflection (scene 0x14D6F0 as `rw_up_scene`, fighters in area 1) runs in extra effect 0; the surface draws in extra effect 1 at the stage matrix.
+  * Lower: textures 0x30 and 0x7B-0x8B, plane 1.3, default params. Both passes run only when the area is not 0 (0x15F950 / 0x159750). Scene 0x15C550 is `rw_low_scene`.
+  * Host: marker 0xB6 sends the draws to `nv_bump_draw` (nv2a_pgraph_d3d11.c): it runs the program per vertex with four texture coordinates and the specular colour, then the guest's combiners with BUMPENVMAP stages (`NV2A_TEXMODE_BUMPENV`, `bumpmat` in the combiner constants). V8U8 is R8G8_SNORM. The combiners now honour AB / CD_BLUE_TO_ALPHA (output bits 19 / 18, as xemu's psh.c). Without that, the shader's N.L highlight was 0.
+  * The target sits at slot scratch 0 (`D2S_SCRATCH_RWATER`). The upper's xpr leaves 1.2 MB past it, so the old offset 0x200000 got no memory and nothing drew.
+  * Debug: `DOA3_RWATER_RED=1` draws the surface solid red. `DOA3_RWATER_VIEW` = 1 shows t1 (the reflection), 2 t3, 3 the final alpha, 4 r0, 5 t0, 6 t1.a.
+  * Not yet: DOA2U's fighter draw in the reflection (0x26BC00 / 0x26BC90) skips the parts below the plane and fades the 0.5 above it. Ours draws the fighters whole (`d2s_mirror_fighters`).
+* **Falls land where DOA2U puts them (2026-12-20).** The user: "falling points don't work correctly. the characters get warped to incorrect places both in the upper and lower levels". The port only moved DOA3's landing point 0x5CE8CC. The faller kept DOA3's velocity from where the re-base left it, so it flew elsewhere, and the jumper aimed at a point the faller never reached. Now `d2s_landing` ports DOA2U's stage-fall setup 0xF55A0 (5.1): waypoint, target, velocity over DOA3's time to land (0xA3120), facing. The jumper's anchor is the one nearest to the jumper, with the balcony table below y 10 (0x15EF80). Tested in scripted fights (logs: `[AERIAL2] landing:` / `jump anchor:`):
+  * TID 4 (ring railing): start (-2.01, 22, 3.5), landing (-2.01, 1.46, -1.56) in 70 frames; the jumper from anchor (0.17, 22.5, 5.75) lands beside it.
+  * TID 5 (garden, `DOA3_YOZTEST_STAGE=68 AREA=1 HIT=60,-25,-6.8,-25,-3.5`): start (8, 20.48, 2.75), landing (4, 1.46, 0).
+  * TID 8 (basin pit, `STAGE=69 AREA=1 HIT=60,-10.95,-4.94,-11.3,-5.75`): start (9.3, 21.35, 2), landing (0, 1.2, -2.12); the jumper from table 0x6EB298.
+  * TID 10 (balcony, `STAGE=69 AREA=0 HIT=60,-3.0,0.6,-3.0,3.5`): DOA3's own landing (DOA2U has none), the jumper from the balcony table.
+  * TID 1 (ring to garden): no change, as in DOA2U.
+  * TID 7 not provoked (the basin's fall edges take falls to the south-west pit); same code path.
+  * Safari and Suspension Bridge's landings now return DOA2U's mode 2. They also get the velocity and facing toward their target. They are not tested; those stages are off the lists.
 * **Still open:**
-  * The mist runs on both tiers but does not draw. Its sprite is efc0.xpr's object 81, and DOA3 does not load efc0.xpr. Fixing this is core work shared with Downtown, Island and Safari: load and convert efc0.xpr from datahdd.afs into guest memory, then register its objects (the TODO `d2s_efc_obj`).
-  * The bump-distortion surfaces, 0x95 on the upper and 0x8D on the lower (0x159750 between 0x26C980 / 0x26CFE0), are not ported. They are the shared StageFx distortion pass, as on Great Wall. Their render flags are set, but they are not drawn.
   * The night stages' own code is not ported. Night top UpdateAndDraw 0x159100 reuses some of the day's functions (camera fades, ring posts, baskets, mist) but has about 20 of its own (0x155040-0x158FC0) with its own tables. Night lower 0x166E00 is the same. agn / agn2 still draw `d2s_draw_fallback`.
 
 **Core (rollback.487, STAGE_IMPORT_GUIDE.md 23): built, but multi-tier work is PAUSED (the user, 2026-12-08), and nothing below is tested in a fight.** Built: up to 9 areas, the real area held host-side (`d2s_area`) while the tier byte stays 0 / 1, the per-area height scale (`g_d2s_hscale` in 0xDBE20 / 0xDBFF0 / 0xDC0E0). DOA2U's 0x21 cliff edges can map to DOA3's 0xE stage-fall-throw edge in the AreaDef; the default is off while paused. Multi-area data goes in `D2STiers` through `d2s_tiers_set` (next area, fall damage, landing, scripted fall shots, jump anchors, fall edges, stairs, immediate switch). Ready too: the tier pairs (`D2SStageInfo.lower_id`), with their partner bytes and transition rows built at boot; the night ids' files from datadvd.afs; section 2's scale of 256. Night as a Stage Select variant is only partly there: `d2s_variants_set` stores the ids, and the loader for an other-id variant is not wired.
@@ -253,8 +299,8 @@ Notes:
     0x69EED8 (AG has none). No special handling is needed.
 * **Wall mapping (guide 8.4):**
   * 0x14 (upper ring, lower balcony / basin) are DOA2U's fall-over walls. On the ring and
-    the balcony they lead to a fall, so map them to DOA3 **0x18** (over-the-wall), as Koku
-    An's walkway.
+    the balcony they lead to a fall, so map them to RAIL: DOA3 **0x18** (over-the-wall), as Koku
+    An's walkway, and 0xD where they are under 1.2 (nearly all of them; 2026-12-24).
   * 0x22 (balcony edge) is the stage-specific wall-splat event type (FUN_0014A380 has AG
     cases). Map it as 0x14 and let the stage module see the event.
   * 0x16 is pass-through: DOA3 0xE, as Koku An.
@@ -400,18 +446,37 @@ UpdateWallAndFallingInteractions 0x108200):
 So **each of the falls 2-6 places the same lower ground at a different offset and rotation
 from the upper stage**.
 
-**Open question (trace before building the lower stage):**
+**TransitionIDs 7-9 (answered 2026-12-20).** They come from the basin's pits (the fall
+edges funnel a fall into the south-west one). Their rows are type 0 with PlayerPosition
+(-19 / -17.25, -20, -10.5 / -9.5) and LoadsOtherStage 0: the re-base **lifts** both
+fighters 20 units inside the lower stage, and the stage-fall setup then puts the faller on
+the waterfall top and drops it into the basin. That is the design, not a bug.
 
-* TransitionIDs 7-9 come only from the lower branch, which needs SubStageID 1 (the basin).
-  Their rows have LoadsOtherStage 0 but non-zero offsets. With the type-1 inverse, they
-  would move fighters 20 units down without a load.
-* GetAerialGardensDayLowerJumpAnchor 0x15EF80 uses a separate anchor table 0x6EB298 for
-  7 / 8 / 9, and only when the jumper is above y 10.
-* The basin's fall edges (5.3) bounce a falling fighter back. That suggests a fall out of
-  the basin is rare or impossible.
+**The fall's start and landing (DOA2U's stage-fall setup 0xF55A0, once per fall after the
+switch; Ghidra plates written).**
+
+* It asks the stage's FUN_0014AF60 for a mode, a waypoint and a target. For the lower
+  stages (day and night) that is 0x15F5E0, by TransitionID:
+
+  | TID | Waypoint (start) | Target (landing) |
+  |---|---|---|
+  | 2, 3 | 0x6EB390 (-2.75, 21, 7) | (-4.5, 8, 4) (the balcony) |
+  | 4 | 0x6EB370 (-2.006, 22, 3.5) | (-2.006, 1.462, -1.559) |
+  | 5, 6 | (8, 20.475, 2.75) | (4, 1.462, 0) |
+  | 7 | 0x6EB380 (3.75, 21, 7) | (-4.5, 8, 4) |
+  | 8, 9 | the nearer of (10.795, 21.35, -0.833) and (9.3, 21.35, 2) | (0, 1.2, -2.125) |
+  | 10, upper 1 | none: the common prediction | |
+
+  With a stage-fall throw (FUN_001020D0, table 0x6A8210) 5-9 give a target only.
+* Mode bit 0 puts the faller at the waypoint (NoMove). Bit 1 aims it at the target: the
+  frames to the target's height t (FUN_000F3820), the air velocity (target - position) / t,
+  the facing along it (turned round unless back-facing).
+* A stage-fall throw (AnotherMoveRequirementThing kind 5) gets no velocity; DOA2U moves
+  the pair to the target instead.
+* The jumper: StartStageTransitionJump 0x102AC0 passes **the jumper** to
+  GetStageTransitionAnchor; 0x15EF80 picks the anchor nearest to it. Night lower uses the
+  same function through the 0x102AC0 fallback FUN_00101AF0 (stages 0x10 / 0x1A / 0x23).
 * TransitionID 3 is never produced by the upper rule.
-* Trace these in DOA2U (xemu) by logging TransitionID, SubStageID and both positions at
-  0x102DC0. Until then, treat them as unreachable.
 
 **Other rules:**
 
@@ -487,7 +552,8 @@ from the upper stage**.
 | Fall over a wall (0x14 walls, WallSplatState 4); IsStageFallOverWallAllowed 0x101B80 | StartWallSplatReactions 0xA7990, IsFullWallSplatType 0xAB240, approvals 0xABAE0 / 0xABB40 (Koku An extended them for its id) | map 0x14 -> 0x18 on the ring / balcony / basin edges; add the AG ids to 0xABAE0 / 0xABB40 and the Lorelei branch of 0xA7990, as Koku An |
 | Fall edges (0x19 + reflection) | none in DOA3 | Koku An's `fall_edges` (d2s), generalised to a per-stage, per-area list of point sets (5.3) |
 | Move-dependent boundaries (0x11) | DOA3's 0xAA8C0 via d2s `move_bounds_src` / `d2s_move_bounds` (rollback.484) | add cases for the AG ids and areas; keep the match >= 2 gate on lower area 1 |
-| The jumper: 0x1027B0 / GetStageTransitionAnchor 0x14B010 -> GetAerialGardensDayLowerJumpAnchor 0x15EF80 (tables 0x6EB328 when y < 10, 0x6EB1E8, 0x6EB298 for 7-9) | 0xA6F80 (start, 0x9B26C4 / 0x9B2832), 0xA2AF0 (target), PredictStageFallLanding 0xA1F00 | fill 0x9B26C4 from the day lower tables, as `nk_jump_anchor`. For night lower, DOA2U returns 0 (no anchor; the jumper starts from where it stands). Faithful = no anchor; record the choice |
+| The fall's start and landing: 0xF55A0 with FUN_0014AF60 -> 0x15F5E0 | PredictStageFallLanding 0xA1F00, whose own stage cases (Lorelei, DOATEC HK) do the same: position, velocity over 0xA3120's time, facing | **done 2026-12-20**: `d2s_landing` (d2s_tiers.c) after 0xA1F00 runs 0xF55A0 for any stage; `D2STiers.landing` returns DOA2U's mode, waypoint and target (`ag_landing`). Stage-fall throws stay DOA3's (0xA1F00 leaves its own to the common prediction) |
+| The jumper: 0x102AC0 / GetStageTransitionAnchor 0x14B010 -> GetAerialGardensDayLowerJumpAnchor 0x15EF80 (tables 0x6EB328 when the jumper's y < 10, 0x6EB298 for 7-9, else 0x6EB1E8; nearest to the jumper) | 0xA6F80 (start, 0x9B26C4 / 0x9B2832 = the jumper), 0xA2AF0 (aims at the faller's landing 0x5CE8CC) | **done 2026-12-20**: `D2STiers.jump_anchor` = `ag_jump_anchor`, once a transition, both lower stages (night through 0x102AC0's fallback) |
 | Camera state 0x1B, shots 0x64A560 | state 6, 0x21DD0 | `nk_fall_camera`, generalised (5.2) |
 | Round carry-over (FUN_000CE5B0 keeps the tier) | ResetTierForRound 0x76DD0 / 0x1898D0 | DOA3 keeps the tier, as Koku An showed; its partner-table loop bound (0x76E1B) is part of the 6.2 relocation |
 
@@ -677,3 +743,12 @@ These names were already present and were left as they were:
 
 Shared functions were not touched: 0x105380, 0x143B10, 0x1441B0, 0x144660, 0x102DC0,
 0x14B010, 0x33780 and the HandleStageFallThrowMoves family. No DOA3 (Default.xbe) changes.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * The refracting water's targets, 256 x 256 (`d2s_rwater_create`).
+  * DOA3's own water pass (`d2s_fx_water_init`): its guest targets.
+* **Bloom**: none in DOA2U.

@@ -27,9 +27,9 @@ wobbles the ring.
 | 6 Props | none: 0x6E3360 + 0x09 * 4 = 0 (checked at the right base, rollback.486; the second system 0x6E3480 is 0 too) | |
 | 7 Danger zones: the explosive side walls (hit / throw into a side, slam next to one) | done in the shared core: `d2s_danger_stage` (DOA2U's group 0x101B10 has 9) in the 0xA8B10 edits, and since **rollback.492** in the 0xABAE0 override (`d2s_danger_stage_id`; before it the approval was missing, so a side hit never gave state 4 and only a slam set off a panel). DOA3's own Danger Zone rule does the gameplay, with DOA2U's damage values (0x2D3B60 row 2). Host test: 6 panel explosions (record 62) in 4 minutes of CPU fights | recomp_manual.c (0xABAE0, 0xA8B10), doa2u_stage.c |
 | 8 Fall edges / move boundaries (0x105380), secondary group (0x101C00) | none: Danger Zone has no case in any of them | |
-| 9 Replays: the clock and the panel state in DOA3's replay frame | done in dangerzone.c (`dz_replay`, 32 bytes: clock, darkening, broken panels, the panel set off); **needs k_g's replay field wired** | dangerzone.c, d2s.c k_g |
+| 9 Replays (rule 10): the stage in DOA3's KO replay | **reworked 2026-12-22** (the core's save never ran before that day, so the first version was untested): each record is the frame's start state and what came into it; a played record re-runs the update once, a jump re-syncs, the fight's state is kept across the replay. See "Replays (rule 10)". Not tested in game yet | dangerzone.c (`dz_replay`, `rp_*`, dz_draw); k_g row 0x15 has `replay = dz_replay` |
 | 10 Online, Survival items, Survival panel blink | off (out of scope) | |
-| 11 Core changes asked for (not made: outside this stage's files) | rollback.488: (a) done (k_g row wired) and (c) done (d2s_fx_shake); still open: (a) k_g row 0x15: `fog = dz_fog`, `fighter_lights = dz_fighter_lights`, `late = dz_late`, `replay = dz_replay` (until then dz_draw draws the late effects itself and the fighters keep the table's lights); (b) a draw-into-target glow (DOA2U 0x2768A0 with a callback; `d2s_fx_glow` is a threshold glow only); (c) a camera shake (StartCameraShakeEvent 0x6F88A8); (d) the danger-KO flag 0x87D22C (done, rollback.493: DOA3's 0x5A25DC = 2 in explosions_step at 0x188D90's three sets; STAGE_IMPORT_GUIDE.md 27.3); (e) emitter-level SE stop / volume (`em_stop` maps to records); (f) a material colour per queued draw (the lamps' chasers set the ambient on shared objects); (g) `obj_ambient` and `em_stop` into d2s_fx | d2s.c, d2s_fx |
+| 11 Core changes asked for (not made: outside this stage's files) | rollback.488: (a) done (k_g row wired) and (c) done (d2s_fx_shake); (a) k_g row 0x15's `fog`, `fighter_lights`, `late` and `replay` fields: wired (seen 2026-12-22). Still open: (b) a draw-into-target glow (DOA2U 0x2768A0 with a callback; `d2s_fx_glow` is a threshold glow only); (c) a camera shake (StartCameraShakeEvent 0x6F88A8); (d) the danger-KO flag 0x87D22C (done, rollback.493: DOA3's 0x5A25DC = 2 in explosions_step at 0x188D90's three sets; STAGE_IMPORT_GUIDE.md 27.3); (e) emitter-level SE stop / volume (`em_stop` maps to records); (f) a material colour per queued draw (the lamps' chasers set the ambient on shared objects); (g) `obj_ambient` and `em_stop` into d2s_fx | d2s.c, d2s_fx |
 
 ## The DOA2U stage
 
@@ -229,7 +229,7 @@ DOA2.xbe at run time.
 | 21 | Wind by phase (hair / cloth): FUN_0026B130 with 0x7AD6D4, presets 0x6F8724 / 0x6F8758, 0xE23858; velocity 0xE22098 / 0xE2209C | `DangerZone_ProcessWind` 0x1822B0 | both | open: needs DOA3's wind input, if it has one | done: wind_step (the smoke's drift; d2s_fx_wind_set_block, the two modified presets approximated by their xbe blocks) |
 | 22 | Intro: an object dropping from y +70, dust burst at frame 0x1B3 (flyby / cutscene 0x9B), 60 dust billboards; rumble 0x862 at 0x1BA / 0x1EB, camera shake type 2 at 0x1D2 / 0x204 | 0x17D530, `DangerZone_ProcessIntroDust` 0x18A410, `DangerZone_SpawnIntroDust` 0x182B30, `DangerZone_DrawDustBillboards` 0x1829F0, `DangerZone_ResetDustPool` 0x182970, `DangerZone_ProcessIntroRumble` 0x18A720 | flyby / cutscene (dust), fight start (rumble) | dangerzone.c; DOA3 rumble | **left out**: the dust is flyby / cutscene 0x9B only, the rumble belongs to DOA2U's intro (DOA3 runs its own) |
 | 23 | Stage SEs: the ambience and the one-shots (28 records, 49 emitters), explicit stops 0x29-0x56, starts (1, 0x38) / (1, 0x3D), the explosion (1, 0x3E) with emitter 0x4F at the panel, timed SEs from the curves, training ambience 0x401A | `DangerZone_ProcessStageSE` 0x183830, 0x1895B0, 0x188D90; init 0x269290, per frame 0x269870 | both | d2s SE interpreter (as Yozakura's / Koku An's), **after the bank fix** (Risks) | done: stage_se, timed SEs; training ambience 0x401A not kept |
-| 24 | Replay record / playback of the clock and panel state | 0x17FD00 (record), `DangerZone_PlaybackPanelExplosion` 0x180470 | replay | DOA3's replay frame per-stage area +0x50 (as DOA3's Danger Zone 0x10DF40 / 0x10E440) | done: dz_replay (needs k_g wired) |
+| 24 | Replay record / playback of the clock and panel state | 0x17FD00 (record), `DangerZone_PlaybackPanelExplosion` 0x180470 | replay | the core's host-side record (D2S_REPLAY_BYTES, by the record's address) | done: dz_replay / dz_draw (2026-12-22, "Replays (rule 10)") |
 | 25 | Reverb rooms 36 / 110 | 0x6E3128 + 9 * 8 | both | g_stage_rooms row, rooms translated (guide 13.4) | shared core (k_g env 35) |
 | 26 | Footsteps: surface 4 | 0x14A4C0 -> 0x1824C0 | fight | d2s surface hook; bank's footstep waves | done: dz_surface 4 |
 | - | Survival panel blink (0xDF4AB8, 0x186370 / 0x1867D0, 0xC38D0), Survival items (stage 2), section 10 | | Survival | out of scope | off |
@@ -320,39 +320,94 @@ Check after the edits that DOA3's Danger Zone's other per-stage tests (0xA7990's
 
 ## Replays (rule 10)
 
-* **DOA2U** records, per replay frame (0x17FD00):
-  * the clock (+0x44), the frame (+0x48), the explosion timer (+0x4A);
-  * +0x5F, the panel (+0x60), the fighter (+0x61), the cycle (+0x62);
-  * the panel bits.
+**Until 2026-12-22 no imported stage had a replay record:** the core's save was hooked on DOA3
+0x104090, Lorelei's own writer. Now the core saves after the stage's update on each live frame
+(`d2s_replay_save`, 32 bytes a record), plays the record back after ReplayPlayFrame 0x99D00
+(before the stage's draw), and raises the stage's reset at the replay's first played frame.
 
-  0x180470 plays them back, so the descent, the lights, the fog and the explosions are exactly
-  where they were.
-* **DOA3's replays store stage state too.** The replay frame has a per-stage area at **+0x50**:
-  * recording pointer 0x5CD560, playback 0x5CD558, blended between frames by 0x5CD23C / 0x5CD2EC;
-  * read when 0x596A37 == 3.
+### DOA2U (DOA2.xbe, read 2026-12-22)
 
-  DOA3's Danger Zone uses it as:
-  * +0x50 the clock (float), +0x54 the frame, +0x56 the timer;
-  * +0x58.. the 20 panel bytes;
-  * +0x6C the side, +0x6E the fighter.
+* **Record**, `DangerZone_TriggerPanelExplosion` 0x17FD00, at the frame's start (before 0x188D90
+  and AdvanceClock), INTRO / FIGHT / KO only:
+  * +0x44 the clock, +0x48 the frame, +0x4A the darkening timer 0xE22730, +0x5F the lit side
+    0xE223D4, +0x4B.. the broken bits (panel +0x12);
+  * +0x61 the splatted fighter (0 none, 1, 2) and +0x60 its panel (side * 5 + index), every
+    frame of the splat;
+  * +0x62 the cycle 0xE22600 (0x18D310).
+* **Playback**, `DangerZone_PlaybackPanelExplosion` 0x180470, in place of the trigger:
+  * the replay's first frame clears every panel's state +0x15;
+  * unless going backwards (0x8A7ED4), +0x61 != 0 sets the panel's +0x15 = 1; a jump ahead
+    (0x8A7BE1) or going backwards clears them all;
+  * the clock is lerped to the next record (0x8A7C98, fraction 0x8A7BE8); frame, timer, lit side
+    and broken bits from the record; 0xE220D4 keeps its live value.
+* **The rest runs in the replay as in the fight:** the curves (0x189690) and parts A-D on
+  GetStageTimeStep, skipped only while the play position holds still (`g_bReplayPlayHeld`
+  0x8A7EFE); the cycle from the played record DAT_008A7EDC +0x62; the panel timers and particles
+  count (0x188D90). The clock does not advance (0x17FC30); the darkening timer is not counted.
+* **+0x87 at the replay's start** (ResetStageFrameFlags 0x14C280) is a re-sync, not the Init:
+  0xE22730 = 0, `DangerZone_ResetPanelStatesAndExplosions` 0x188D50, the lift seek from the clock,
+  parts A2 / B4 / C3 / D4, the light-set copy, the warning lights, the SE restart. The Init runs
+  only from StageWorkReset 0x14C4A0 (and the Story cutscene path).
+* After the replay DOA2U goes on from the last played record's clock.
 
-  See `DangerZone3_TriggerPanelExplosion` 0x10DF40 and `DangerZone3_PlaybackPanelExplosion`
-  0x10E440. In playback 0x10E440 clears live panel flags, then sets the panel the record names,
-  and takes the clock interpolated between the two frames.
-* **Port:**
-  * record the clock, frame, timer, the 20 panel bytes, side and fighter in that same area,
-    in that layout;
-  * on playback, read them back the way 0x10E440 does: drive the clock from the record (not from
-    the live counter) and start explosions from the recorded panel;
-  * keep the explosion particles' randomness on the host RNG, so the fight RNG is untouched
-    and replays stay identical in what matters.
+### Port (dangerzone.c, 2026-12-22)
 
-  Recommended for the shared core: a d2s helper that gives an imported stage this +0x50 area
-  (record / playback / interpolation). Koku An's note "not needed offline (DOA3's replays re-run
-  the fight)" does not hold for a stage whose state runs on its own clock.
-* **Reset:** Init runs again at round starts. The clock is 330 at a fight start and 2094 in a
-  replay that is not a fight start. The cutscene / menu re-init (0xE23850) must not run during
-  replay playback.
+* **Record = the frame's start**, captured in dz_draw before the trigger (`rp_capture`), written
+  after the update by `dz_replay(b, 0)` with what came into the frame. 32 bytes:
+
+  | Byte | Content |
+  |---|---|
+  | 0 | the clock (f32) |
+  | 4 | the darkening timer 0xE22730 (s16) |
+  | 6 | the lit side 0xE223D4 |
+  | 7 | the cycle |
+  | 8 | the broken bits (20) |
+  | 12 | the panel set off this frame (0xFF none) |
+  | 13 | the explosion's frame (0xFF none) |
+  | 14 | a sequence number (u16) |
+  | 16 | the explosion's panel |
+  | 17 | the wobble: 1 axis, 2 edge -6, 4 started this frame |
+  | 18 / 20 | the wobble 0xE22664 / 0xE22920 (u16), after this frame's start |
+  | 22 | the explosion's seed |
+  | 24 | three exploding panels {index, timer} |
+  | 30 | the side the darkening keeps (0xE220D4) |
+  | 31 | 0xD2 (a record of this stage's) |
+
+* **Playback.** `dz_replay(b, 1)` only keeps the record; dz_draw applies it where DOA2U plays
+  its own, after the re-sync. By the record's sequence number:
+  * **The next record:** the clock, cycle, darkening and wobble from it, then the stage's own
+    update runs once. The panel set off comes from the record (fighter state is not read), and
+    lift, parts, panels, particles and warning lights step as in the fight.
+  * **The same record again** (the 0.5 speed start): the stage holds still, as DOA2U on
+    0x8A7EFE. No one-shot effect fires twice.
+  * **Any other record** (the first, a rewind): DOA2U's +0x87 re-sync to the record's clock. The
+    panels' states and timers come from the record, and the explosion is rebuilt from its seed
+    and frame (`explo_rebuild`).
+  * An explosion that started before the replay window shows mid-way at the first frame.
+  * Rewinding is safe: each step back re-syncs.
+* **The explosion's random numbers:** each of its frames re-seeds `d2s_fx_rand` from the seed
+  (from the panel and the frame) and the frame. The fight and the replay then make the same
+  pieces. DOA2U draws Core::Math::Random unseeded. This is the host's stage RNG, not the
+  fight's.
+* **The darkening:** side 0xE220D4 is set and the timer counted in the replay too. The update
+  runs from the frame's start, so it gives the recorded next values. DOA2U shows the record's
+  start values.
+* **The shake:** the ring wobble's camera shake plays on the records where the wobble started,
+  forward steps only.
+* **The replay's start** (the core's reset, `d2s_take_reset` in phase 3): a re-sync, no
+  `stage_init`. The live state (clock, cycle, darkening, wobble, all 20 panels, the explosion's
+  frame and seed) is kept.
+* **The replay's end:** that state is put back before a round's reset can take it, the
+  explosion is rebuilt, and everything else re-syncs to the clock (ambience restart included).
+  The next round's Init (`s_round`) then starts from the fight's last clock, not the replay's.
+* **Left out:**
+  * DOA2U's clock lerp: the stage steps a record at a time, as its records are.
+  * A fourth panel exploding at once: not in the record; after a re-sync it shows as broken.
+  * The smoke's wind drift in a rebuild uses the current phase's.
+  * A streak's last frame (alpha 0 by then) is not drawn: the moves were split from the draw
+    for the rebuild.
+* **Testing:** with Logging=1 and the test switch, `[dangerzone] replay: re-sync to the
+  record / backwards / over, the fight's state back` lines.
 
 ## Risks and open questions
 
@@ -474,3 +529,11 @@ DOA2U's Tag jump-in row for this stage (`g_abTagJumpInRows` 0x6AD790, stage 0x09
 DOA3's aim. The core copies the row into DOA3's table under the stage's DOA3 id
 (`tag_jumpins`, d2s.c; STAGE_IMPORT_GUIDE.md 27.1). Before this the jump-in used DOA3's
 wall fallback: 0.6 outside the nearest wall, at floor + 3.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None ported.
+* **Bloom**: DOA2U's {div 4, threshold 0, TFACTOR 0xE22430} over a scene drawn into the bloom's own full-size target (0x2768A0 with the callback 0x18CBF0). **Not ported yet**: the core has no draw-into-target bloom.

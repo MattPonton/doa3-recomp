@@ -1,5 +1,6 @@
 #include "d3d8_internal.h"
 #include "d3d8_post_glow.h"
+#include "../game/dip_switches.h"
 #include <d3dcompiler.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,8 +12,11 @@ ID3D11Texture2D *d3d8_GetGuestTexture(void);   /* d3d8_device.c: the guest frame
  * runs as its effect slot 5 once the scene is down), host side. On the Xbox
  * it is four passes over the frame buffer with pixel shaders of its own
  * (0x273D20):
- *   1. a bright pass into a third-size target (0x274D70): one bilinear tap
- *      a texel, out = max(0, 2 * max(0, t - c0) - 1), c0 the threshold;
+ *   1. a bright pass into a 1 / div size target (0x274D70): one tap a texel
+ *      with MIN / MAGFILTER 5 (GAUSSIANCUBIC: the NV2A's 3x3 kernel 1 2 1 /
+ *      2 4 2 / 1 2 1 over 16 at frame texel steps, as xemu's
+ *      hw/xbox/nv2a/pgraph/glsl/psh.c has it, gaussian3x3, commit
+ *      ed6d2262), out = max(0, 2 * max(0, t - c0) - 1), c0 the threshold;
  *   2. a vertical blur into half the height (0x274540): taps at +-1 and +-3
  *      source texels, weights 1/3 and 1/6;
  *   3. the same blur across, into half the width;
@@ -23,10 +27,20 @@ ID3D11Texture2D *d3d8_GetGuestTexture(void);   /* d3d8_device.c: the guest frame
  * combiners, and the frame buffer being drawn is not readable from the
  * guest side. The pass is asked for in the push buffer (NOP marker 0xAE,
  * nv2a_pgraph_d3d11.c), so it runs in order with the guest's draws. The
- * intermediate targets keep the Xbox's 480 lines (160, then 80), whatever
- * the host resolution, so the blur spreads as far on screen; the bright
- * pass averages the host pixels each Xbox pixel stood for. Every D3D11
- * state it touches is put back. A finished frame that did not ask for it
+ * intermediate targets keep the Xbox's size, whatever the host resolution,
+ * so the blur spreads as far on screen. DOA2U's fights draw into a 1440 x
+ * 480 frame (0x281DA0 from 0x138E10: 2x horizontal supersampling, mode
+ * 0xE65948 = 1), and CreateGlowTargets 0x275BE0 divides that: 480 x 160
+ * for div 3, then 480 x 80 and 240 x 80. The bright pass's taps step by
+ * that frame's texels too. (Until 2026-12-23 the targets were 160 lines x
+ * the host's aspect wide and the bright pass a box over the whole target
+ * texel: small highlights glowed at about half DOA2U's strength.)
+ * Reflection resolution (2026-12-23) multiplies those sizes, as every
+ * offscreen buffer's; the taps keep their distance on screen and each
+ * blur tap averages the texels the Xbox's bilinear tap covered, so the
+ * spread and strength stay and only the sharpness changes. The Bloom dip
+ * switch (DIP_2U_BLOOM) turns the whole pass off. Every
+ * D3D11 state it touches is put back. A finished frame that did not ask for it
  * (the stage left, as DOA2U's unload releases its post-FX) releases the
  * targets, so nothing of it outlives the stage. */
 
@@ -51,7 +65,7 @@ static ID3D11RasterizerState *s_raster_sc;
 static const char s_source[] =
     "Texture2D src : register(t0);\n"
     "SamplerState smp : register(s0);\n"
-    "cbuffer Glow : register(b0) { float4 p; float4 q; };\n"   /* p: threshold, gain; q: step xy (bright), texel zw (blur) */
+    "cbuffer Glow : register(b0) { float4 p; float4 q; };\n"   /* p: threshold, gain, the targets' scale; q: the Xbox frame's texel xy (bright), texel zw (blur) */
     "struct V { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
     "V vs(uint id : SV_VertexID) {\n"
     "  V o; float2 t = float2((id << 1) & 2, id & 2);\n"
@@ -60,15 +74,17 @@ static const char s_source[] =
     "float4 bright(V i) : SV_TARGET {\n"
     "  float3 c = 0;\n"
     "  [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++)\n"
-    "    c += src.SampleLevel(smp, i.uv + float2(x, y) * q.xy, 0).rgb;\n"
-    "  c *= 1.0 / 9.0;\n"
+    "    c += src.SampleLevel(smp, i.uv + float2(x, y) * q.xy, 0).rgb * ((2 - abs(x)) * (2 - abs(y)) / 16.0);\n"
     "  return float4(max(0, 2 * max(0, c - p.x) - 1), 1);\n"
     "}\n"
     "float4 blur(V i) : SV_TARGET {\n"
-    "  float2 d = q.zw;\n"
-    "  float3 c = (src.SampleLevel(smp, i.uv + d, 0).rgb + src.SampleLevel(smp, i.uv - d, 0).rgb) * (1.0 / 3.0)\n"
-    "           + (src.SampleLevel(smp, i.uv + 3 * d, 0).rgb + src.SampleLevel(smp, i.uv - 3 * d, 0).rgb) * (1.0 / 6.0);\n"
-    "  return float4(c, 1);\n"
+    "  float2 d = q.zw; float n = p.z; float3 a = 0, b = 0;\n"
+    "  [loop] for (int k = 0; k < (int)n; k++) {\n"   /* the Xbox's tap covers 2 of its texels: 2n of ours, n bilinear taps */
+    "    float2 o = d * (2 * k + 1), f = o + d * 2 * n;\n"
+    "    a += src.SampleLevel(smp, i.uv + o, 0).rgb + src.SampleLevel(smp, i.uv - o, 0).rgb;\n"
+    "    b += src.SampleLevel(smp, i.uv + f, 0).rgb + src.SampleLevel(smp, i.uv - f, 0).rgb;\n"
+    "  }\n"
+    "  return float4((a * (1.0 / 3.0) + b * (1.0 / 6.0)) / n, 1);\n"
     "}\n"
     "float4 add(V i) : SV_TARGET { return float4(src.SampleLevel(smp, i.uv, 0).rgb * p.y, 0); }\n";
 
@@ -224,8 +240,10 @@ static void scissor(ID3D11DeviceContext *ctx, int x0, int y0, int x1, int y1, UI
     ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &r);
 }
 
-/* div: the bright pass's target is the frame's 480 lines / div (DOA2U's
+/* div: the bright pass's target is the Xbox's 1440 x 480 frame / div (DOA2U's
  * 0x2761C0 first two arguments: Yozakura 3, Cyclotron 5) */
+#define GLOW_FRAME_W 1440u
+#define GLOW_FRAME_H 480u
 void d3d8_post_glow_div(float threshold, float gain, unsigned div)
 {
     ID3D11Device *dev = d3d8_GetD3D11Device();
@@ -234,7 +252,7 @@ void d3d8_post_glow_div(float threshold, float gain, unsigned div)
     ID3D11RenderTargetView *frame_rtv = d3d8_GetDefaultRTV();
     ID3D11ShaderResourceView *frame_srv = NULL;
     D3D11_TEXTURE2D_DESC fd;
-    UINT w0, h0, w1;
+    UINT w0, h0, w1, h1, sc;
     float cb[8];
     /* saved state */
     ID3D11RenderTargetView *o_rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT];
@@ -255,17 +273,21 @@ void d3d8_post_glow_div(float threshold, float gain, unsigned div)
 
     memcpy(rc, s_rect, sizeof rc);
     s_rect_on = 0;
+    if (!dip_get(DIP_2U_BLOOM)) return;
     if (div < 1u || div > 16u) div = 3u;
-    h0 = 480u / div;
+    h0 = GLOW_FRAME_H / div;
     if (s_failed || !dev || !ctx || !frame || !frame_rtv || d3d8_OffscreenTargetActive()) return;
     if (!prepare(dev)) return;
     ID3D11Texture2D_GetDesc(frame, &fd);
     if (fd.Width < 64 || fd.Height < 64) return;
-    /* the Xbox's 480 lines: 480 / div after the bright pass (160 for 3), half that after the blurs */
-    w0 = (UINT)((float)fd.Width * (float)h0 / (float)fd.Height + 0.5f);
-    w1 = w0 / 2;
+    /* 1440 / div columns across the screen, 4:3 or 16:9 (the Xbox stretches the same frame) */
+    w0 = GLOW_FRAME_W / div;
+    w1 = w0; h1 = h0;
+    d3d8_OffscreenScaledSize(&w1, &h1);
+    sc = h1 / h0;
+    w1 = w0 / 2 * sc; h1 = h0 / 2 * sc; w0 *= sc; h0 *= sc;
     s_used = 1;
-    if (!target(dev, 0, w0, h0) || !target(dev, 1, w0, h0 / 2) || !target(dev, 2, w1, h0 / 2)) return;
+    if (!target(dev, 0, w0, h0) || !target(dev, 1, w0, h1) || !target(dev, 2, w1, h1)) return;
     if (FAILED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)frame, NULL, &frame_srv))) return;
 
     ID3D11DeviceContext_OMGetRenderTargets(ctx, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, o_rtv, &o_dsv);
@@ -292,10 +314,10 @@ void d3d8_post_glow_div(float threshold, float gain, unsigned div)
     ID3D11DeviceContext_OMSetBlendState(ctx, s_opaque, NULL, 0xFFFFFFFFu);
 
     memset(cb, 0, sizeof cb);
-    cb[0] = threshold; cb[1] = gain;
-    /* 1: bright pass, 3x3 taps over the frame pixels a target texel covers */
-    cb[4] = (float)fd.Width / (float)w0 / 3.0f / (float)fd.Width;
-    cb[5] = (float)fd.Height / (float)h0 / 3.0f / (float)fd.Height;
+    cb[0] = threshold; cb[1] = gain; cb[2] = (float)sc;
+    /* 1: bright pass, the 3x3 kernel at the Xbox frame's texel steps */
+    cb[4] = 1.0f / (float)GLOW_FRAME_W;
+    cb[5] = 1.0f / (float)GLOW_FRAME_H;
     if (rect) {   /* 0x2756F0 with a rect: the bright pass inside it, black elsewhere */
         static const FLOAT black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
         ID3D11DeviceContext_ClearRenderTargetView(ctx, s_rt[0].rtv, black);
@@ -307,9 +329,9 @@ void d3d8_post_glow_div(float threshold, float gain, unsigned div)
     /* 2: down, into half the height; 3: across, into half the width */
     cb[4] = cb[5] = 0.0f;
     cb[6] = 0.0f; cb[7] = 1.0f / (float)h0;
-    pass(ctx, s_rt[1].rtv, w0, h0 / 2, s_rt[0].srv, s_ps_blur, cb);
+    pass(ctx, s_rt[1].rtv, w0, h1, s_rt[0].srv, s_ps_blur, cb);
     cb[6] = 1.0f / (float)w0; cb[7] = 0.0f;
-    pass(ctx, s_rt[2].rtv, w1, h0 / 2, s_rt[1].srv, s_ps_blur, cb);
+    pass(ctx, s_rt[2].rtv, w1, h1, s_rt[1].srv, s_ps_blur, cb);
     /* 4: over the frame */
     ID3D11DeviceContext_OMSetBlendState(ctx, s_additive, NULL, 0xFFFFFFFFu);
     if (rect) {   /* CompositeGlow inside the rect's inner part (0x275D20's +0xA0) */
@@ -454,16 +476,17 @@ static ID3D11SamplerState *s_shim_wrap;
 static ID3D11BlendState *s_shim_alpha;
 static int s_shim_failed;
 static struct {
-    uint32_t key; float su, sv, tu, tv, scale; unsigned amp, nw, nh;
+    uint32_t key; float su, sv, tu, tv, scale; unsigned amp, nw, nh, w, h;   /* w, h: the target's size on the Xbox */
     ID3D11Texture2D *noise; ID3D11ShaderResourceView *noise_srv; unsigned made_amp, made_w, made_h;
 } s_shim[SHIM_N];
 
 void d3d8_shimmer_set(unsigned id, uint32_t key, float su, float sv, float tu, float tv, float scale,
-                      unsigned amp, unsigned nw, unsigned nh)
+                      unsigned amp, unsigned nw, unsigned nh, unsigned w, unsigned h)
 {
     unsigned i = id % SHIM_N;
     s_shim[i].key = key; s_shim[i].su = su; s_shim[i].sv = sv; s_shim[i].tu = tu; s_shim[i].tv = tv;
     s_shim[i].scale = scale; s_shim[i].amp = amp; s_shim[i].nw = nw; s_shim[i].nh = nh;
+    s_shim[i].w = w; s_shim[i].h = h;
 }
 
 static int shim_blob(const char *entry, const char *profile, ID3DBlob **out)
@@ -655,6 +678,7 @@ void d3d8_shimmer_capture(unsigned id)
     ID3D11RenderTargetView *t_rtv = NULL;
     ID3D11DepthStencilView *t_dsv = NULL;
     D3D11_TEXTURE2D_DESC fd;
+    UINT tw, th;
     ShimSaved sv;
     unsigned i = id % SHIM_N;
     float cb[8];
@@ -664,13 +688,16 @@ void d3d8_shimmer_capture(unsigned id)
     if (fd.Width < 64 || fd.Height < 64) return;
     if (FAILED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)frame, NULL, &frame_srv))) return;
     shim_save(ctx, &sv);
-    if (d3d8_SetOffscreenTarget(s_shim[i].key, fd.Width, fd.Height)) {
+    tw = s_shim[i].w; th = s_shim[i].h;
+    if (!tw || !th || tw > 2048u || th > 2048u) { tw = 512; th = 512; }
+    d3d8_OffscreenScaledSize(&tw, &th);
+    if (d3d8_SetOffscreenTarget(s_shim[i].key, tw, th)) {
         ID3D11DeviceContext_OMGetRenderTargets(ctx, 1, &t_rtv, &t_dsv);
         if (t_rtv) {
             memset(cb, 0, sizeof cb);
             cb[0] = s_shim[i].su; cb[1] = s_shim[i].sv; cb[2] = s_shim[i].tu; cb[3] = s_shim[i].tv;
             cb[4] = s_shim[i].scale; cb[5] = 1.0f;
-            shim_draw(ctx, t_rtv, fd.Width, fd.Height, frame_srv, s_shim[i].noise_srv, s_shim_ps_distort, s_opaque, cb);
+            shim_draw(ctx, t_rtv, tw, th, frame_srv, s_shim[i].noise_srv, s_shim_ps_distort, s_opaque, cb);
             ID3D11RenderTargetView_Release(t_rtv);
         }
         if (t_dsv) ID3D11DepthStencilView_Release(t_dsv);

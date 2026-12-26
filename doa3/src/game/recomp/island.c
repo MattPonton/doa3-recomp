@@ -155,12 +155,12 @@ static int32_t atan16(float y, float x) { return (int32_t)(atan2((double)y, (dou
 static int32_t ftol(float f) { return (int32_t)f; }
 
 /* draws: DOA2U's DrawObjectEx(0x700, a) and its additive blend */
-static void ex700(uint32_t id, float a) { if (a >= 1.0f) d2s_draw_opaque(id); else if (a > 0.0f) d2s_draw_alpha(id, a); }
+static void ex700(uint32_t id, float a) { d2s_draw_ex(id, 0x700, a); }
 static void additive(uint32_t id, float a)
 {
     if (a <= 0.0f) return;
     d2s_set_blend(0x302, 1);
-    d2s_draw_alpha(id, a);
+    d2s_draw_ex(id, 0x700, a);
     d2s_set_blend(0x302, 0x303);
 }
 static uint16_t palm_obj(unsigned k) { return xu16(X_PALM_DESC + k * 2u); }
@@ -560,7 +560,8 @@ static void grid_update(void)
 /* ── the coconuts (0x169250 / 0x16C840 / 0x16B2F0 / 0x169540 / 0x169380) ── */
 typedef struct {
     float loc[3];
-    int8_t grp, idx, attached, target, launched, landed, net;
+    int8_t grp, idx, attached, target, launched, landed;
+    int8_t fell;      /* prev holds a place of this round's fall (released here; the replay's fallback) */
     int16_t timer;
     float pos[4], vel[4], prev[4];
 } Coco;
@@ -606,7 +607,7 @@ static void coco_init(void)
         s_coco[i].attached = 1;
         s_coco[i].timer = -1;
         s_coco[i].target = -1;
-        s_coco[i].launched = s_coco[i].landed = s_coco[i].net = 0;
+        s_coco[i].launched = s_coco[i].landed = s_coco[i].fell = 0;
     }
 }
 /* Island_StartPropReaction 0x169310 */
@@ -629,17 +630,18 @@ static void coco_release(int k)
     Coco *c = &s_coco[k];
     const float *p0 = (const float *)(uintptr_t)XBOX_PTR(D2S_PLAYERS + 4u), *p1 = (const float *)(uintptr_t)XBOX_PTR(D2S_PLAYERS + 0x68u + 4u);
     float top[3], h[3];
-    int f;
+    int f, grp = c->grp >= 0 && c->grp < 6 ? c->grp : 0;
+    d2s_to_world(&s_anchor[grp], c->loc, c->pos);
     f = (c->pos[2] - p1[2]) * (c->pos[2] - p1[2]) + (c->pos[0] - p1[0]) * (c->pos[0] - p1[0]) <=
         (c->pos[2] - p0[2]) * (c->pos[2] - p0[2]) + (c->pos[0] - p0[0]) * (c->pos[0] - p0[0]);
-    palm_top(c->grp, top);
+    palm_top(grp, top);
     if (!near_head(f, top, 2.5f)) {
         f ^= 1;
         if (!near_head(f, top, 2.5f)) f = -1;
     }
     c->target = (int8_t)f;
-    d2s_to_world(&s_anchor[c->grp & 7], c->loc, c->pos);
     c->attached = 0;
+    c->fell = 1;
     memcpy(c->prev, c->pos, 16);
     c->vel[1] = 0.0f;
     if (f < 0) { c->vel[0] = c->vel[2] = 0.0f; return; }
@@ -790,7 +792,7 @@ const D2SProps isl_props = { isl_prop_count, isl_prop_collider, NULL, isl_prop_i
 int isl_head_hit(int f)
 {
     int i;
-    if (!s_ready || d2s_current() != D2S_ISLAND) return 0;
+    if (!s_ready || !s_ncoco || d2s_current() != D2S_ISLAND) return 0;
     for (i = 0; i < 12; i++) {
         Coco *c = &s_coco[i];
         float h[3], dx, dy, dz;
@@ -805,34 +807,132 @@ int isl_head_hit(int f)
     }
     return 0;
 }
-/* Island_SyncPropStatesWithReplay 0x16B530: 3 bits a coconut (attached,
- * landed, launched) and the one moving coconut's place; in the replay the
- * flags and that place come back, the SEs stay off (d2s_se_trigger). */
+/* ── the KO replay (D2S_REPLAY_BYTES) ──────────────────────────────────
+ * Island_SyncPropStatesWithReplay 0x16B530 (from UpdateAndDraw after
+ * Island_UpdateProps). Live (INTRO / FIGHT / KO / OVER 1-3) it packs each
+ * coconut's {attached, landed, launched} (Island_PropStates + i * 0x48:
+ * +0x0E / +0x11 / +0x10), 3 bits each, five to a u16, into ReplayData +0x54
+ * and the last moving coconut's index / place (+0x18..) into +0x44 /
+ * +0x48..+0x50. In REPLAY (and OVER 4) it unpacks them into every coconut:
+ * a moving one (neither attached nor landed) is put at the record's place,
+ * interpolated to the next record (DAT_008a7edc -> DAT_008a7c98 by the
+ * play position's fraction), whichever coconut it is; a landed one at its
+ * own +0x38 (the place of its last update: where it lay at the fight's end,
+ * as a coconut falls once a round). It plays SE 0x102 when a record turns
+ * launched on, 0x103 when one turns landed on (not while the replay runs
+ * backwards, 0x8A7ED4, or after a jump, 0x8A7BE1), and stops 0x1E1 / 0x1E2
+ * when they turn off. Island_UpdateProps (the falls, the palm-hit release
+ * and the head launch) does not run in replays; nor here (coco_update is a
+ * fight frame's, isl_head_hit is off in replays: d2s_head_hit).
+ * Here: the record is written after the stage's update (d2s_replay_save),
+ * kept, and given back at each replay draw (coco_replay_apply, after the
+ * replay start's reset, which reaches the draw after the first record).
+ * Two moving coconuts are kept (DOA2U one), the first one's velocity too:
+ * DOA2U's interpolation to the next record is its place + velocity *
+ * fraction (DOA3's 0x5CD23C; the record's velocity is the one its next
+ * update moves it by), floored on the ground. Bytes: 0-4 the 36 bits
+ * (coconut i at bit 3i: attached 1, landed 2, launched 4), 5 1 = written,
+ * 6 / 7 the moving coconuts A (DOA2U's: the last in index order) / B
+ * (0xFF none), 8-19 A's place (floats), 20-25 A's velocity (s16 / 8192),
+ * 26-31 B's place (s16 / 256; Island is within x -69..67, z -41..54). */
+#define A_REPLAY_FRAC 0x5CD23Cu   /* DOA3 ReplayPlayFrame 0x99D00: the play position's fraction past the played record */
+#define A_REPLAY_JUMP 0x5CD235u   /* DOA3: the replay jumped this frame (0x9A1B0) */
+static struct { uint8_t b[D2S_REPLAY_BYTES]; int fed, any; } s_rp;
+static void rp_put16(uint8_t *p, float v, float k)
+{
+    float f = v * k;
+    int32_t i = f >= 32767.0f ? 32767 : f <= -32768.0f ? -32768 : (int32_t)(f < 0.0f ? f - 0.5f : f + 0.5f);
+    p[0] = (uint8_t)i; p[1] = (uint8_t)((uint32_t)i >> 8);
+}
+static float rp_get16(const uint8_t *p, float k) { return (float)(int16_t)(uint16_t)(p[0] | p[1] << 8) / k; }
 void isl_replay(uint8_t *b, int play)
 {
-    int i;
+    int i, k;
     if (!s_ready) return;
     if (!play) {
-        uint32_t bits = 0;
+        uint64_t bits = 0;
+        int a = -1, bb = -1;
         memset(b, 0, D2S_REPLAY_BYTES);
-        b[6] = 0xFF;
         for (i = 0; i < 12; i++) {
             const Coco *c = &s_coco[i];
-            bits = (uint32_t)(c->attached ? 1 : 0) | (c->landed ? 2u : 0u) | (c->launched ? 4u : 0u);
-            b[i / 2] |= (uint8_t)(bits << ((i & 1) * 4));
-            if (!c->attached && !c->landed) { b[6] = (uint8_t)i; memcpy(b + 8, c->pos, 12); }
+            bits |= (uint64_t)((c->attached ? 1u : 0u) | (c->landed ? 2u : 0u) | (c->launched ? 4u : 0u)) << (3 * i);
+            if (!c->attached && !c->landed) { bb = a; a = i; }
         }
+        for (i = 0; i < 5; i++) b[i] = (uint8_t)(bits >> (8 * i));
+        b[5] = 1;
+        b[6] = (uint8_t)(a < 0 ? 0xFF : a);
+        b[7] = (uint8_t)(bb < 0 ? 0xFF : bb);
+        if (a >= 0) {
+            memcpy(b + 8, s_coco[a].pos, 12);
+            for (k = 0; k < 3; k++) rp_put16(b + 20 + k * 2, s_coco[a].vel[k], 8192.0f);
+        }
+        if (bb >= 0) for (k = 0; k < 3; k++) rp_put16(b + 26 + k * 2, s_coco[bb].pos[k], 256.0f);
         return;
+    }
+    /* the logic's played record: kept for the draw (the slowed replay plays
+     * a record on two frames: the apply is the same each time) */
+    if (b[5] != 1) return;
+    memcpy(s_rp.b, b, D2S_REPLAY_BYTES);
+    s_rp.fed = 1;
+}
+/* SE 0x102 / 0x103 as the sync plays them; d2s_se_trigger is silent in
+ * replays (the core's: docs/ISLAND_PORT.md section 11) */
+static void replay_se(uint32_t rec, const float *pos)
+{
+    d2s_se_trigger(rec, pos);
+    if (d2s_test()) { fprintf(stderr, TAG " replay: SE %X at %.2f %.2f %.2f\n", rec, pos[0], pos[1], pos[2]); fflush(stderr); }
+}
+static void coco_replay_apply(void)
+{
+    const uint8_t *b = s_rp.b;
+    uint64_t bits = 0;
+    int i, k, a, bb, fwd;
+    float frac, apos[3] = { 0.0f, 0.0f, 0.0f }, g;
+    if (!d2s_replay()) { s_rp.fed = s_rp.any = 0; return; }
+    if (!s_rp.fed) return;
+    a = b[6] < 12 ? b[6] : -1;
+    bb = b[7] < 12 && b[7] != b[6] ? b[7] : -1;
+    frac = MEMF(A_REPLAY_FRAC);
+    if (!(frac > 0.0f && frac < 1.0f)) frac = 0.0f;
+    for (i = 0; i < 5; i++) bits |= (uint64_t)b[i] << (8 * i);
+    fwd = d2s_time_step() >= 0.0f && !MEM8(A_REPLAY_JUMP);
+    if (a >= 0) {
+        memcpy(apos, b + 8, 12);
+        for (k = 0; k < 3; k++) apos[k] += rp_get16(b + 20 + k * 2, 8192.0f) * frac;
+        g = d2s_ground_height(apos[0], apos[2]);
+        if (apos[1] < g) apos[1] = g;
+    }
+    if (d2s_test()) {   /* testing: the record's coconuts, on a change */
+        static uint64_t s_last = ~0ull;
+        if (bits != s_last) {
+            fprintf(stderr, TAG " replay record: coconuts %09llX, moving %d / %d\n", (unsigned long long)bits, a, bb);
+            fflush(stderr);
+            s_last = bits;
+        }
     }
     for (i = 0; i < 12; i++) {
         Coco *c = &s_coco[i];
-        unsigned v = (b[i / 2] >> ((i & 1) * 4)) & 7u;
+        unsigned v = (unsigned)(bits >> (3 * i)) & 7u;
+        int was_launched = c->launched, was_landed = c->landed;
         c->attached = (int8_t)(v & 1u);
         c->landed = (int8_t)((v >> 1) & 1u);
         c->launched = (int8_t)((v >> 2) & 1u);
-        if (!c->attached && !c->landed && b[6] == (uint8_t)i) memcpy(c->pos, b + 8, 12);
-        if (!c->attached && c->landed) memcpy(c->pos, c->prev, 12);
+        if (c->attached) continue;
+        if (!c->fell) {   /* no fall of this round here (a replay of another): under its place on the palm */
+            d2s_to_world(&s_anchor[c->grp & 7], c->loc, c->prev);
+            c->prev[1] = d2s_ground_height(c->prev[0], c->prev[2]);
+            c->prev[3] = 1.0f;
+            c->fell = 1;
+        }
+        if (c->landed) memcpy(c->pos, c->prev, 16);
+        else if (i == bb) for (k = 0; k < 3; k++) c->pos[k] = rp_get16(b + 26 + k * 2, 256.0f);
+        else if (a >= 0) memcpy(c->pos, apos, 12);   /* A, or (DOA2U) any other moving one */
+        if (s_rp.any && fwd) {
+            if (c->launched && !was_launched) replay_se(0x102u, c->pos);
+            if (c->landed && !was_landed) replay_se(0x103u, c->pos);
+        }
     }
+    s_rp.any = 1;
 }
 
 /* ── the birds (0x1676C0 / 0x1695D0 / 0x1678D0) ────────────────────────── */
@@ -854,21 +954,33 @@ static void birds_init(void)
         b->bobspd = (int32_t)(rnd() % 0xB6u);
     }
 }
-static int32_t bird_next(const Bird *b, const float *p)
+static int32_t bird_next(const Bird *b, const float *p, float step)
 {
     int32_t mul;
     memcpy(&mul, &p[12], 4);
-    return ftol(((cos16(b->ang << 1) + 1.0f) * 0.5f * p[6] + p[7]) * (float)mul * b->speed + (float)b->ang);
+    return ftol(((cos16(b->ang << 1) + 1.0f) * 0.5f * p[6] + p[7]) * (float)mul * b->speed * step + (float)b->ang);
 }
+/* Island_UpdateCirclingObjects 0x1695D0. In REPLAY (and OVER 4) its own
+ * path: the replay's step (GetStageTimeStep 0x14B2A0: d2s_time_step, < 0
+ * rewinding) moves the frame and the bob by its whole frames, the angle by
+ * the step, so the birds slow with the replay's ramp and fly back with it */
 static void birds_update(void)
 {
-    int i;
+    int i, rp = d2s_replay();
+    float st = rp ? d2s_time_step() : 1.0f;
+    int32_t ist = (int32_t)st;
     for (i = 0; i < 20; i++) {
         Bird *b = &s_bird[i];
         const float *p = (const float *)xa(b->path, 0x34);
         if (!p) continue;
+        if (rp) {
+            b->frame = (ist % 39 + 39 + b->frame) % 39;
+            b->bob += ist * b->bobspd;
+            b->ang = bird_next(b, p, st);
+            continue;
+        }
         b->frame = (b->frame + 1) % 39;
-        b->ang = bird_next(b, p);
+        b->ang = bird_next(b, p, 1.0f);
         b->bob += b->bobspd;
     }
 }
@@ -896,7 +1008,7 @@ static void birds_draw(void)
         if (!p) continue;
         y = p[10] + sin16(b->bob) * b->amp + (p[11] - p[10]) * b->fy;
         bird_point(b, p, b->ang, y, a);
-        bird_point(b, p, bird_next(b, p), y, n);
+        bird_point(b, p, bird_next(b, p, 1.0f), y, n);
         h = atan16(a[2] - n[2], n[0] - a[0]);
         o = xu16(X_BIRD_OBJS + (uint32_t)b->frame * 2u);
         at_stage();
@@ -1540,6 +1652,7 @@ static void spray_triggers(void)
                         else if (splat == 1 && s_sp_splat[f] != 1) spray_emit(11, e, v, 2, 1.0f);
                     } else {
                         float cntf = floorf(l * 50.0f), t;
+                        if (cntf > 16.0f) cntf = 16.0f;
                         v[0] *= 0.025f; v[2] *= 0.025f; v[1] = 0.035f;
                         for (t = 0.0f; t < cntf; t += 1.0f) {
                             float k = t / cntf;
@@ -1729,8 +1842,6 @@ static void load_init(void)
     render_flags(xu16(X_DROP_OBJS)); render_flags(xu16(X_DROP_OBJS + 2u));
     for (k = 3; k < 6; k++) render_flags(xu16(X_SPRAY_CFG + k * 2u));   /* CreateSnowSprayPool */
     grid_build();
-    if (!s_wcb_h) s_wcb_h = d2s_guest_fn_f(isl_water_height);
-    if (!s_wcb_low) s_wcb_low = d2s_guest_fn_i(isl_low_cell);
     if (d2s_test()) {
         fprintf(stderr, TAG " load: slot %d, locators %d / %d / %d, wave grid %s (%d cells), water callbacks %08X / %08X\n",
                 s_slot, d2s_fx_locator_count(0, s_slot & 3), d2s_fx_locator_count(1, s_slot & 3), d2s_fx_locator_count(2, s_slot & 3),
@@ -1780,6 +1891,26 @@ static void round_init(void)
     d2s_fx_wind_reset(DOA2U_ISLAND);
     if (s_flare_ok) d2s_fx_flare_reset(&s_flare);
 }
+/* The KO replay's start (d2s.c replay_start: DOA2U's StageWork +0x87, which
+ * ResetStageFrameFlags 0x14C280 raises when the battle state turns to
+ * REPLAY). Island_Init does not run there (StageWorkReset 0x14C4A0 runs on
+ * ResetStageData only); Island's frame resets on +0x87: the water module
+ * (FUN_0027c9c0 / FUN_0027d490 in UpdateAndDraw: d2s_fx_water_reset), the
+ * splash rings (Island_UpdateAdditiveParticles 0x16C360) and the droplets
+ * (Island_UpdateBallisticParticles 0x1682F0). The rest carries on as at the
+ * KO: the coconuts (each record gives theirs, coco_replay_apply; a landed
+ * one keeps its landing place), the footprints, the palms, birds,
+ * hammocks, glints and fades. Here also the sand spray and the bone
+ * histories of the splash and spray (rule 10: the fight's last spray is no
+ * part of the replay's first frame; DOA2U's other spray stages clear theirs
+ * on +0x87, its Island does not). */
+static void replay_reset(void)
+{
+    d2s_fx_water_reset();
+    splash_reset();
+    spray_reset();
+    if (d2s_test()) { fprintf(stderr, TAG " the KO replay starts: water, splashes and spray cleared (DOA2U +0x87)\n"); fflush(stderr); }
+}
 
 int isl_boot(void)
 {
@@ -1792,6 +1923,8 @@ int isl_boot(void)
     lean_init();
     s_glint = (Glint *)calloc(N_GLINT, sizeof(Glint));
     s_pts_buf = xbox_HeapAllocHigh(2000u * 16u, 16);
+    s_wcb_h = d2s_guest_fn_f(isl_water_height);
+    s_wcb_low = d2s_guest_fn_i(isl_low_cell);
     s_cos_cone = cos16(0x1C71);
     s_flare_ok = d2s_fx_flare_init(&s_flare, X_SUNS, X_FLARE_ELEMS, 0);
     if (s_flare_ok) {   /* the sun's place: the initialiser 0x342730 copies 0x6ED710 into it */
@@ -1832,22 +1965,31 @@ void isl_draw(int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
     static uint32_t s_last_xpr;
-    int fight = d2s_live_fight(), cut;
+    int fight = d2s_live_fight(), cut, rs;
     if (!xpr || !s_ready) return;
-    if (d2s_take_load(D2S_ISLAND)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
-    if (xpr != s_last_xpr) { s_last_xpr = xpr; load_init(); round_init(); }
-    else if (d2s_take_reset(D2S_ISLAND)) round_init();
-    if (!d2s_deform_mine(X_DEFORM)) d2s_deform_setup(X_DEFORM);   /* rollback.491: another stage took the shared ground (the Stage Select) */
-    s_live = live;
     d2s_camera_update();
     d2s_push_matrix();
     stage_matrices();
+    s_slot = slot;
+    d2s_fx_locators_build(d2s_fx_dat_section(0), s_slot & 3);
+    if (d2s_take_load(D2S_ISLAND)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
+    rs = d2s_take_reset(D2S_ISLAND);
+    if (xpr != s_last_xpr) { s_last_xpr = xpr; load_init(); round_init(); }
+    else if (rs) { if (d2s_replay()) replay_reset(); else round_init(); }
+    if (!d2s_deform_mine(X_DEFORM)) d2s_deform_setup(X_DEFORM);   /* rollback.491: another stage took the shared ground (the Stage Select) */
+    if (!d2s_fx_water_mine(D2S_ISLAND)) d2s_fx_water_init(s_wcb_h, s_wcb_low, 0);
+    if (!d2s_fx_wind_mine(DOA2U_ISLAND)) d2s_fx_wind_reset(DOA2U_ISLAND);
+    coco_replay_apply();   /* the KO replay: the played record's coconuts (Island_SyncPropStatesWithReplay) */
+    s_live = live;
     lights_base();
     fog_stage();
     if (live) {
         flip_update();
         d2s_deform_update();                           /* ProcessDeformGroundFrame */
-        if (fight) { spray_triggers(); }               /* ProcessSnowSprayFrame */
+        /* ProcessSnowSprayFrame: EmitFighterSnowSpray 0x270040 emits in the
+         * replay too, from the replayed bones, not while it runs backwards */
+        if (fight || (d2s_replay() && d2s_time_step() >= 0.0f)) spray_triggers();
+        else if (d2s_replay()) s_spray_bones_ok = 0;   /* no rewound step taken as a move */
         spray_move();
         s_palm_t++; s_palm_t2++;
         if (fight && !d2s_replay()) coco_update();     /* Island_UpdateProps */
@@ -1871,16 +2013,19 @@ void isl_draw(int live)
     if (live) s_count++;
     /* extra effects 0, 1, 3 (5, the flare: isl_late) */
     lights_base(); fog_stage();
+    d2s_draw_slot(0);
     sorted_pass(1);                                    /* Island_DrawCallback_SortedObjectsNear */
     lights_base(); fog_stage();
     d2s_fx_water_draw();                               /* 0x27CC10 / 0x27F150 */
     lights_base(); fog_stage();
     at_stage();
+    d2s_draw_slot(3);
     d2s_fx_sfx_list_plain(&s_fx, X_PARTLIST);          /* Island_DrawCallback_Particles */
     spray_draw();
     rings_draw();
     drops_draw();
     sorted_pass(0);
+    d2s_draw_slot(-1);
     lights_base();
     d2s_pop_matrix();
     if (d2s_test()) {

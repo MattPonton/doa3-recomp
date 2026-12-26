@@ -934,6 +934,7 @@ void sub_000D7660(void)
      * the first claimed controller) */
     int tag = coop_select_on() && coop_session() && MEM8(0xC59866u) &&
               (MEM8(0x596A33u) == 7 || MEM8(0x596A33u) == 11);
+    d2s_stage_list_refresh();   /* 2026-12-23: the DOA2U stage switch, changed since the mode was entered */
     sub_000D7660_gen();
     if ((coop_singles_sparring() || tag) && s_coop_chooser_rec >= list + 0x10u &&
         s_coop_chooser_rec < list + 0x10u + 4u * 0x38u) {
@@ -1021,11 +1022,31 @@ void sub_000B9980(void)
  * the guest helpers from the overlay: some stage implementations update state. */
 void sub_000E8E60_gen(void);
 void sub_000E8F60_gen(void);
+static float s_prop_aim[2];      /* FindStagePropTarget's point (x, z) while it runs */
+static int s_prop_aiming;
+void sub_000DCCA0_gen(void);
+void sub_000DCCA0(void)          /* (angle *, distance *, x, z, ...): 2026-12-24, turned props */
+{
+    s_prop_aim[0] = MEMF(esp + 0xCu);
+    s_prop_aim[1] = MEMF(esp + 0x10u);
+    s_prop_aiming = 1;
+    sub_000DCCA0_gen();
+    s_prop_aiming = 0;
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
 void sub_000E8E60(void)
 {
     unsigned index = ecx, output = eax;
     if (d2s_prop_collider(index, output)) {   /* rollback.480: an imported stage's props (d2s.c); the default axis as the original */
         MEM32(output + 0x28) = 0; MEM32(output + 0x2C) = MEM32(output + 0x14); MEM32(output + 0x30) = 0;
+        if (s_prop_aiming && eax) {   /* the oval's radius along the line to the point, as a circle's */
+            uint32_t yaw = d2s_prop_yaw(index);
+            if (yaw) {
+                float a = atan2f(MEMF(output) - s_prop_aim[0], MEMF(output + 8u) - s_prop_aim[1]) - (float)yaw * 9.58738e-05f;
+                float x = sinf(a) * MEMF(output + 0x10u), z = cosf(a) * MEMF(output + 0x18u);
+                MEMF(output + 0x10u) = MEMF(output + 0x18u) = sqrtf(x * x + z * z);
+            }
+        }
         esp += 4;
     } else sub_000E8E60_gen();
     combat_debug_hazard_object(index, output, eax != 0);
@@ -1053,9 +1074,36 @@ void sub_000E8FD0(void)
     sub_000E8FD0_gen();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
+/* 2026-12-24: a turned prop (D2SProps.yaw; DOA2U's collider has a Y turn,
+ * DOA3's an oval along the axes): the fighter's step (ESI from, EDI to)
+ * turned into the prop's frame round its centre for the oval's test, the
+ * angle found turned back. */
 void sub_000DCED0(void)
 {
-    sub_000DCED0_gen();
+    uint32_t yaw = d2s_prop_yaw(ebx);
+    if (yaw) {
+        uint32_t from = esi, to = edi, ang = MEM32(esp + 4u), out = esp - 0x100u, keep[4], prop = ebx, r;
+        float s = sinf((float)yaw * 9.58738e-05f), c = cosf((float)yaw * 9.58738e-05f), cx, cz;
+        int k;
+        esp -= 0x140u;
+        ecx = prop; eax = out;
+        PUSH32(esp, 0); sub_000E8E60();
+        esp += 0x140u;
+        cx = MEMF(out); cz = MEMF(out + 8u);
+        keep[0] = MEM32(from); keep[1] = MEM32(from + 8u); keep[2] = MEM32(to); keep[3] = MEM32(to + 8u);
+        for (k = 0; k < 2; k++) {
+            uint32_t p = k ? to : from;
+            float x = MEMF(p) - cx, z = MEMF(p + 8u) - cz;
+            MEMF(p) = x * c - z * s + cx;
+            MEMF(p + 8u) = x * s + z * c + cz;
+        }
+        esi = from; edi = to; ebx = prop;
+        sub_000DCED0_gen();
+        r = eax;
+        MEM32(from) = keep[0]; MEM32(from + 8u) = keep[1]; MEM32(to) = keep[2]; MEM32(to + 8u) = keep[3];
+        if (r) MEM32(ang) += yaw;
+        eax = r;
+    } else sub_000DCED0_gen();
     if (eax == 0xBu && d2s_props_on()) eax = 0x18u;
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -1238,13 +1286,14 @@ void sub_000CD790(void)
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 
-/* 0x104090 writes DOA3's stage state into the frame being recorded: the
- * imported stage's own after it (GuestStage.replay) */
+/* 0x104090 is Lorelei's replay writer (its windows' bits into the record,
+ * called only from Lorelei's update 0xFEA30), not every stage's: the
+ * imported stages' save is in d2s_draw_current (2026-12-22; this hook never
+ * ran for them). Kept as a pass-through. */
 void sub_00104090_gen(void);
 void sub_00104090(void)
 {
     sub_00104090_gen();
-    d2s_replay_save();
 }
 /* ReplayPlayFrame 0x99D00: the played frame's stage state back */
 void sub_00099D00_gen(void);
@@ -1274,11 +1323,13 @@ void sub_000DBE20(void)
  * SubStageID 0: so is stage 0x57's area 0 here. 0x106050 also asks
  * CheckSecondaryFallOverStage (0x101C00), whose group is this function's own
  * (DOA3's 0x37 / 0x40 / 0x43 / 0x4C): an imported stage in it (Yozakura,
- * Koku An's courtyard: d2s_secondary) is approved as well. */
+ * Koku An's courtyard: d2s_secondary) is approved as well. 2026-12-24: so are
+ * the other stages 0x101B80 approves (Aerial Gardens' railings, ...): a wall
+ * throw into a fall-over wall goes over it. */
 void sub_000ABB40_gen(void);
 void sub_000ABB40(void)
 {
-    if ((LO8(eax) == 0x57u && nk_fall_allowed()) || d2s_secondary()) { SET_LO8(eax, 1); esp += 4; return; }
+    if ((LO8(eax) == 0x57u && nk_fall_allowed()) || d2s_secondary() || d2s_fall_over_stage(LO8(eax))) { SET_LO8(eax, 1); esp += 4; return; }
     sub_000ABB40_gen();
 }
 void sub_000A7990_gen(void);
@@ -1306,7 +1357,25 @@ static void a7990_row(int row)
     for (f = 0; f < 2; f++)
         if (!was[f] && MEM8(0x9B2730u + f) == 1u) MEM8(0x9B2730u + f) = 0;
 }
+static void a7990_body(void);
+/* 2026-12-20, DOA2U's vault over a 0x22 wall (splat row 9, d2s_vault.c):
+ * marked FALLING before the call, so DOA3's turn to the wall and wall-point
+ * snap are skipped as in DOA2U's 0x107550; its move after (over the row 0 /
+ * 7 / close splat DOA3 chose, with DOA3's own 0x36 and orientation) */
 void sub_000A7990(void)
+{
+    int v0 = d2s_vault_check(0), v1 = d2s_vault_check(1), stair = d2s_tumble_ready() && d2s_stair_now();
+    uint8_t w0 = MEM8(0x59CF98u), w1 = MEM8(0x59D000u);
+    if (stair) {   /* 2026-12-24, DOA2U 0x107550: no splat (states 1 / 4) in a stair area (d2s_tumble.c) */
+        if (w0 == 1u || w0 == 4u) MEM8(0x59CF98u) = 0;
+        if (w1 == 1u || w1 == 4u) MEM8(0x59D000u) = 0;
+    }
+    a7990_body();
+    if (v0) d2s_vault_start(0);
+    if (v1) d2s_vault_start(1);
+    if (stair) { MEM8(0x59CF98u) = w0; MEM8(0x59D000u) = w1; }
+}
+static void a7990_body(void)
 {
     uint32_t bank = 0x59D084u + MEM8(0xC59865u), id = MEM8(bank), mode = MEM8(0x591F50u);
     uint32_t row1[2], f;
@@ -1354,24 +1423,37 @@ void sub_000A7990(void)
 void sub_000A6F80_gen(void);
 void sub_000A6F80(void)
 {
-    if (nk_transition_active()) nk_jump_anchor();
-    else if (d2s_transition_active()) d2s_jump_anchor();   /* rollback.487: an imported stage's anchors (d2s_tiers.c) */
+    uint32_t j = eax, wait = (uint32_t)d2s_tumble_jump(j);
+    eax = j;
+    if (wait) { esp += 4; return; }   /* 2026-12-24: on a stair, not before the tumbler is near the foot */
+    /* 2026-12-25: jump anchors (DOA2U 0x14B010 / 0x1027B0) now run inside
+     * sub_000A6F80_gen at loc_000A7180 once j passes all jump-readiness checks */
     sub_000A6F80_gen();
 }
 /* rollback.487: PredictStageFallLanding (0xA1F00, EAX the faller): then the
- * imported stage's landing point (DOA2U FUN_0014AF60; d2s_tiers.c) */
+ * imported stage's landing point (DOA2U FUN_0014AF60; d2s_tiers.c). DOA2U
+ * asks for it before the common prediction, which also moves a fighter off
+ * a wall near its landing: d2s_landing_pre keeps the state to start from */
 void sub_000A1F00_gen(void);
 void sub_000A1F00(void)
 {
     uint32_t f = eax;
+    d2s_landing_pre();
     sub_000A1F00_gen();
-    { uint32_t r[3] = { eax, ecx, edx }; d2s_landing(f); eax = r[0]; ecx = r[1]; edx = r[2]; }
+    { uint32_t r[3] = { eax, ecx, edx }; d2s_landing(f); if (f < 2) d2s_tumble_landing_point(f); eax = r[0]; ecx = r[1]; edx = r[2]; }
 }
 void sub_000A2AF0_gen(void);
 void sub_000A2AF0(void)
 {
     uint32_t f = MEM32(esp + 4u) & 1u, bank = 0x59D084u + MEM8(0xC59865u), id = MEM8(bank);
     if (!nk_transition_active()) { sub_000A2AF0_gen(); return; }
+    float vy_k = d2s_jump_vy_scale(), saved_vy = 0.0f;
+    if (vy_k != 0.0f) { saved_vy = MEMF(0x250EECu); MEMF(0x250EECu) = vy_k; }
+    if (!nk_transition_active()) {
+        sub_000A2AF0_gen();
+        if (vy_k != 0.0f) MEMF(0x250EECu) = saved_vy;
+        return;
+    }
     if (d2s_test() && MEM8(0x59CF58u + f * 0x68u + 0x33u) == 1u && MEM16(0x59CF58u + f * 0x68u + 0x2Eu) == 0x39u) {
         static uint32_t s_logged_for;   /* once a jump */
         uint32_t t = 0x5CE8CCu + (f ^ 1u) * 0x10u, key = MEM32(t) ^ MEM32(t + 8u);
@@ -1385,6 +1467,7 @@ void sub_000A2AF0(void)
     MEM8(bank) = 0x13u;
     sub_000A2AF0_gen();
     MEM8(bank) = (uint8_t)id;
+    if (vy_k != 0.0f) MEMF(0x250EECu) = saved_vy;
 }
 /* ApplyStageTierSwitch (0xA8510, from ProcessStageTransition 0xA72A0 once the
  * faller found by DetectStageFall 0xA77B0 is down to its ground: DOA2U's
@@ -1393,16 +1476,45 @@ void sub_000A2AF0(void)
 void sub_000A8510_gen(void);
 void sub_000A8510(void)
 {
+    int stair = d2s_stair_now();
+    uint32_t f = eax;
     if (nk_tier_switch()) { esp += 4; return; }
+    d2s_landing_rebase(0);
     sub_000A8510_gen();
+    d2s_landing_rebase(1);
+    if (d2s_stair_throw()) {   /* 2026-12-24, DOA2U 0x108200: a stage-fall throw does not stop on a stair */
+        eax = f;
+        d2s_landing_rebase(0);
+        PUSH32(esp, 0); sub_000A8510_gen();
+        d2s_landing_rebase(1);
+    }
+    if (stair) { uint32_t r[3] = { eax, ecx, edx }; d2s_tumble_switched(); eax = r[0]; ecx = r[1]; edx = r[2]; }   /* 2026-12-24: out of a stair area (d2s_tumble.c) */
+}
+/* DetectStageFall (0xA77B0, one argument): DOA2U's 0x107FD0 ends with a case
+ * DOA3 dropped, a passage the faller goes through without landing (Dragon
+ * Hill's shaft): d2s_tiers.c d2s_pass_through. */
+void sub_000A77B0_gen(void);
+void sub_000A77B0(void)
+{
+    sub_000A77B0_gen();
+    if (d2s_pass_through()) {
+        uint32_t r[3] = { eax, ecx, edx }, f = MEM8(0x59301Cu) & 1u, o = f ^ 1u;
+        eax = f;
+        PUSH32(esp, 0); sub_000A8510();
+        MEMF(0x5CE7D8u + f * 4u) = 0.0f; MEMF(0x5CE764u + f * 4u) = 0.0f;   /* the air velocity x, z */
+        MEM8(0xC59862u) = 1;
+        if (MEM8(0x59CF58u + o * 0x68u + 0x50u) == 1u) { MEMF(0x5CE7D8u + o * 4u) = 0.0f; MEMF(0x5CE764u + o * 4u) = 0.0f; }
+        eax = r[0]; ecx = r[1]; edx = r[2];
+    }
 }
 /* The stage transition camera (state 6, EAX the camera), entered at the tier
- * switch: on DOA2U Koku An DOA2U's scripted fall shots (its state 0x1B,
- * ProcessScriptedStageCamera 0x32A90) instead of DOA3's (kokuan.c). */
+ * switch: on every imported stage DOA2U's scripted fall shots (its state 0x1B,
+ * ProcessScriptedStageCamera 0x32A90) instead of DOA3's (d2s_tiers.c); a
+ * stage-fall throw keeps DOA3's. */
 void sub_00021DD0_gen(void);
 void sub_00021DD0(void)
 {
-    if (nk_fall_camera(eax) || d2s_fall_camera(eax) /* rollback.487 */) { esp += 4; return; }
+    if (d2s_fall_camera(eax) /* rollback.487 */) { esp += 4; return; }
     sub_00021DD0_gen();
 }
 void sub_000E8F60(void)
@@ -4918,12 +5030,24 @@ int doa3_round_skip_winner(void)
  * wrapper puts +0x1EA and +0x1F4 back on Random after that tail. */
 int g_stage_cursor_keep;
 static int s_setup_random = -1;   /* Random's index, if picked during 0xD65A0 */
+static int s_keep_row = -1;       /* the row at the cursor asked for, before the list is built again */
+void sub_000D8470_gen(void);
+void sub_000D8470(void)
+{
+    s_keep_row = d2s_stage_list_row(MEM8(esp + 4));
+    sub_000D8470_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
 uint8_t doa3_stage_initial_cursor(uint8_t cur)
 {
     int keep = g_stage_cursor_keep;
     unsigned n, i;
     g_stage_cursor_keep = 0;
-    if (keep || cur != 2 || !dip_get(DIP_RANDOM_STAGE_DEFAULT)) return cur;
+    if (keep) {   /* 2026-12-23: the remembered stage, not its number: the DOA2U stage switch may have changed the list */
+        int at = d2s_stage_list_find(s_keep_row);
+        return at >= 0 ? (uint8_t)at : cur;
+    }
+    if (cur != 2 || !dip_get(DIP_RANDOM_STAGE_DEFAULT)) return cur;
     n = MEM8(0x29CA5A);
     if (n > 48) n = 48;   /* rollback.488: the imported stages make the list longer (d2s_stage_list) */
     for (i = 0; i < n; i++)
@@ -4997,6 +5121,7 @@ void sub_000E8A70(void)
 void sub_000E8590_gen(void);
 void sub_000E8590(void)
 {
+    { void d2s_states_check(void); d2s_states_check(); }   /* testing: DOA3_YOZTEST_STATES */
     if (!d2s_draw_current()) sub_000E8590_gen();
 }
 /* rollback.490: the fight-list builders (StoryModeInit, SetupTagBattleFights,
@@ -5008,8 +5133,20 @@ void sub_00077390_gen(void);
 void sub_000776D0_gen(void);
 void sub_00077A70_gen(void);
 void sub_00076E50(void) { sub_00076E50_gen(); d2s_test_fight_list(); }
-void sub_00077390(void) { sub_00077390_gen(); d2s_test_fight_list(); }
-void sub_000776D0(void) { sub_000776D0_gen(); d2s_test_fight_list(); }
+void sub_00077390(void)
+{
+    int fresh = MEM8(0x596ADCu) == 0 && MEM8(0x598B25u) == 1;   /* the five fights are drawn in this call (2026-12-20) */
+    sub_00077390_gen();
+    if (fresh) d2s_random_tag_list();
+    d2s_test_fight_list();
+}
+void sub_000776D0(void)
+{
+    int fresh = MEM8(0x596ADCu) == 0 && MEM8(0x598B25u) == 1;   /* the five fights are drawn in this call (2026-12-20) */
+    sub_000776D0_gen();
+    if (fresh) d2s_random_tag_list();
+    d2s_test_fight_list();
+}
 void sub_00077A70(void) { sub_00077A70_gen(); d2s_test_fight_list(); }
 /* The Stage Select list builder (0xCD620, cdecl (mode); 1 = Tag): the
  * dip switch adds Yozakura's row before Random in the single fights' list. */
@@ -7593,4 +7730,125 @@ int doa3_select_is_tag(void)
                 MEM8(st + 0x10 + p * 0x38 + 0x1A) == (uint32_t)s) return 1;
     }
     return 0;
+}
+
+/* 2026-12-20: DOA2U's common animation for the vault (d2s_vault.c) into
+ * DOA3's common banks once they are relocated at boot */
+void sub_00083510_gen(void);
+void sub_00083510(void)
+{
+    sub_00083510_gen();
+    d2s_vault_boot();
+    d2s_tumble_boot();
+}
+/* the common-move entry lookups (AX the move): the vault's carriers get
+ * DOA2U's entries while an imported stage is loaded */
+void sub_000AE660_gen(void);
+void sub_000AE660(void)
+{
+    uint32_t e;
+    if (d2s_vault_entry(LO16(eax), &e) || d2s_tumble_entry(LO16(eax), &e)) { eax = e; esp += 4; return; }
+    sub_000AE660_gen();
+}
+void sub_000B12A0_gen(void);
+void sub_000B12A0(void)
+{
+    uint32_t e;
+    if (d2s_vault_entry(LO16(eax), &e) || d2s_tumble_entry(LO16(eax), &e)) { eax = e; esp += 4; return; }
+    sub_000B12A0_gen();
+}
+/* 2026-12-24, DOA2U's stair tumble (d2s_tumble.c has the rules): */
+/* the landing handler (the fighter on the stack) */
+void sub_000AB540_gen(void);
+void sub_000AB540(void)
+{
+    if (MEM32(esp + 4u) < 2u && d2s_tumble_landing(MEM32(esp + 4u))) { sub_000AB490(); return; }   /* its tail */
+    sub_000AB540_gen();
+}
+/* ResolveEndStateMove (EDI the fighter; AX the kind, 1 a common move) */
+void sub_000ABF50_gen(void);
+void sub_000ABF50(void)
+{
+    if (edi < 2u && d2s_tumble_next(edi)) { SET_LO16(eax, 1); esp += 4; }
+    else sub_000ABF50_gen();
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* the step in the air (ESI the fighter) */
+void sub_000A2800_gen(void);
+void sub_000A2800(void)
+{
+    uint32_t f = esi;
+    int land = f < 2u && d2s_tumble_lands(f);
+    sub_000A2800_gen();
+    if (land && MEM8(0x59CF58u + f * 0x68u + 0x50u) == 1u) {   /* DOA3's own rule left it in the air */
+        uint32_t r[3] = { eax, ecx, edx };
+        ecx = f;
+        PUSH32(esp, 0); sub_000A2AA0();
+        eax = r[0]; ecx = r[1]; edx = r[2];
+    }
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* GetMoveDamage (the fighter on the stack; AX) */
+void sub_000AE290_gen(void);
+void sub_000AE290(void)
+{
+    uint32_t f = MEM32(esp + 4u);
+    int t = f < 2u ? d2s_tumble_damage(f) : 0;
+    if (t == 2) { SET_LO16(eax, d2s_tumble_cap(f, 1u)); esp += 4; }
+    else {
+        sub_000AE290_gen();
+        if (t) SET_LO16(eax, d2s_tumble_cap(f, LO16(eax)));
+    }
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* the fight's per-frame flags: a combo goes on over the stair */
+void sub_000B5090_gen(void);
+void sub_000B5090(void)
+{
+    int stair = d2s_tumble_ready() && d2s_stair_now(), f;
+    uint8_t was[2];
+    was[0] = MEM8(0x59CFB4u); was[1] = MEM8(0x59D01Cu);
+    sub_000B5090_gen();
+    for (f = 0; f < 2; f++) if (was[f] && (stair || d2s_tumbling(f ^ 1))) MEM8(0x59CFB4u + (uint32_t)f * 0x68u) = was[f];
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* the body's tilt to the ground (EBX the fighter): none in a tumble, as in
+ * a fall */
+void sub_00098180_gen(void);
+void sub_00098180(void)
+{
+    uint32_t f = ebx;
+    uint8_t was;
+    if (f > 1u || !d2s_tumbling((int)f)) { sub_00098180_gen(); return; }
+    was = MEM8(0x9B26BCu + f);
+    MEM8(0x9B26BCu + f) = 1;
+    sub_00098180_gen();
+    MEM8(0x9B26BCu + f) = was;
+}
+
+/* 2026-12-20: the imported stages in DOA3's random picks (d2s.c "the
+ * random picks"): FillStageListFromPool (Story's random fights, Time
+ * Attack's), and GetNextFightStage's rematch Random re-roll, seen through
+ * PickRandomIndexNoRepeat (called only there, EAX the table's count) */
+void sub_0007E290_gen(void);
+void sub_0007E290(void)
+{
+    if (d2s_random_fill(MEM32(esp + 4u), MEM8(esp + 8u))) { esp += 4; return; }
+    sub_0007E290_gen();
+}
+static int s_reroll_count = -1;
+void sub_0007E0F0_gen(void);
+void sub_0007E0F0(void)
+{
+    s_reroll_count = (int)eax;
+    sub_0007E0F0_gen();
+}
+void sub_00077DC0_gen(void);
+void sub_00077DC0(void)
+{
+    uint32_t st;
+    s_reroll_count = -1;
+    sub_00077DC0_gen();
+    if (s_reroll_count > 0 && d2s_random_rematch((uint32_t)s_reroll_count, &st)) SET_LO8(eax, (uint8_t)st);
+    s_reroll_count = -1;
 }

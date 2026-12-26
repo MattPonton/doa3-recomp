@@ -36,7 +36,8 @@ static struct {
     int blast_on;        /* DOA2U 0x87D234 */
     float blast_src[3];  /* DOA2U 0x879CE0 */
     unsigned stage;
-} W = { 0, 1 };
+    int owner;
+} W = { 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, { { 0 } }, 0, 0.0f, 0, 0, { 0 }, 0, -1 };
 
 static int16_t rmod(int16_t m) { return m ? (int16_t)((int)d2s_fx_rand() % (int)m) : 0; }
 
@@ -87,7 +88,14 @@ static uint8_t rd8(uint32_t va) { uint8_t v = 0; doa2u_xbe_read(va, &v, 1); retu
 /* FUN_0026B130 (a block DOA2.xbe cannot give, BSS, reads as zeros) */
 void d2s_fx_wind_set_block(uint32_t b)
 {
-    if (!b) { W.state = 0; W.type_a = W.type_b = 0; W.none = 1; W.bias = 0.0f; return; }
+    W.owner = d2s_current();
+    if (!b) {
+        W.state = 0; W.type_a = W.type_b = 0; W.none = 1; W.bias = 0.0f;
+        W.calm = W.calm_rand = W.gust = W.gust_rand = W.timer = W.limit = 0;
+        W.blast = 0.0f; W.blast_n = 0; W.blast_on = 0;
+        memset(W.ring, 0, sizeof W.ring); W.head = 0;
+        return;
+    }
     W.state = 1;
     W.none = 0;
     W.bias = doa2u_xbe_f32(b);
@@ -123,12 +131,17 @@ void d2s_fx_wind_set_block(uint32_t b)
 void d2s_fx_wind_reset(unsigned doa2u_stage)
 {
     W.stage = doa2u_stage;
+    W.owner = d2s_current();
     d2s_fx_wind_set_block(doa2u_xbe_u32(X_WIND_BLOCKS + doa2u_stage * 4u));
     W.blast = 0.0f;
     memset(W.ring, 0, sizeof W.ring);
     W.head = 0;
     W.blast_n = 0;
     W.blast_on = 0;
+}
+int d2s_fx_wind_mine(unsigned doa2u_stage)
+{
+    return W.owner >= 0 && W.owner == d2s_current() && W.stage == doa2u_stage;
 }
 
 /* FUN_0026B740: 1 in a fight; a win pose on a stage of 0x7ADD10 takes its
@@ -151,8 +164,7 @@ void d2s_fx_wind_blast(const float *pos)
 /* FUN_0026B810 (the blast's part is 0x26B580, its tail) */
 void d2s_fx_wind_step(int paused, int win_pose)
 {
-    W.none = 0;
-    if (paused) return;
+    if (W.none || paused) return;
     if (W.state == 0) {
         float *r = W.ring[W.head];
         r[0] = r[1] = r[2] = 0.0f;

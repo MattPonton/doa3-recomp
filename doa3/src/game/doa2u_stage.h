@@ -132,6 +132,7 @@ int doa2u_stage_ready(int s);
  * were found. */
 #define D2S_NAME_W 256
 #define D2S_NAME_H 16
+#define D2S_NAME_COLS 205   /* the name sprite's width in it: DOA2U's name strips (DOA3's are 149) */
 #define D2S_PREV_W 128
 #define D2S_PREV_H 64
 /* rollback.490: the Stage Select lists DOA2U puts the stage on, from its own
@@ -141,6 +142,12 @@ int doa2u_stage_ready(int s);
  * stage has no row (Miyama), -1 when DOA2.xbe cannot be read. */
 int doa2u_stage_select_lists(int s);
 int doa2u_stage_select_art(int s, uint8_t name_a8[D2S_NAME_W * D2S_NAME_H], uint8_t preview_bgra[D2S_PREV_W * D2S_PREV_H * 4]);
+/* DOA2U's small "DEAD OR ALIVE 2 ULTIMATE" logo (spLogo.xpr) as one linear
+ * image, B, G, R, A: its sprites' rows from D2S_LOGO_TOP on. 1 when found. */
+#define D2S_LOGO_W 256
+#define D2S_LOGO_H 64
+#define D2S_LOGO_TOP 4
+int doa2u_stage_logo_art(uint8_t bgra[D2S_LOGO_W * D2S_LOGO_H * 4]);
 
 /* A stage's sounds. Its bank holds its env_XX.wva's waves from 0x4000, then
  * the game_se.wva waves DOA2U plays as footsteps on its surfaces.
@@ -197,6 +204,10 @@ unsigned doa2u_stage_variant_doa2u_id(int s, int v);   /* DOA2U's id of variant 
 
 /* The converters, for tools and tests too. On success *out is malloc'd. */
 int doa2u_stage_convert_xpr(const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, char *err, size_t errlen);
+const uint8_t *doa2u_efc_xpr(uint32_t *n);   /* efc0.xpr converted (DOA2U's effect objects), NULL if absent */
+/* a converted object's +0x28: skinned, a float weight a vertex after stream 0's vertices (doa2u_stage_convert_xpr) */
+#define DOA2U_OBJ_WEIGHTS 0x53544757u
+uint8_t *doa2u_hdd_file(const char *name, uint32_t *n);   /* a datahdd.afs entry by name, malloc'd (NULL absent) */
 int doa2u_stage_convert_dat(int s, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n, char *err, size_t errlen);
 
 #ifdef __cplusplus

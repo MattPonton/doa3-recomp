@@ -51,6 +51,15 @@ static D2SFxEmitFilter s_filter;             /* 0xE5B540 (NULL: 0x26F190) */
 static D2SFxEmitSpawn s_spawn;               /* 0xE5D214 (NULL: 0x26D870) */
 static float s_now[2][6][3], s_prev[2][6][3];
 static int s_bones_ok;
+static int s_owner = -1;
+static unsigned s_slot, s_epoch;
+
+static int emit_owned(void)
+{
+    unsigned slot = MEM8(0xC59865u) & 1u;
+    return s_owner >= 0 && s_owner == d2s_current() && s_slot == slot && s_epoch == d2s_slot_epoch(slot);
+}
+int d2s_fx_emit_mine(uint32_t obj_a) { return emit_owned() && s_obj[0] == obj_a; }
 
 static float rnd(void) { return (float)(int)d2s_fx_rand() * 3.0517578e-05f; }
 
@@ -69,6 +78,9 @@ void d2s_fx_emit_init(uint32_t obj_a, uint32_t obj_b, uint32_t obj_c, float scal
 {
     d2s_fx_emit_reset();
     s_obj[0] = obj_a; s_obj[1] = obj_b; s_obj[2] = obj_c;
+    s_owner = d2s_current();
+    s_slot = MEM8(0xC59865u) & 1u;
+    s_epoch = d2s_slot_epoch(s_slot);
     d2s_fx_render_flags(d2s_obj_at(obj_a), 1, 0);
     d2s_fx_render_flags(d2s_obj_at(obj_b), 1, 0);
     d2s_fx_render_flags(d2s_obj_at(obj_c), 1, 0);
@@ -156,6 +168,36 @@ int d2s_fx_emit_spawn_default(const float *pos, const float *vel, float scale)
     return 1;
 }
 
+/* 2026-12-24: Safari's two spawners, Safari_HandleParticleSpawn 0x242640 at
+ * a preset (its 0xE45DCC != 0: every use sets one) and 0x23F500 (its
+ * debris): one group A particle of `size`, `at_y` over the point; the rest
+ * of the emitter lives a frame. 0x23F500 (at_y 1) also spreads its start. */
+int d2s_fx_emit_spawn_one(const float *pos, const float *vel, float size, float at_y)
+{
+    Em *e = alloc();
+    EmP *q;
+    int i;
+    if (!e) return 0;
+    memcpy(e->pos, pos, 12);
+    memcpy(e->vel, vel, 12);
+    e->life = 100;
+    q = &e->a[0];
+    q->p[0] = at_y != 0.0f ? (rnd() - 0.5f) * 0.01f : 0.0f;
+    q->p[1] = at_y;
+    q->p[2] = at_y != 0.0f ? (rnd() - 0.5f) * 0.01f : 0.0f;
+    q->v[0] = (rnd() - 0.5f) * 0.1f;
+    q->v[1] = rnd() * 0.002f + 0.005f;
+    q->v[2] = (rnd() - 0.5f) * 0.1f;
+    q->ang = (int16_t)(d2s_fx_rand() << 1);
+    q->dang = (int16_t)((d2s_fx_rand() & 0x1Fu) + 0x20u);
+    q->size = size;
+    q->dsize = rnd() * 0.002f + 0.003f;
+    q->life = q->life0 = (int16_t)((int)d2s_fx_rand() % 0x14 + 0x3C);
+    for (i = 1; i < 4; i++) { e->a[i].size = e->a[i].dsize = 0.0f; e->a[i].life = e->a[i].life0 = 1; }
+    for (i = 0; i < 3; i++) { e->b[i].size = e->b[i].dsize = 0.0f; e->b[i].life = e->b[i].life0 = 1; e->c[i].life = e->c[i].life0 = 1; }
+    return 1;
+}
+
 static int spawn(const float *pos, const float *vel, float scale)
 {
     return s_spawn ? s_spawn(pos, vel, scale) : d2s_fx_emit_spawn_default(pos, vel, scale);
@@ -178,7 +220,7 @@ static void step_p(EmP *q, float damp, float k, float g)
 void d2s_fx_emit_update(void)
 {
     int i, n;
-    if (s_top < 0) return;
+    if (!emit_owned() || s_top < 0) return;
     n = s_top + 1;
     for (i = 0; i < n; i++) {
         Em *e = s_list[i];
@@ -233,6 +275,7 @@ void d2s_fx_emit_ground(void)
 {
     static const float vel[3] = { 0.0f, 0.002f, 0.0f };   /* 0x3B03126F */
     int f, j;
+    if (!emit_owned()) return;
     for (f = 0; f < 2; f++)
         for (j = 0; j < 6; j++) {
             int b = bone_id(j);
@@ -270,7 +313,7 @@ void d2s_fx_emit_at_fighter(int f)
     static const float vel[3] = { 0.0f, 0.002f, 0.0f };
     float p[3];
     int b = bone_id(0);
-    if (f < 0 || f > 1 || b < 0 || !d2s_fighter_shown(f)) return;
+    if (!emit_owned() || f < 0 || f > 1 || b < 0 || !d2s_fighter_shown(f)) return;
     d2s_bone_pos(f, b, p);
     spawn(p, vel, 1.0f);
 }
@@ -302,7 +345,9 @@ static void norm(float *v)
 /* 0x26E900's fade: in over the first tenth, out after 0.3 of the life */
 static float fade(const int16_t *life)
 {
-    float f = 1.0f - (float)(uint16_t)life[0] / (float)(uint16_t)life[1];
+    float f;
+    if (life[0] <= 0 || life[1] <= 0) return 0.0f;
+    f = 1.0f - (float)(uint16_t)life[0] / (float)(uint16_t)life[1];
     if (f < 0.1f) return f * 10.0f;
     if (f < 0.3f) return 1.0f;
     return 1.0f - (f - 0.3f) * 1.4285715f;
@@ -338,7 +383,7 @@ static void draw(int faded, float aa, float ab, float ac)
 {
     D2SMat saved = d2s_w, base;
     int i, j;
-    if (d2s_fx_menu_backdrop()) return;
+    if (!emit_owned() || d2s_fx_menu_backdrop()) return;
     d2s_set_blend(0x302, 0x303);
     for (i = 0; i <= s_top; i++) {
         const Em *e = s_list[i];
@@ -353,7 +398,7 @@ static void draw(int faded, float aa, float ab, float ac)
         for (j = 0; j < 7; j++) {
             const EmP *q = j < 4 ? &e->a[j] : &e->b[j - 4];
             float a;
-            if (q->life == 0) continue;
+            if (q->life <= 0 || q->life0 <= 0) continue;
             d2s_w = base;
             d2s_w_translate(q->p[0], q->p[1], q->p[2]);
             d2s_w_rot_y(d2s_yaw);
@@ -365,7 +410,7 @@ static void draw(int faded, float aa, float ab, float ac)
         }
         for (j = 0; j < 3; j++) {
             const EmS *q = &e->c[j];
-            if (q->life == 0) continue;
+            if (q->life <= 0 || q->life0 <= 0) continue;
             streak(p, q, faded ? fade(&q->life) * ac : (float)q->life / (float)q->life0);
         }
     }

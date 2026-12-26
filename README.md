@@ -244,9 +244,9 @@ controller.
   simulate CRT overscan, hiding edge artifacts such as the original 1-pixel top
   and left UI gap without affecting menus or overlays.
 - **Internal resolution**: 1x to 5x.
-- **Reflection resolution**: 1x (the Xbox's own size, default), 2x, 4x or 8x
-  sharper stage reflections such as Ice Cave's. Reflections drawn at the
-  screen's size, such as Azuchi's, follow Internal resolution.
+- **Reflection resolution**: the size of everything drawn off screen first,
+  such as shadows and stage reflections (Ice Cave's, Azuchi's): 1x (the Xbox's
+  own size, default), 2x, 4x or 8x.
 - **Movie range**: Limited (default) shows the movies as the Xbox does; Full
   gives deeper blacks and brighter whites.
 - **Performance overlay** shows frame rate and frame times.

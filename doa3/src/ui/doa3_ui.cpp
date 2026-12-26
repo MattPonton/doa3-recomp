@@ -1326,9 +1326,9 @@ void DrawDisplayScreen()
     int rs = video_get_reflection_scale();
     int ri = rs == 8 ? 3 : rs == 4 ? 2 : rs == 2 ? 1 : 0;
     if (pm::Choice("Reflection resolution", ri, kReflect, 4,
-                   "How sharp stage reflections such as Ice Cave's floor are. 1x is the Xbox's own size; "
-                   "higher is sharper and needs a faster graphics card. Reflections drawn at the screen's "
-                   "size, such as Azuchi's, follow Internal resolution instead.")) {
+                   "How sharp everything drawn off screen first is: stage reflections such as Ice Cave's floor and "
+                   "Azuchi's, shadows, and the bloom and shimmer of DOA2U's stages. 1x is the Xbox's own size; "
+                   "higher is sharper and needs a faster graphics card.")) {
         video_set_reflection_scale(1 << ri);
         g_screen_dirty = true;
     }
@@ -2019,7 +2019,7 @@ void DrawGameScreen()
     }
     /* 2.1.0.72 (Matt): Create a trace file moved to Debug > Diagnostics. */
 
-    if (pm::Action("Reset to defaults", "Pausing off, save sync off, update checks on, every dip switch off, log files off.")) {
+    if (pm::Action("Reset to defaults", "Pausing off, save sync off, update checks on, dip switches at their defaults (only bloom on), log files off.")) {
         g_pause_in_menu = false;
         SetMenuPause(false);
         doa3_save_sync_set_enabled(0);

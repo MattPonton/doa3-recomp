@@ -9,6 +9,7 @@
 int  yoz_boot(void);               /* at d2s_names_init: tables and allocations; 0 = the stage is off */
 void yoz_draw(int live);           /* the stage's frame inside DrawCurrentStage */
 int  yoz_surface(float x, float z);   /* StageSurfaceSE_Yozakura (0x1E6D30) */
+void yoz_replay(uint8_t *bytes, int play);   /* D2S_REPLAY_BYTES a frame: the blossom shower */
 
 /* The override hooks (recomp_manual.c). */
 void yoz_fx_flush(void);       /* after the frame's opaque render list (0x180730): the effects list */

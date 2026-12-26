@@ -17,14 +17,14 @@ saved. Shared functions were not re-plated; see the last section.
 | 5 Stage code: the effect inventory below | **in progress** (2026-12-08): biolab.c ported (StageFx scenery, texture animation, console blink, steam, the three ambient arc kinds, Events A / B with particles and fog flashes, shocks, tanks without refraction, extra-effect passes, footsteps); compiles; `bl_boot` returns 1. Not yet seen in game (no disc data on this machine): hand-test checklist below. Left out: E15, E18, E19, E20 (waiting for the engine's refraction / glow-rect APIs), E23 and E17's vertex wobble (cutscene 7 only), E25, E26, the screen flash | biolab.c |
 | 6 Danger walls: the electrified pillars and wall panels | visuals done (E9 / E10: the bolt shape is an approximation, see the inventory); the reaction and damage are DOA3's (rule: gameplay defers to DOA3); the danger KO done (rollback.493): DOA2U's 0x87D22C = 2 in the flashes A / B (0x172D04 / 0x173024) and the shock arcs' glow (0x173189) is `d2s_danger_ko()` (DOA3's 0x5A25DC) in `flash_draw` / `shocks_draw` (STAGE_IMPORT_GUIDE.md 27.3) | biolab.c |
 | 7 Move-dependent boundary (0x105380 Biolab case) | decided (user rule: DOA2U's data into DOA3's 0xAA8C0); **core need**: `case 0x18: *va = 0x440CB8u; *n = 1u; break;` in `move_bounds_src` (d2s.c says "none here"). Caveat: DOA2U applies the set at match level 1 only, DOA3's air-throw lists would apply it to every air throw | d2s.c `move_bounds_src` |
-| 8 Replays | done in biolab.c (`bl_replay`: Event A / B fighter bytes and the shocks, as ReplayData +0x48 / +0x44); **core need**: the k_g row must name `bl_replay` | biolab.c |
+| 8 Replays | redone 2026-12-22 (section 6): `bl_replay` keeps each record's last Event A / B, shock and tank push (serial, age, place / sources / signs) and the KO replay steps or rebuilds the effects from the played record; the k_g row names it, and the core's save now runs (d2s.c `d2s_replay_save`). Compiles; not yet seen in game | biolab.c |
 | 9 Online | off | |
 
 ---
 
 ### Core needs (biolab.c, 2026-12-08)
 
-1. `k_g` row 0x12 (d2s.c): name `bl_event` (else biolab.c polls the same edges itself), `bl_replay` (no replay of the events without it) and `bl_fog` (the fog flashes are applied from bl_draw meanwhile).
+1. Done: the `k_g` row 0x12 (d2s.c) names `bl_event`, `bl_fog` and `bl_replay`.
 2. `move_bounds_src`: `case 0x18: *va = 0x440CB8u; *n = 1u; break;` (caveat in step 7).
 3. A glow limited to a screen rect (Biolab_Glow 0x178D20: target {div 4, threshold 0.25, tfactor 1.0}, the rect of a 4.326 x 2.163 billboard at stage (9.93, 4.96, 1.51) from 0x275E70 with +-0x14 px margins, only while object 0x94's sphere is visible).
 4. The refraction / liquid family 0x27FFC0-0x281B00 as a host pass (E14 / E15 / E18 / E20).
@@ -41,7 +41,7 @@ saved. Shared functions were not re-plated; see the last section.
 5. Slam a fighter on the grating (away from the pillars): sparks, flash, fog flash, SE 189; on the plain floor: nothing.
 6. Hit a fighter into a pillar (within 3.0): bolts from the electrodes to the body for ~40 frames, SE 188, steam and ambient arcs stop while it lasts; into a wall panel: the same from the panel.
 7. Footsteps: grating vs near the pillars vs plain floor sound different.
-8. KO replay: the events fire again at the same moments; pause: everything freezes; round restart clears every effect.
+8. KO replay (section 6, "Test"): every burst, shock and tank wobble of the replayed part shows at its frame, the pieces flying as in the fight; one that started before the replay's first frame is already under way; a slowed or rewound replay moves them with the records; pause: everything freezes; round restart clears every effect.
 9. Tanks: bubbles rise in all three; a splat next to a tank wobbles its glass (height and tilt) and settles.
 10. Frame rate with both events at once; no missing fighters (the last list's budget).
 
@@ -186,7 +186,7 @@ runs in the menu scroll unless noted (section 2). Every function named here is a
 | E11 | Event A: the splat burst | `Biolab_SplatEvent_Update` 0x1796F0 -> `_Start` 0x177AD0 -> `_Spawn` 0x177A30 at bone 0: 200 burst (0x171950), 10 (0x171CB0), 60 ceiling debris (0x170E50, y 3.7, gravity 0xE1EAF4), 10 (0x171290), 50 dust (0x171460), flash 0x172BB0 / 0x172CD0 (object 0xC9), fog flash (0x16D810 -> fog 0x6EEC40 by 0xE20B18), screen flash 0x170BA0 -> shared 0x281B00, SE record **189** (0xBD) | fight only | trigger on DOA3 **Player +0x40 turning 1** (DOA2U fires it on GroundSlamType 3, which DOA3's motions never set: the Yozakura precedent); particles + fog + screen flash host-side | done: trigger on Player +0x40 turning 1 (not into a 0x14 wall); sparks, ceiling debris, motes, dust, flash sprite, fog flash, SE 189. Left out: Burst2 (0x171CB0, never drawn in DOA2U), the debris trail (0xE1AC28, never drawn), the screen flash (core need: it is the next frame's clear colour) |
 | E12 | Event B: the floor-slam burst | `Biolab_SlamEvent_Update` 0x179830 -> `_Start` 0x177DB0 -> `_Spawn` 0x177D10: 0x171950, 0x171CB0, 70 sparks y 0.6 (0x171EF0), flash 0x172ED0 / 0x172FF0, fog flash (0x16DF20 by 0xE1CBE0), SE **189** | fight only | trigger: DOA3 Player +0x62 (DOA3's GroundSlamType, set from the hit table at 0x9A6E0) == 1 / 4 over DOA2U floor 8 away from a pillar, **if** DOA3 sets those values (open question); otherwise a DOA3 ground-bound state over that floor | done: trigger on +0x62 turning 1 / 4 over surface 4; sparks, slam sparks, flash, fog flash, SE 189. Screen flash as E11 |
 | E13 | Wall event SE on 0x1F walls | `Biolab_OnWallEvent` 0x16F780 (shared 0x14A380 case 0x18, called from `ProcessWallSplatAndSlamEffects` 0x107B60 when a WallSplatState 1 splat with the impact pending hits a 0x1F / 0x20 wall with no prop): SE record **187** (0xBB) at the fighter, 0xE1D358 / 0xE1D354 (10 frames); replay `Biolab_TrackWallEventForReplay` 0x175470 / 0x16F430 | fight only | trigger on Player +0x40 turning 1 when the hit wall is a DOA2U 0x1F (host wall-type lookup, section 5) | done (ev_take: SE 187 on a splat into DOA2U 0x1F / 0x20, 10-frame guard) |
-| E14 | The tanks: glass, lights, liquid with refraction | `Biolab_DrawTank` 0x179E20 per tank (objects 0x6EECC8, liquid 0x6EECD8, scroll 0x6EECD0 via 0x16EBC0, extras 0x6EECE0): sphere test, glass `Biolab_DrawTankGlass` 0x1788A0 with lights 0x6EED50 (`Biolab_SetTankLights` 0x175BD0), **refraction / liquid pass** (shared 0x280330, 0x2811E0(callback 0x173B10), 0x2813B0 256 / 512, 0x2807F0, 0x281370, 0x280F80, 0x281400), fog override 0x6EEC60 (end lerp 0x6EEC88..0x6EEC8C), deferred render states 0x6EF85C, DrawEffectObject, inner draw 0x16F050 / 0x16FCC0; Lifecycle: post-fx shaders 0x273F80, liquid setup 0x27FFC0(slot, 0x6EEB60) | fight + scroll | **largest item**: a host port of the 0x27FFC0-0x281B00 liquid / refraction family (render to a target, sample it through the liquid), registered with `nv2a_scaled_target` like d2s_mirror.c targets | partial: glass 0x38 at the tank matrices (static initialiser 0x342B30 read from its PUSH immediates), liquid under the tank fog (end lerped by the flashes), front object; no refraction (core / host need: the 0x27FFC0 family), no deferred render states 0x6EF85C |
+| E14 | The tanks: glass, lights, liquid with refraction | `Biolab_DrawTank` 0x179E20 per tank (objects 0x6EECC8, liquid 0x6EECD8, scroll 0x6EECD0 via 0x16EBC0, extras 0x6EECE0): sphere test, glass `Biolab_DrawTankGlass` 0x1788A0 with lights 0x6EED50 (`Biolab_SetTankLights` 0x175BD0), **refraction / liquid pass** (shared 0x280330, 0x2811E0(callback 0x173B10), 0x2813B0 256 / 512, 0x2807F0, 0x281370, 0x280F80, 0x281400), fog override 0x6EEC60 (end lerp 0x6EEC88..0x6EEC8C), deferred render states 0x6EF85C, DrawEffectObject, inner draw 0x16F050 / 0x16FCC0; Lifecycle: post-fx shaders 0x273F80, liquid setup 0x27FFC0(slot, 0x6EEB60) | fight + scroll | **largest item**: a host port of the 0x27FFC0-0x281B00 liquid / refraction family (render to a target, sample it through the liquid), its target scaled by Reflection resolution as any guest target (guide section 29) | partial: glass 0x38 at the tank matrices (static initialiser 0x342B30 read from its PUSH immediates), liquid under the tank fog (end lerped by the flashes), front object; no refraction (core / host need: the 0x27FFC0 family), no deferred render states 0x6EF85C |
 | E15 | Tank water surface | `Biolab_TankWater_Update` 0x1746B0 / `_Step` 0x16EC90 (11 x 11 wave, grid 0x6EECE8, constants from initialisers 0x342DF0-0x343058, a drop every 3 frames), links `Biolab_TankWater_BuildLinks` 0x174110 (objects 0x16 / 0x13), VB write 0x16EDF0 | fight + scroll | biolab.c, writes the objects' vertex buffers (DOA3 VB lock) | left out (with E14's refraction) |
 | E16 | Tank bubbles | `Biolab_TankBubbles_Update` 0x178A70 / `_Step` 0x174B70 (12 per tank) | fight + scroll | biolab.c particles | done (bubbles_*: 12 a tank from the vents 0x6EED08, point sprites with 0x6EECEC's parameters, texture 0) |
 | E17 | Tank wobble on a splat | `Biolab_TankWobble_Update` 0x174E10 / `_Step` 0x16F2C0: spring when a fighter with WallSplatState 1 is within 1.0 (xz) of a tank; VB writes 0x16F940 / 0x16FAC0 via 0x16FB70 | fight only | trigger on Player +0x40 == 1 within 1.0 of a tank | done for fights (wobble_*: the glass's height and X / Z tilt springs, kicked by Player +0x40 == 1 within 1.0; replayed via byte 2). The vertex-buffer wobble 0x16FB70 runs only in cutscene 7 (the occupant scene): left out with E26 |
@@ -299,35 +299,86 @@ have **no set** on Biolab.
 
 ## 6. Replays
 
-DOA2U records Biolab's stage events in `ReplayData` and plays them back through
-`Stage_IsReplayPlayback` 0x18E360 and the replay pointer 0x8A7EDC:
+### 6.1 DOA2U (Ghidra, DOA2.xbe)
 
-* +0x44: the pillar arcs (E9);
-* +0x46: the panel arcs (E10);
-* +0x48: Events A (bits 0-1) and B (bits 2-3);
-* +0x49: the wall event SE (E13);
-* +0x4A: the tank wobbles (bits 0-2).
+Each ReplayData record keeps Biolab's one-shot effects as "started lately" flags:
 
-The same bytes go to the net state (0xE1CB78, 0xE1CB7D, 0xE1D350).
+* +0x44 / +0x46: the shocked fighters, pillars / wall panels (`Biolab_FlagShockedFighters`
+  0x1729D0 from 0x178010 / 0x178660): 1 while flagged or within 3 frames of the 40-frame start;
+* +0x48: Events A (bits 0-1) and B (bits 2-3): the fighter while the event is 0-3 frames old,
+  else 2 (`Biolab_SplatEvent_Start` 0x177AD0, `SlamEvent_Start` 0x177DB0);
+* +0x49: the wall event SE's fighter (`Biolab_TrackWallEventForReplay` 0x175470 -> 0x16F430);
+* +0x4A: the tanks kicked within 5 frames (bits 0-2, `Biolab_TankWobble_Update` 0x174E10).
 
-DOA3 replays re-run the fight (rule 10). Every Biolab trigger the port uses is derived
-each frame from fighter state that a re-run reproduces: Player +0x40, the position, and
-the converted walls and floor. The events therefore fire again on their own, and the
-replay bytes are not needed.
+The same bytes go to the net state (0xE1CB78, 0xE1CB7D, 0xE1D350). Played forwards
+(g_pReplayPlayedRecord 0x8A7EDC), each fires again on its recorded fighter / tank when its
+own timer says more than 4 frames since its last start. Played backwards
+(g_bReplayPlayingBackwards 0x8A7ED4; `Stage_IsReplayPlayback` 0x18E360 returns 1 only
+then) nothing fires and the reset blocks clear every effect each frame: the same blocks
+as on StageWork +0x87 (without g_bReplayPlayJumped 0x8A7BE1) and a replay jump
+(0x8A7BE1): 0x177AD0 / 0x177DB0 (timers, flashes, bursts, debris, sparks, SE emitter 0x104),
+0x17A510 (shock pools 0xE1D3C0, light timers, `Biolab_ResetOnRestart` 0x1732A0, SEs
+0x400C-0x400E), 0x175470 (emitter 0x100). The replay's start raises +0x87 (as INTRO,
+ResetStageFrameFlags 0x14C280), so the replay starts from a reset stage.
 
-What must reset at the replay start or a new round (DOA2U does this on StageWork +0x87 or
-a replay start in UpdateAndDraw, and in `Biolab_ResetOnRestart` 0x1732A0):
+### 6.2 The port (biolab.c, 2026-12-22)
 
-* every particle and arc pool;
-* the flashes and fog lerps;
-* the wobble springs;
-* the busy flag;
-* the blink timer;
-* stop SEs 0x400C-0x400E.
+DOA3 replays recorded frames (STAGE_SELECTION_AND_REPLAY.md 5.1); the core keeps
+`D2S_REPLAY_BYTES` (32) a record for the stage (`d2s_replay_save` after the stage's update,
+`d2s_replay_load` after ReplayPlayFrame) and raises the stage's round reset at the replay's
+first played frame (DOA2U's +0x87). DOA3's replay plays a record twice when slowed, and
+runs backwards. So instead of DOA2U's "started lately" flags each record keeps the effects'
+last start, and the played record gives the state:
 
-Use the d2s reset point (the first live frame after SetupFloorAndWalls) and DOA3's replay
-start. The randomness (arcs, drops, one-shots) need not match the original fight. If an
-exact replay matters, seed the host RNG at the round start.
+* the fight (`events_live`, `shocks_live`, `wobble_live`, after `rec_tick`): the triggers as
+  before; a start gets the next serial; Event A / B spawn at bone 0 rounded to mm and draw
+  their pieces from their own random stream (`ev_seed`: kind, serial, place), the shocks
+  theirs (kind, serial, sources), so a spawn made again throws the same pieces;
+* the KO replay (`replay_apply` in `bl_draw`, once a record): a record played again changes
+  nothing (the effects move with the records, not the draws); a record 1-8 frames on steps
+  the shown state that many frames (`events_frame`, `shocks_frame`, `wobble_frame`), the
+  start that happened between at its frame; anything else (the replay's first record, a
+  rewind, a jump, a start missed) rebuilds: the group cleared, each effect still going
+  (A / B under 200 frames old, shocks under 64, tanks under 255) started again and stepped
+  on to its age, the older first (A and B share the sparks and the gravity; the two fighters'
+  shocks share the bolts). A burst that began before the replay's first frame is thus
+  shown under way, not fired again. No live detection runs in the replay; nothing is
+  written to the fighters.
+* Stage SEs: DOA3 plays none in its replay (0x596AA5; the core suppresses them), so the
+  spawns skip theirs there and the wall SE (+0x49) is not kept.
+* The record's first frame arrives before the replay's reset runs (the reset is taken in the
+  draw): `stage_init` keeps the fed record, `replay_apply` uses it right after.
+
+Record bytes: 0 = 1 written; Event A: 1 serial, 2 fighter, 3 frames since (saturating at
+255), 4-9 place (int16 mm x, y, z); Event B: 10-18 the same; 19-21 / 22-24 fighter 0 / 1's
+shock: serial, frames since, sources (`shock_geo`: set | pillar << 1 | first << 2 | second
+<< 5); 25-27 the tanks' serial (5 bits) << 3 | push signs; 28-30 their frames since; 31 the
+round's frame (mod 256).
+
+Approximations (rebuilds only; a replay played straight on is exact): a rebuilt shock's light
+sits at the fighter's bone 0 of the rebuild frame; a tank pushed again while still swinging
+swings from its last push alone, and one pushed more than 255 frames before is at rest (its
+X tilt would be ~1 degree); the pieces' glow flicker and object picks are drawn anew.
+
+What resets at a new round: `stage_init` (d2s reset point) clears every pool, the flashes and
+fog lerps, the springs, the busy flag, the blink and the records' starts.
+
+### 6.3 Test
+
+1. Fight on Biolab (testing build: `DOA3_YOZAKURA_STORY` / `d2s_test()` logs
+   `[BIOLAB] replay record frame ...`). In the last ~4 s before the KO: splat the opponent
+   into a plain wall (Event A: flash, sparks, ceiling debris, dust, white fog), slam them on
+   the grating away from the pillars (Event B), knock them into a pillar or a wall panel
+   (shock bolts), and splat them next to a tank (the glass wobbles). Then KO.
+2. KO replay: each effect appears at the frame it did in the fight, at the same place, the
+   sparks flying the same way; nothing fires twice while the replay plays slowed at its
+   start; an effect started just before the replay's first frame is already under way at
+   that frame (not missing, not restarted); the tank wobble and the fog flash follow the
+   replay's speed.
+3. Hold rewind during the replay: the effects run back with it (rebuilt each frame), no
+   leftovers, no burst firing again; let go: they play on.
+4. Next round: the stage is clean (no leftover pieces, bolts or wobble); the live effects
+   still fire as before (SEs 187-189 heard in the fight, none in the replay).
 
 ---
 
@@ -454,3 +505,11 @@ These were not re-plated (shared). Suggested notes for their plates:
   (irrelevant to DOA3).
 * **Data**: 0x440CB8 (Biolab's boundary set) and 0x63FC38 (its flyby list) were not
   commented, to avoid clobbering shared tables.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None ported. The tanks' refraction (0x2811E0 family) is left out; when it is ported, its target must follow the rule.
+* **Bloom**: DOA2U's {div 4, threshold 0.25, TFACTOR 1.0} inside a screen rect (0x178D20, only while object 0x94 shows). **Not ported yet**: the shared core now has what it needs (`d2s_fx_glow_screen_rect` / `d2s_fx_glow_rect`), `bl_late` does not call it.

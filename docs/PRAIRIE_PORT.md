@@ -212,7 +212,7 @@ Heights are over the ground along the wall (the guide's method, 9 samples here).
 | 4 | matrices | 0xE397E0 = world + (0, 1, 0); 0xE39320 = billboard | | d2s |
 | 5 | draw budget 0x116AC0 (shared) | < 0x385 / < 0x259 sets 0xE3AFCC / 0xE3AFCD (morph trees, UV scrolls) | | shared helper |
 | 6 | `Prairie_ProcessWind` 0x20E280 | wind, 0x26BB80 (shared; Yozakura ported it) | | shared |
-| 7 | `Prairie_ApplyAreaRenderMode` 0x20D590 | FUN_000622F0(0, 3, 0) on areas 0/1, (1, 3, 0) on 2-5 | | check 0x622F0 (a global render mode) |
+| 7 | `Prairie_ApplyAreaRenderMode` 0x20D590 | FUN_000622F0(0, 3, 0) on areas 0/1, (1, 3, 0) on 2-5 | | 0x622F0 (on, frames, 0) fades the fighters' shadows (0x854DA8, read by 0x62520; found for Safari, `shadows_frame` in safari.c) |
 | 8 | `Prairie_ProcessOccluderFades` 0x214960 | 23 fade groups (0x7768E4) from the PVX volumes (section 7) with 0x14B400 / 0x14B4D0 / 0x14B5E0 (shared floor-type / occluder-line / near-plane tests); camera state 6 makes all opaque. 0x214A0A is a mis-split fragment of it. During the other fighter's jump, area 3 holds groups 6 / 0xD (from area 0) or 0xB / 0xC (from area 1) at 1 | all | prairie.c (the PVX section from the dat) |
 | 9 | `Prairie_ProcessAnimations` 0x216870 | `Prairie_ProcessSoundTriggers` 0x2166E0 (records 211-220; the Bass throw 0x178 on floor 8 / area 4 triggers 219); `Prairie_RecordFootBones` 0x212F00 (10-frame foot-bone history 0xE3A2E0); UV scrolls 0x286620 (shared) on objects 300 / 0x130 / 0x134 and 0x138-0x15C when 0xE3AEBC == 0 and 0xE3AFCD; chain objects `Prairie_ProcessChainObjects` 0x20D660 (lists 0x77B3A8 by area); morph trees `Prairie_ProcessMorphTrees` 0x2147C0 (3 objects, state machine 0x77B4F8, `ApplyMorphBlock`) | all | prairie.c; UV scroll and chains shared; morph needs host work |
 | 10 | `Prairie_ProcessPropFades` 0x214550 | the props' camera fades (`Prairie_FadePropsByCamera` 0x213D30; cutscene 6 special case) | 0, 1 | prairie.c |
@@ -452,6 +452,14 @@ six ground setups are `Prairie_ApplyGroundArea0`-`5`). 14 plates end "doa3-recom
 * The four grass functions 0x2121A0 / 0x2125F0 / 0x212A60 / 0x212CB0, the clod spawners
   0x213130 / 0x213550 / 0x213AE0, the dust trio 0x20F7E0 / 0x20F840 / 0x20F8F0 and
   0x20D990 were not split into update and draw roles, so they are unnamed.
-* FUN_000622F0 (the render mode of 4.2 #7) was not identified.
+* FUN_000622F0 (4.2 #7) is the fighters' shadow fade (on, frames, 0): off on areas 0 / 1, on elsewhere, over 3 frames.
 * Which fighters ids 4 and 0x11 are in the shot table. 0x11 is Tengu (Miyama notes); the
   enum was not readable over HTTP.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None.
+* **Bloom**: none in DOA2U.

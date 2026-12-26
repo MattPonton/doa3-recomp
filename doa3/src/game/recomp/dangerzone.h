@@ -11,11 +11,9 @@
 int  dz_boot(void);                 /* at d2s_names_init: tables and allocations; 0 = the stage is off */
 void dz_draw(int live);             /* the stage's frame inside DrawCurrentStage */
 int  dz_surface(float x, float z);  /* DOA2U's footstep surface (StageSurfaceSE_*) */
-/* For k_g's fog / fighter_lights / late / replay fields (not wired yet:
- * dz_draw draws the late effects itself until dz_late is called). */
+/* For k_g's fog / fighter_lights / replay fields. */
 const uint32_t *dz_fog(void);                 /* the fog now (8 dwords), NULL: the table's */
 const uint32_t *dz_fighter_lights(int win);   /* the fighters' 4 descs (22 dwords each) */
-void dz_late(void);                           /* extra effects 3 and 5: panel lights, explosion, lens flare */
-void dz_replay(uint8_t *bytes, int play);     /* D2S_REPLAY_BYTES a frame */
+void dz_replay(uint8_t *bytes, int play);     /* D2S_REPLAY_BYTES a frame: 0 save (after the update), 1 the played record (kept for dz_draw) */
 
 #endif

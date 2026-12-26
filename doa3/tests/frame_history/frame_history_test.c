@@ -17,6 +17,7 @@ static struct {
     ID3D11RenderTargetView *default_rtv;
 } g_device_state;
 static int g_off_active;
+void d3d8_post_glow_frame_end(void) {}   /* the bloom's end of frame, not under test */
 #include "frame_history_impl.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "Failed at line %d: %s\n", __LINE__, #c); exit(1); } } while (0)

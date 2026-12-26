@@ -198,7 +198,7 @@ for 0-1), ApplyKokuAnAreaReverb 0x1EACB0, 0x1EA710 again, and extra effects 0
 | Deformable snow (courtyard): feet and bodies press prints, the snow piles a little around them | the shared deformable ground ProcessDeformGroundFrame 0x273CB0 (0x271E20-0x273CB0), config g_dwKokuAnDeformConfig 0x752560 (objects 185, 420), CreateDeformGround 0x272FB0 in the load hook 0x1EAB80, StartDeformGroundRound 0x273C40 in Init | done: d2s_deform.c (shared, for White Storm / Miyama winter / Island later); DOA3's shadows put onto the snow (below) |
 | Snow spray: fighters' landings, falls, slides and hits kick up clumps (types 0-2, drawn as objects), streaks (3, 4) and puffs (5+), lit by distance to two points | shared system 0x26F290-0x271E00: Koku An's setup 0x1EAA20 (0x2717A0, config 0x752590, mode 0), emit logic 0x270040 -> 0x26F920, motion 0x26FD40, matrices 0x26F350 (callbacks 0x26F520 / 0x26F5C0 / 0x26F680), draw 0x2718E0 (object 0x188, textures 0x1D / 0x23 / 0x24, vertex shader 0x7AE224) in DrawKokuAnParticles | done: kokuan.c spray_* (EmitFighterSnowSpray 0x270040 on DOA3's bones and Player bytes: +0x2E move with DOA2U's common move numbers, +0x33 state, +0x4B MountState, +0x40 splat; SpawnSnowSprayGroup, MoveSnowSprayParticles; clumps 509-511 as stage objects; streaks and puffs as point sprites lit by DOA2U's two-point distance terms, size from a unit quad because DOA3's copy of object 0x188 is empty). Left out: the close-up-camera ring (type block 7) and four DOA2U characters' special-move dust (DOA2U move lists) |
 | Fighter lights by area | ApplyKokuAnLightSet sets 0-2: walkway 0x751490 (win pose / menu 0x7515F0), courtyard 0x751750 / 0x7518B0 | done (the core's fighter-light proxy takes the stage's own, GuestStage.fighter_lights) |
-| Replay / net sync | SyncKokuAnPanelStates 0x1EB0D0, SyncKokuAnPropState 0x1EF8D0 | not needed offline (DOA3's replays re-run the fight) |
+| Replay / net sync | SyncKokuAnPanelStates 0x1EB0D0, SyncKokuAnPropState 0x1EF8D0, ProcessKokuAnAreaState 0x1EE850 (+0x44 area), the +0x87 reset at the replay's start | done 2026-12-22: kokuan.c `nk_replay` / `replay_apply` (panels' bits, pending break, snowman hit / broken, random state; the snowman's break rebuilt from its recorded random state, steps and push), the area from DOA3's tier byte, the core's reset at the replay's start; break detection and the fall edges off in replays. DOA3's replays play recorded frames (they do not re-run the fight). Net sync: not needed offline. Flake replays (0x1E9920 / 0x1ECAF0): ambient, not ported |
 
 ### Findings
 
@@ -332,3 +332,11 @@ for 0-1), ApplyKokuAnAreaReverb 0x1EACB0, 0x1EA710 again, and extra effects 0
   leaves the decision to DOA3 and overrides only the tier switch's ground (0xA8510).
   DOA3's camera +0xABD is the update mode (0x26DD0 passes it to 0x28170), not a distance
   flag: left at 0 the eye was rebuilt from stale angles.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * The walkway floor's mirror target, 512 x 256.
+* **Bloom**: none in DOA2U.

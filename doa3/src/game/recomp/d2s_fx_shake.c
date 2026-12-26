@@ -146,14 +146,14 @@ void d2s_fx_shake_step(void)
         } else effect_clear();
     }
     if (s.effect > 0x1C || s.effect < 0) effect_clear();
-    if (s.table && doa2u_xbe_u32(s.table) == 0xFFFFu) {
-        if (!s.loops) { s.table = 0; s.rotated = 0; s.effect = 0; s.loops = 0; s.idx = 0; }
+    if (s.table && (!doa2u_xbe_at(s.table, 4) || doa2u_xbe_u32(s.table) == 0xFFFFu)) {
+        if (!s.loops || !doa2u_xbe_at(s.table_start, 4)) { s.table = 0; s.rotated = 0; s.effect = 0; s.loops = 0; s.idx = 0; }
         else s.table = s.table_start;
     }
     for (k = 0; k < 6; k++) {
         Channel *c = &s.ch[k];
         if (!c->active) continue;
-        if (c->duration < ++c->elapsed) { c->active = 0; continue; }
+        if (c->duration <= 0 || c->period <= 0 || c->duration < ++c->elapsed) { c->active = 0; continue; }
         c->phase += (int)((1.0f / (float)c->period) * 360.0f * 182.04445f);
         if (c->phase > 0xFFFF) {
             float r = c->randomness > 1.0f ? 1.0f : c->randomness < 0.0f ? 0.0f : c->randomness;
@@ -178,7 +178,7 @@ int d2s_fx_shake_pose(float eye[3], float target[3], float *roll, float *fov)
      * (x += cos a, z -= sin a), here from the view's direction */
     float cy = len > 1e-6f ? dz / len : 1.0f, sy = len > 1e-6f ? dx / len : 0.0f;
     int moved = 0, k;
-    if (s.table) {
+    if (s.table && doa2u_xbe_at(s.table, 4)) {
         int v = (int)doa2u_xbe_u32(s.table);
         float o = (float)v * 0.0001f;
         if (o != 0.0f) {
@@ -192,7 +192,7 @@ int d2s_fx_shake_pose(float eye[3], float target[3], float *roll, float *fov)
     for (k = 0; k < 6; k++) {
         const Channel *c = &s.ch[k];
         float t, a, *p;
-        if (!c->active) continue;
+        if (!c->active || c->duration <= 0) continue;
         t = (float)c->phase * 1.5258789e-05f;
         if (t > 1.0f) t = 1.0f; else if (t < 0.0f) t = 0.0f;
         a = ((c->scale - c->prev_scale) * t + c->prev_scale) * d2s_fx_sin16(c->phase) * c->amp *

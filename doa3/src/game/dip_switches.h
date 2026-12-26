@@ -1,7 +1,8 @@
 /**
  * Dip switches: quality-of-life toggles for the game itself (fixes for
  * original-game limitations and bugs). Every switch defaults to off, so with
- * none set the game behaves exactly as it does on hardware. Persisted in the
+ * none set the game behaves exactly as it does on hardware; only the DOA2U
+ * stages' bloom, DOA2U's own effect, defaults to on (dip_default). Persisted in the
  * [DipSwitches] section of doa3_settings.ini.
  */
 #ifndef DOA3_DIP_SWITCHES_H
@@ -29,6 +30,8 @@ typedef enum {             /* in General tab display order (1.0.0) */
                              * spans; finished or not), one switch for all (it replaces
                              * the per-stage switches of rollback.480-488); needs
                              * datahdd.afs imported; always off in netplay */
+    DIP_2U_BLOOM,           /* 2026-12-23: the DOA2U stages' bloom (d3d8_post_glow.c), on by
+                             * default as DOA2U has it; the picture only */
     DIP_COUNT
 } dip_switch;
 
@@ -44,7 +47,7 @@ int  dip_get(dip_switch d);           /* loads the ini on first use */
 int  dip_get_own(dip_switch d);       /* rollback.149: the player's own setting, also in netplay */
 int  dip_hidden(dip_switch d);        /* always-on fix: not listed, not saved (1.0.0) */
 void dip_set(dip_switch d, int on);   /* takes effect immediately */
-void dip_reset(void);                 /* all off */
+void dip_reset(void);                 /* the defaults */
 int  dip_save(void);                  /* non-zero on success */
 
 #ifdef __cplusplus

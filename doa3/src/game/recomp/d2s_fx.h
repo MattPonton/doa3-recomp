@@ -146,6 +146,7 @@ void d2s_fx_render_flags(uint32_t obj, int mode, int alpha);
  * frames late (d2s_fx_wind_at). An explosion (d2s_fx_wind_blast) adds a
  * radial push for 30 frames. */
 void d2s_fx_wind_reset(unsigned doa2u_stage);   /* FUN_0026B300: the stage's block (FUN_0026B130) */
+int  d2s_fx_wind_mine(unsigned doa2u_stage);    /* wind configured for this stage and current imported stage */
 void d2s_fx_wind_set_block(uint32_t xbe_block); /* FUN_0026B130 on another block (0: no wind) */
 void d2s_fx_wind_step(int paused, int win_pose);/* FUN_0026B810, once a live frame */
 /* FUN_0026BB80(out, delay, pos): the wind `delay` frames ago (0..63) plus
@@ -235,8 +236,9 @@ void d2s_fx_sfx_update_b(D2SFx *s, int cut, int cam_index, const D2SMat *stage, 
  * begin and end go to this list rather than the frame's last list
  * (0xAD8A78, about 520 objects); run draws it (DOA3's 0x180730) and empties
  * it. Room: 0x400 bytes an object. */
-typedef struct D2SFxList { uint32_t base, size, end, saved; int open; } D2SFxList;
+typedef struct D2SFxList { uint32_t base, size, end, saved; unsigned frame; int open; } D2SFxList;
 int  d2s_fx_list_create(D2SFxList *l, unsigned objects);
+void d2s_fx_list_reset(D2SFxList *l);
 void d2s_fx_list_begin(D2SFxList *l);
 void d2s_fx_list_end(D2SFxList *l);
 int  d2s_fx_list_room(const D2SFxList *l);   /* room for one more object */
@@ -324,6 +326,8 @@ void d2s_fx_flare_draw(D2SFxFlare *f, float strength);      /* FUN_00276EE0 (par
  * height (x, z) -> ST0 (DOA2U 0xE650A4, DOA3 0x9BF5AC), low-cell test
  * (x, z) -> EAX (0xE650F0, 0x9BF5F0), floor test (0xE613F0, 0x9BB900). */
 void d2s_fx_water_init(uint32_t height_va, uint32_t low_va, uint32_t floor_va);   /* a load */
+int  d2s_fx_water_mine(int stage);   /* water callbacks belong to this stage (not clobbered by another) */
+void d2s_fx_water_disown(void);      /* called when another stage (including DOA3's own) sets up */
 void d2s_fx_water_reset(void);    /* a round */
 void d2s_fx_water_update(void);   /* a live frame: the bone rings + the module */
 void d2s_fx_water_draw(void);     /* crowns 0xE5740, droplets 0xE66D0 (their default case) */
@@ -343,6 +347,7 @@ typedef struct D2SFxShimmer {
     uint32_t key;                   /* the target's data: the host target's key */
     float su, du, sv, dv, tu, tv;   /* DOA2U +8 .. +0x1C: noise scroll, its speed, its tiling */
     int nw, nh, amp, id, ok;
+    int tw, th;                 /* the target's size on the Xbox (params 1 / 2) */
 } D2SFxShimmer;
 int  d2s_fx_shimmer_create(D2SFxShimmer *s, uint32_t xbe_params);   /* FUN_0027AE50 + FUN_0027AED0 */
 void d2s_fx_shimmer_speed(D2SFxShimmer *s, float du, float dv);     /* FUN_0027AD70 */
@@ -379,10 +384,12 @@ uint32_t d2s_fx_morph_key(const D2SFxMorph *m, int k);      /* the block's key k
 typedef int (*D2SFxEmitFilter)(const float *pos);
 typedef int (*D2SFxEmitSpawn)(const float *pos, const float *vel, float scale);
 void d2s_fx_emit_init(uint32_t obj_a, uint32_t obj_b, uint32_t obj_c, float scale);   /* FUN_0026F1D0 */
+int  d2s_fx_emit_mine(uint32_t obj_a);              /* emitter pool belongs to the current stage/slot/load */
 void d2s_fx_emit_reset(void);                       /* FUN_0026D7D0 */
 void d2s_fx_emit_set_filter(D2SFxEmitFilter fn);    /* 0xE5B540 (NULL: 0x26F190) */
 void d2s_fx_emit_set_spawner(D2SFxEmitSpawn fn);    /* FUN_0026E8E0 (NULL: 0x26D870) */
 int  d2s_fx_emit_spawn_default(const float *pos, const float *vel, float scale);   /* FUN_0026D870 */
+int  d2s_fx_emit_spawn_one(const float *pos, const float *vel, float size, float at_y);   /* Safari's 0x242640 / 0x23F500: one big puff, 100 frames */
 void d2s_fx_emit_ground(void);                      /* FUN_0026EF50, a live frame */
 void d2s_fx_emit_at_fighter(int f);                 /* FUN_0026E850 */
 void d2s_fx_emit_update(void);                      /* FUN_0026DD60, a live frame */
@@ -409,6 +416,13 @@ typedef struct D2SFxMotion {
     int32_t blend_len, blend, next_start;                           /* +0x70 */
 } D2SFxMotion;
 typedef float (*D2SFxMotionAlpha)(uint32_t obj_id);
+/* the parts handed to fn at d2s_w instead of drawn (a mirror's scene into
+ * its own list); NULL: drawn */
+void d2s_fx_motion_sink(void (*fn)(uint32_t obj_id, float a));
+/* The skinned pieces' room this frame: `size` bytes at `off` of the drawn
+ * slot's scratch (d2s_slot_scratch), used round and round. Without it (size 0)
+ * or past it they are drawn rigid with their part. */
+void d2s_fx_motion_joint_room(uint32_t off, uint32_t size);
 void d2s_fx_motion_start(D2SFxMotion *p, uint32_t mot, int32_t frame, const int16_t *loop,
                          int32_t loops, int32_t bones, uint32_t children, int32_t id);          /* FUN_000E1820 */
 void d2s_fx_motion_blend(D2SFxMotion *p, uint32_t mot, int32_t frame, const int16_t *loop,
@@ -432,6 +446,7 @@ void d2s_fx_motion_draw_herd(D2SFxMotion *const *ps, int n, uint32_t offsets, co
  * (0x2718D0); in the stage's draw: draw (0x26F350 + 0x26F720). */
 typedef int (*D2SFxSprayFloor)(int floor_type);
 int  d2s_fx_spray_create(int mode, uint32_t xbe_config, D2SFxSprayFloor floor, int island);   /* CreateSnowSprayPool 0x2717A0 */
+int  d2s_fx_spray_mine(uint32_t xbe_config);        /* spray pool belongs to the current stage/slot/load */
 void d2s_fx_spray_clear(void);                      /* ClearSnowSprayPool 0x26F290 (a round) */
 void d2s_fx_spray_emit(int blk, const float *pos, const float *dir, int kind, float scale);   /* SpawnSnowSprayGroup 0x26F920 */
 void d2s_fx_spray_frame(void);                      /* ProcessSnowSprayFrame 0x2718D0 */
@@ -441,7 +456,7 @@ int  d2s_fx_spray_live(void);                       /* particles alive (testing)
 /* ── glow (Yozakura 3, Cyclotron 5) ─────────────────────────────────────
  * DOA2U's ApplyStageGlow (0x2761C0 {div, div, threshold, tfactor} /
  * 0x276830): asks the host for its pass (NOP marker 0xAE, d3d8_post_glow.c)
- * with the target's divisor (the frame's 480 lines / div). */
+ * with the target's divisor (the Xbox's 1440 x 480 frame / div). */
 void d2s_fx_glow(float threshold, float tfactor, unsigned div);
 /* 0x275E70: a billboard's screen rectangle (DOA2U's 1/16 px of 640x480,
  * widened by 20 px): corners (+-w, +-h/2) at (x, y, z) facing the camera;

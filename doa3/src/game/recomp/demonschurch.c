@@ -180,7 +180,9 @@ static void put(uint32_t id, float a)   /* DrawOpaqueObject / DrawObjectEx(0x400
     if (a >= 1.0f) d2s_draw_opaque(id);
     else d2s_draw_alpha(id, a);
 }
-static void ex700(uint32_t id, float a) { put(id, a); }   /* DrawObjectEx(.., 0x700, a) */
+static void dc_sky(void);
+static void dc2_fx1(void);
+static void ex700(uint32_t id, float a) { if (id < 0x280u) d2s_draw_ex(id, 0x700, a); }   /* DrawObjectEx(.., 0x700, a) */
 static void additive_on(void) { d2s_set_blend(0x302, 1); }
 static void additive_off(void) { d2s_set_blend(0x302, 0x303); }
 static void lights_set(uint32_t va)
@@ -338,7 +340,7 @@ static void up_fades(int live)
     if (!live || !sec) return;
     n = MEM32(sec + 0x10u);
     for (p = 0; p < 2; p++) {
-        memcpy(fp[p], (const void *)XBOX_PTR(P_REC(p) + 4u), 12);
+        d2s_bone_pos(p, 0, fp[p]);   /* the hips (DOA2U's bone 0) */
         use[p] = d2s_fighter_shown(p) && doa2u_stage_floor_type(S_UP, 0, fp[p][0], fp[p][2]) <= 14;
     }
     for (i = 0; i < N_FADES; i++) {
@@ -939,6 +941,7 @@ static void up_round(void)
     unsigned i;
     s_up.bell_hit = 2; s_up.bell_count = 0; s_up.rail = 2; s_up.rail2 = 2;
     s_up.thrown[0] = s_up.thrown[1] = -1;
+    s_up_last33[0] = s_up_last33[1] = 0;
     clock_read();
     for (i = 0; i < sizeof k_fades / sizeof k_fades[0]; i++) s_up.fade[k_fades[i]].a = 1.0f;
     flocks_init();
@@ -984,11 +987,12 @@ int dc_boot(void)
 void dc_draw(int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
-    int f, fight = d2s_live_fight();
+    int f, fight = d2s_live_fight(), rs;
     if (!xpr || !s_up.ready) return;
     if (d2s_take_load(S_UP)) s_up.last_xpr = 0;   /* rollback.490: loaded again at the same address */
+    rs = d2s_take_reset(S_UP);
     if (xpr != s_up.last_xpr) { s_up.last_xpr = xpr; up_load(); up_round(); s_tier.pending = 0; }
-    else if (d2s_take_reset(S_UP)) {
+    else if (rs && !d2s_replay()) {
         /* a round on the upper after a fall: DOA2U's bell reset stops the
          * lower's sounds (0x22C160) */
         if (s_tier.last == 1) d2s_se_stop_all();
@@ -1053,20 +1057,23 @@ void dc_draw(int live)
     put(0x70, up_fade(6));
     put(0x6F, up_fade(0));
     ropes_draw();
+    d2s_extra_effect(1, dc_sky);
+    d2s_extra_effect(3, dc_sky);
     if (live) up_wall_hit_se();
     d2s_pop_matrix();
     s_tier.last = 0;
 }
 
-/* extra effects 1 / 3 (the sky twice, then the glow: ApplyStageGlow(1)
- * with Init's target {4, 4, 0.3, 0.75}) and 5 (the lens flare) */
+/* extra effects 1 / 3 (the sky twice, d2s_extra_effect; until 2026-12-23
+ * queued by dc_late, after the last list had run: never drawn), the glow
+ * (ApplyStageGlow(1) with Init's target {4, 4, 0.3, 0.75}) and 5 (the lens
+ * flare) */
+static void dc_sky(void) { d2s_push_matrix(); stage_matrix(); sky_draw(); d2s_pop_matrix(); }
 void dc_late(void)
 {
     if (!s_up.ready || d2s_current() != S_UP) return;
     d2s_push_matrix();
     stage_matrix();
-    sky_draw();
-    sky_draw();
     d2s_fx_glow(0.3f, 0.75f, 4u);
     if (s_up.flare_ok) {
         at_stage();
@@ -1174,6 +1181,7 @@ static void rumble_frame(void)
 {
     uint32_t se = eax, ss = esi, sd = edx;
     int f;
+    if (d2s_replay() || MEM8(A_PAUSED) == 1) return;
     for (f = 0; f < 2; f++) {
         uint32_t p = s_rumble[f].p;
         if (!p) continue;
@@ -1184,7 +1192,7 @@ static void rumble_frame(void)
             int16_t d;
             s_rumble[f].p += 6u;
             d = xs16(s_rumble[f].p);
-            if (d == 0 || d == -1) s_rumble[f].p = 0;   /* the end (a loop: none of these) */
+            if (d <= 0) s_rumble[f].p = 0;   /* the end (a loop: none of these) */
             else s_rumble[f].left += d;
         }
     }
@@ -1329,7 +1337,7 @@ static void lo_fades(int live)
     if (!sec) return;
     n = MEM32(sec + 0x10u);
     for (p = 0; p < 2; p++) {
-        memcpy(fp[p], (const void *)XBOX_PTR(P_REC(p) + 4u), 12);
+        d2s_bone_pos(p, 0, fp[p]);   /* the hips (DOA2U's bone 0) */
         use[p] = d2s_fighter_shown(p) && doa2u_stage_floor_type(S_LO, 0, fp[p][0], fp[p][2]) <= 14;
     }
     for (i = 0; i < N_LFADES; i++) {
@@ -1911,6 +1919,8 @@ static void lo_round(int arrival)
     s_lo.pew_f = 2; s_lo.cand_f = 2; s_lo.rail = 2; s_lo.rail2 = 2;
     s_lo.pew_i = 0; s_lo.cand_i = 0;
     s_lo.thrown[0] = s_lo.thrown[1] = -1;
+    s_lo.last33[0] = s_lo.last33[1] = 0;
+    memset(s_rumble, 0, sizeof s_rumble);
     for (i = 0; i < N_LFADES; i++) s_lo.fade[i].a = 1.0f;
     s_lo.arriving = 0; s_lo.arrive_t = -1;
     s_lo.landed = 0; s_lo.land_t = -1;
@@ -1955,17 +1965,26 @@ int dc2_boot(void)
 void dc2_draw(int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
-    int f, fight = d2s_live_fight();
+    int f, fight = d2s_live_fight(), rs;
     if (!xpr || !s_lo.ready) return;
     if (d2s_take_load(S_LO)) s_lo.last_xpr = 0;   /* rollback.490: loaded again at the same address */
-    if (xpr != s_lo.last_xpr) { s_lo.last_xpr = xpr; lo_load(); lo_round(0); }
-    if (d2s_take_reset(S_LO)) {
-        /* arrival (the upper's switch asked it, DOA3's tier switch ran, or a
-         * replay crossing the flip) against a round's start */
-        int arrival = s_tier.pending || MEM8(A_TIER_DONE) == 1 || d2s_replay();
+    rs = d2s_take_reset(S_LO);
+    if (xpr != s_lo.last_xpr) {
+        int arrival = s_tier.pending || MEM8(A_TIER_DONE) == 1;
+        s_lo.last_xpr = xpr;
+        lo_load();
         lo_round(arrival);
         s_tier.pending = 0;
-        if (d2s_test()) { fprintf(stderr, TAG " lower: %s\n", arrival ? "arrival from the belfry" : "round start"); fflush(stderr); }
+        if (d2s_test()) { fprintf(stderr, TAG " lower load: %s\n", arrival ? "arrival from the belfry" : "round start"); fflush(stderr); }
+    } else if (rs) {
+        int arrival = s_tier.pending || MEM8(A_TIER_DONE) == 1;
+        if (!d2s_replay() || arrival) {
+            lo_round(arrival);
+            s_tier.pending = 0;
+            if (d2s_test()) { fprintf(stderr, TAG " lower: %s\n", arrival ? "arrival from the belfry" : "round start"); fflush(stderr); }
+        } else {
+            memset(s_rumble, 0, sizeof s_rumble);
+        }
     }
     s_lo.live = live;
     s_lo.trans = MEM8(A_TIER_DONE) == 1;
@@ -2012,16 +2031,18 @@ void dc2_draw(int live)
     lights_base(S_LO);
     lo_fog(0);
     lo_floor();
+    d2s_extra_effect(1, dc2_fx1);
     if (live) lo_sounds();
     d2s_pop_matrix();
     s_tier.last = 1;
 }
 
-/* extra effect 1 (window glows, light shafts); 3 (the dust) and 5 (the glow
- * scene, 0x2768A0) wait on the core (see the doc) */
-void dc2_late(void)
+/* extra effect 1 (window glows, light shafts), before the fighters' hair
+ * (d2s_extra_effect; until 2026-12-23 queued after the last list had run:
+ * never drawn); 3 (the dust) and 5 (the glow scene, 0x2768A0) wait on the
+ * core (see the doc) */
+static void dc2_fx1(void)
 {
-    if (!s_lo.ready || d2s_current() != S_LO) return;
     d2s_push_matrix();
     stage_matrix();
     lo_window_glows();

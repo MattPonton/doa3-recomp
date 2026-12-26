@@ -18,7 +18,6 @@ void dh_replay(uint8_t *bytes, int play);
 /* FindNearestDragonHillTransitionPoint 0x202F90's other point: the other
  * fighter's jump start for the faller (1 with xyz set). For the core's
  * jump anchors (docs/DRAGONHILL_PORT.md, "Core changes needed"). */
-int  dh_jump_start(int faller, float *xyz);
 /* the lower tier: DOA2U 0x1E as DOA3 0x63 (D2S_DRAGONHILL_LOWER) */
 int  dh2_boot(void);
 void dh2_draw(int live);

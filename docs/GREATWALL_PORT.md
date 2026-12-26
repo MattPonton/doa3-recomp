@@ -3,8 +3,9 @@
 Follows [STAGE_IMPORT_GUIDE.md](STAGE_IMPORT_GUIDE.md) and the shape of
 [RAYHOUSE_PORT.md](RAYHOUSE_PORT.md). The multi-area parts build on
 [KOKUAN_PORT.md](KOKUAN_PORT.md) (the only multi-area port that runs) and
-[PRAIRIE_PORT.md](PRAIRIE_PORT.md) (the other stair stage). This is a research-complete
-port spec; nothing is implemented. The DOA2U functions are already named `GreatWall_*`
+[PRAIRIE_PORT.md](PRAIRIE_PORT.md) (the other stair stage). **Ported (greatwall.c) and on Stage
+Select since 2026-12-24**, singles only as in DOA2U. The Status section says what runs; the
+other sections are the research it was made from. The DOA2U functions are already named `GreatWall_*`
 in the DOA2.xbe Ghidra project. This research added the ground setups, the stage's data
 tables and "doa3-recomp: <plan>" plates (section 11).
 
@@ -26,20 +27,18 @@ example the case 3 y threshold in DOA3's `ProcessStageTransition` 0xA72A0).
 
 ## Status
 
-**Core (rollback.487, STAGE_IMPORT_GUIDE.md 23): built, but multi-tier work is PAUSED (the user, 2026-12-08), and nothing below is tested in a fight.** Built: up to 9 areas, the real area held host-side (`d2s_area`) while the tier byte stays 0 / 1, the per-area height scale (`g_d2s_hscale` in 0xDBE20 / 0xDBFF0 / 0xDC0E0). DOA2U's 0x21 cliff edges can map to DOA3's 0xE stage-fall-throw edge in the AreaDef; the default is off while paused. Multi-area data goes in `D2STiers` through `d2s_tiers_set` (next area, fall damage, landing, scripted fall shots, jump anchors, fall edges, stairs, immediate switch). Ready too: 9 areas and the run-time wall retype for the breaks (`d2s_wall_set_type`, restored when the round resets). Drop 1.0 comes through the copied transition row.
+| Step | State |
+|---|---|
+| Files, id (0x5C), ground and walls of all 9 areas | done |
+| Stage Select, art, flyby, reverb, lights, fog, sound bank and emitters | done |
+| Scenery: flags, fades, dust, lens flare | done |
+| Wall breaks (22 battlement sections) | done, with the run-time wall type (`d2s_wall_set_type`) |
+| Falls: 4 stairways with DOA2U's tumble, cliff throws that skip the stair, fall damage, DOA2U's fall camera | done |
+| KO replays | done |
+| Online | off, as the other imported stages |
 
-| Step | State | Where |
-|---|---|---|
-| 1 Files, T: names, a DOA3 id in 0x4E-0x5D, file row | not started | d2s.c, doa2u_stage.c |
-| 2 Ground, walls, floor (converter): **9 areas + area 8's raised ground**; dat sections 9 and 10 kept | not started. **Blockers:** `D2S_AREAS` 2 -> 9; the height scale (areas 1, 3, 5, 6, 7 are not /1024); three new replayer forms; `out_src[8]` too small | doa2u_stage.c, gen hand edits |
-| 3 Stage Select (singles row 14; not in Tag), art, flyby; Random / Story filler; reverb 82 / 156; lights, fog | not started | d2s.c |
-| 4 Sound: env_LC.wva (454,180 bytes) + SE records 390-426 / emitters 796-879 | not started; **needs `SE_RECS` >= 37, `SE_EMS` >= 84 and the bigger stage SE bank** (shared core) | d2s.c |
-| 5 Stage code: the effect inventory below (section 5) | not started | new greatwall.c |
-| 6 Props | none (prop interface 0x6E3360[0x35] = 0) | |
-| 7 Wall breaks (22 battlement sections, type 0x1F) | not started; needs the shared "on DOA3 splat" hook and retyping a cut wall from full (10) to low (0x14) | greatwall.c, d2s.c |
-| 8 Danger zones: falls between areas, the area 2 fall edges, the area 8 move boundary | not started; needs the host tier switch, the shared stair rule, the drop offset 1.0, fall damage, the fall camera | greatwall.c, d2s.c, recomp_manual.c |
-| 9 Replays | not started: area at the round's start, break bits, per-frame snapshot (shared ring) | greatwall.c, d2s.c |
-| 10 Online | off (as the other imported stages); DOA2U's `GreatWall_SyncBreakSegments` net half is not ported | |
+**Left out:** the small reflective-water slot effect (0x26D7C0 / 0x26C980) and one
+transition-event check (noted in greatwall.c).
 
 ## 1. Identity
 
@@ -305,8 +304,8 @@ sets `SubStageID` = `TransitionID`.
 | The switch (type 2 row) | `ProcessStageTransition` 0xA72A0, `ApplyStageTierSwitch` 0xA8510 (type 2 branch: `SetupFloorAndWalls`; next tier from 0x21FC58 via 0xA8370) | **override 0xA8510** for the new id as `nk_tier_switch`: next area from 4.1 (the faller's x / z), `d2s_set_area`. Keep A_TIER 0xC59863 at 0 / 1 and the real area in a host variable (PRAIRIE_PORT.md 8) |
 | Drop offset 1.0 | `FindStageTransitionDefinition`-like 0xA8420 (table 0x21FC58; no row -> 0) | return 1.0 for the new id |
 | Stair rule (areas 1 / 3 / 5 / 7) | none: 0xA72A0's immediate-switch test names only 0xC / 0x29 (dead ids) and 0x9B273A == 2 | hand edit in 0xA72A0 case 0/1: "imported stage in a stair area" also switches at once; after it, fighters > 1.0 above the new ground -> DOA3 `BeginAirborneStageFall` 0xA92C0 |
-| 0x6A8210 throw skips the stairs | DOA3's kind-0 fall throws (0xA96A0, rows 0x2D3CD8 / 0x2D3D68: DOA3's own moves) | after a switch into a stair area while one of DOA3's kind-0 throws is active, switch again |
-| Stair-fall throws at 0x21, anchors 0x69EED8, the tumble (`HandleStageFallThrowMoves`) | **no DOA3 twin** for the tumble; DOA3's kind-0 throws are its 6 rows, not DOA2U's 30 | shared-core host code (PRAIRIE_PORT.md 8) reading `s_floor2u` 6 / 7; whether DOA3's characters have tumble / landing moves is open |
+| 0x6A8210 throw skips the stairs | DOA3's kind-0 fall throws (0xA96A0, rows 0x2D3CD8 / 0x2D3D68: DOA3's own moves) | **done**, shared (guide 23.5): switched again, no tumble |
+| Stair-fall throws at 0x21, anchors 0x69EED8, the tumble (`HandleStageFallThrowMoves`) | **no DOA3 twin** for the tumble; DOA3's kind-0 throws are its 6 rows, not DOA2U's 30 | the tumble is **done**, shared (guide 23.5; `stair_tids` 1, 3, 5, 7). The points 0x69EED8 are used for falls; DOA2U's own stair throws are not ported |
 | Jump start T3 / T5 | 0xA6F80 reads 0x9B26C4 / 0x9B2832 | fill 0x9B26C4 from 4.2 #4 (as `nk_jump_anchor`) |
 | Fall edges (area 2) | IsFighterOnAirTrajectory 0xA28C0, air velocity 0x5CE7D8 / 0x5CE764 | Koku An's `fall_edges`, generalised to a per-area segment list in d2s |
 | Move boundary (area 8) | 0xAA8C0 (lists 0x2D2F40 / 0x2D2F90, then 0xAA6A0 on the same 8-byte sets, type 9) | `move_bounds_src` for area 8: the set at 0x440A88 |
@@ -359,7 +358,7 @@ Every call of `GreatWall_UpdateAndDraw` 0x1CA460 and `GreatWall_Lifecycle` 0x1C9
 | 15 | Flags / banners: 0x1A props (0x24 bytes, 0x73C59C), a 30-object flipbook (list 0x73C548), placement per area via 0x73C9E4[SubStageID] | `GreatWall_UpdateAnimatedProps` 0x1C8040, `_DrawAnimatedProps` 0x1C8170 | both | greatwall.c |
 | 16 | A turning object: work +0x2F8 rotated by +2 per frame (0xE3119C, frozen with StageAnimFrozen); work +0x374 drawn static | `GreatWall_UpdateAndDraw` | both | greatwall.c |
 | 17 | Slot effect 0x26D7C0(LAB_001C7A30, scratch) | shared StageFx | both | identify (open) |
-| 18 | Object +300 (75) via DrawObjectEx(0x700, 1.0); 0x26C980; effect object +8 (2); 0x26CFE0 | shared StageFx | both | identify (open) |
+| 18 | Object +300 (75) via DrawObjectEx(0x700, 1.0); 0x26C980; effect object +8 (2); 0x26CFE0 | shared StageFx | both | the reflective water: the shared `d2s_rwater` (d2s_mirror.c, done for Aerial Gardens 2026-12-20; AERIALGARDENS_PORT "The water") is ready to use here |
 | 19 | Break groups: 0x16 groups at 0x73C198 (0x10 bytes; pieces 0x44 bytes), gravity 0.00272 * frame step, stop at ref y - 10 | `GreatWall_UpdateBreakGroups` 0x1C6C00, `_DrawBreakGroups` 0x1C6D30 | both | greatwall.c |
 | 20 | Particle pool: 60 x 0x34, objects 0xDE / 0xDF, update / draw by kind (+0x33) via `GreatWall_ParticleUpdateFuncs` / `DrawFuncs`; spawns SE loops 0x1A9 (area 1), 0x1AA (3 / 5), 0x1A8 (7) | `GreatWall_UpdateParticlePool` 0x1C7130, `_DrawParticles` 0x1C72E0, `_SpawnParticles` 0x1C8C00 | both | greatwall.c |
 | 21 | Entering intro or replay: 0x26D7D0 (the bone-ground system's reset) | shared | both | shared core (PRAIRIE_PORT.md 8) |
@@ -462,3 +461,11 @@ ported.
   `_SpawnBoneGroundParticles`, `_UpdateSwayObjects`.
 * Shared functions (0x105380, 0x143B10, 0x10EBE0, 0x10BEC0, 0x101D60, 0x1441B0,
   0x144660, 0x14B010, 0x101EC0, 0x108200, 0x14A380) were not renamed or re-plated.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None.
+* **Bloom**: none in DOA2U.

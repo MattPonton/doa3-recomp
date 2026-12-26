@@ -26,7 +26,7 @@ fighter is splatted or wall-thrown into them (the effect is visual and sound onl
 | 6 Props | none: 0x6E3360 + 0x33 * 4 = 0 (checked at the right base, rollback.486; the second system 0x6E3480 is 0 too) | |
 | 7 Wall breaks (fixtures and panels) | done, option A since 2026-12-20: the ring walls are DOA3's danger wall 0xC (the converter's danger-group rule, STAGE_IMPORT_GUIDE 27.2), so DOA3 gives state 4 for a triggered splat on them (with DOA2U's danger damage); rh_event takes over the wall (state 4), the wall throw, and a slam into a wall where DOA2U keeps it (`d2s_slam_wall_kept2u`, 0x105030). Option B (a plain splat near a DOA2U 0x14 wall within 1.5) missed hits and took others. Test runs log `[RAYHOUSE] wall event` | rayhouse.c |
 | 8 Danger zones | none: no QueryStageBoundaryAndDangerWalls case, no fall walls, no damage floor | |
-| 9 Replays | done: rh_replay keeps the light show's frame and script, the RNG, the fixture states, panel counters, hinged frames, lift angle and the frame's break bits (§9) | rayhouse.c |
+| 9 Replays | done, reworked 2026-12-22 (the record first ran then, see §6): rh_replay keeps the light show's frame and script, the RNG, the fixture states, panel counters, hinged frames, lift angle and the frame's break bits; the fight's end state is put back when the replay ends; seeks fast-forward from a checkpoint (§6, §9). Not yet seen in the game | rayhouse.c |
 | 10 Online | off (as the other imported stages) | |
 
 Test switch: `DOA3_RH_OFF` (hex) leaves out rh_late's effects, to see which one draws what:
@@ -298,8 +298,8 @@ the online twin.
 
 | ReplayData | Holds |
 |---|---|
-| +0x44 | the fog blend value ((+0x80)+0x20) |
-| +0x48 | script thread position ((+0x98)+4) |
+| +0x44 | the lift's rotation angle ((+0x80)+0x20, `RayHouse_AdvanceLift` 0x1CC7B0; earlier notes called it the fog blend) |
+| +0x48 | thread 0's frame counter ((+0x98)+4) |
 | +0x4C | script id ((+0x98)+0x120) |
 | +0x4D-0x4F | the 10 fixtures' break states (2 bits each); per fighter, a bit for slam 2 and a bit for splat 4 / wall throw |
 
@@ -308,17 +308,58 @@ the online twin.
   GroundSlamType / WallSplatState, so breaks happen at the same frame. On a seek or fast
   forward (0x8A7ED5 / 0x8A7ED4 / 0x8A7BE1 / 0x8A7C94) it re-seeks the scripts
   (`RayHouse_SeekScripts` 0x1D1BB0) and resets the particle pool (0x1D0BC0).
-* DOA3 re-runs the fight in its replays (Koku An's notes). The fighters' hits come back
-  on their own, but the light show (script timing and `Core::Math::Random` choices) and
-  the particle pool do not.
-* **The plan for rayhouse.c:**
-  * keep a per-frame record of {script id, position, fog value, fixture states,
-    trigger bits};
-  * at the replay's start, restore the state recorded for its first frame;
-  * while it plays, take breaks from the record (or from the re-run fight, if that is
-    exact);
-  * at the replay's end, restore the live state.
-  * Use a host RNG that is reseeded per replay so random swaps repeat.
+* DOA2U writes the record in `RayHouse_Tick` before the wall breaks, so it holds the
+  pre-break fixture states with that frame's trigger bits; it keeps no hinged frame, panel
+  counter, sparkle, texture swap or RNG. At REPLAY DOA2U raises the stage's +0x87 reset
+  (ResetStageFrameFlags 0x14C280, the core's note), so those run on from the reset in its
+  replay (the hinged swing is zeroed there, 0x1CE210); the particle pool resets on +0x87 and on
+  every backwards frame (`RayHouse_ParticlePool_Tick` 0x1D0BC0), the sparkles on +0x87
+  (0x1CB730). `RayHouse_SeekScripts` is itself a fast-forward: a shadow pass finds each
+  thread's loop marks, then the threads run to frame modulo their loop.
+* DOA3 records per frame and does not re-run the fight (STAGE_SELECTION_AND_REPLAY.md 5.1).
+  The fighters come back from DOA3's records; the stage's state comes from rayhouse.c's
+  own 32-byte record (§9). Until 2026-12-22 the core never saved a record for an imported
+  stage (its save was hooked on Lorelei's writer 0x104090), so rh_replay's playback first
+  ran then.
+
+### 6.1 The port's replay (2026-12-22)
+
+* **Save** (d2s_draw_current, after the stage's frame): the record of §9. It is written
+  after the update, so a frame's break bits and their result (the new fixture state)
+  share one record.
+* **Replay start**: the core raises the round reset at the first played frame (DOA2U's
+  +0x87 at REPLAY). Before it is taken, rh_draw keeps the fight's last frame aside (a
+  `Snap`: spots, fades, sparkles, fixtures, glows, glare sets, threads, hinged rigs and
+  panels, fog blend, lift, script id and frame, glare scroll, RNG). The first record's
+  bytes arrive before the reset (logic before draw) and survive it (`s_rp` is not reset).
+  `script_choice` is not random (DOA3's mode); the seek takes the recorded id anyway.
+* **Each played record** (`replay_frame`): a record at most 8 frames ahead steps the
+  logic to it, the record's break bits set off on the last step (fixture states before
+  it are the previous record's, so the crack / debris choice is the fight's); a repeat
+  (the 0.5 -> 1 speed ramp) steps nothing and sets nothing off. A jump further, or back,
+  seeks (fast-forward, no particles, sounds or swaps) and leaves the record's break bits
+  out: their effect began before the frame shown; the particles are cleared (DOA2U does
+  on backwards frames). Then the recorded fixture states, panel counters, hinged frames,
+  lift angle and RNG are put back. The RNG is the record's post-frame state, put back
+  after the step, so the next record's sparkles, swaps and break sparks draw the fight's
+  numbers (the particles' flicker, drawn last, may differ).
+* **Seek checkpoint**: each seek keeps the state 600 frames before its target; a rewind
+  (a seek every played frame) fast-forwards from there, not from the round's start.
+  Dropped at every round reset.
+* **Replay end** (the first draw out of phase 3): the fight's last frame is put back, so
+  the result / win pose goes on from the fight's end whatever the replay showed (skipped,
+  rewound, records missing). The hinged rigs' frames are the fight's: a deciding win pose
+  rises them once (0x864, SE 0x14F); a round's result does not bring them down again
+  (0x14E, shake 4 and 0x863 at 0x11E), which it would from a reset (frame 0). The
+  particles and texture swaps go on from the replay.
+* **No live detection in replays**: `rh_event` returns in phase 3 (the core's events are
+  fight-only too); the stage never writes the fighters.
+* **Left out**: the texture swaps (4 timers and textures, not in DOA2U's record either:
+  they pick with the recorded RNG, but their timers and textures carry on from the
+  fight's end, so a swap changes at another moment than in the fight); the hinged
+  swing (the panels' wobble) is rebuilt by the replayed slam bits, not recorded; a break
+  whose record is a seek's target is not set off (its debris began before the frame
+  shown); breaks in records the replay skips over are lost.
 
 ## 7. Risks, open questions, plan, effort
 
@@ -445,8 +486,10 @@ in Lifecycle's code bytes and the shader header, and returns 1.
    logic runs only on recorded frames (below).
 4. The draws: fog colour, scenery, rigs, spot heads, lift, swap objects, hinged rigs and
    panels, fixtures, the 0x92 ring, particles, pool objects 0x27 / 7.
-5. rh_late, after the frame's last list: the fixtures' TFACTOR parts, floor glows,
-   mirror ball and sparkles, floor pools, beams, glare / halo, glare sets, then the glow.
+5. The floor glows, still in the draw. Extra effect 1 (`rh_fx1`, before the fighters' hair):
+   the fixtures' TFACTOR parts, mirror ball and sparkles, floor pools (0x27 / 7 last), beams.
+   Extra effect 3 (`rh_fx3`): glare / halo, glare sets. `rh_late`: the glow. (Until
+   2026-12-23 all of it ran after the frame's last list.)
    These are drawn immediately through DOA3's calls (d2s_mirror_object under saved and
    restored states) because they need TFACTOR, a texture transform or the beam shader.
 
@@ -466,13 +509,12 @@ records stopped inside their surround branch: the breaks were silent. Probe:
 `DOA3_D2S_HIT=60,0,5.0,0,4.0` (the probe runs on every imported stage now) puts P1 against
 the far ring wall. Its slams and state-4 hits play 0x4001 and switch the loop.
 
-**Replay record** (32 bytes): +0 the light show's frame, +4 script id, +5..+7 the 10
-fixtures' states (2 bits), +8 the stage RNG, +12 the break bits (2 per fighter), +13 /
-+15 the hinged frames, +17..+21 the panel counters (4 bits), +22 the lift angle. In
-playback the logic steps to the recorded frame (a jump of more than 8 frames, or back,
-replays the logic from the round start with no particles or sounds, then clears the
-particles), the recorded breaks are set off on the last step, then the recorded state
-is put back. Slow motion repeats a frame without stepping.
+**Replay record** (32 bytes, written after the frame's update): +0 the light show's
+frame, +4 script id, +5..+7 the 10 fixtures' states after the frame (2 bits), +8 the
+stage RNG after the frame, +12 the frame's break bits (per fighter: bit 0 splat 4 / over
+the wall / wall throw, bit 1 slam 2), +13 / +15 the hinged frames, +17..+21 the panel
+counters (4 bits), +22 the lift angle, +26..+31 free. Playback, seeks, the checkpoint and
+the end-of-replay restore: §6.1. Slow motion repeats a record without stepping.
 
 **Left out** (each with its reason):
 * Cutscene scripts 0xE / 0xF and the main-menu re-selection: DOA2U's Story intros and
@@ -522,7 +564,19 @@ items 1 and 2 by rollback.488 (`d2s_slam_wall_seen` in 0xA8B10 feeds `rh_event`;
    and sparks with 0x14C; each hit gives the shockwave, 192 sparks and 0x14D. Over-the-
    wall and wall throws do the same. Panels (short walls): sparks, no wobble (the wobble
    is slam-2 only: core change 1).
-6. The KO replay: the light show matches the fight's, breaks replay at the same frame.
+6. The KO replay (§6.1). Use a round of 20 s or more with a fixture splat (state 4 /
+   over the wall) in its last 4 s, then let the replay play through:
+   * the light show (spot colours and positions, beams, fog colour, lift turn) is the
+     fight's at each frame, not restarted from the round's start nor frozen;
+   * the fixture is whole (or cracked, as before the hit) until the replayed hit, then
+     breaks at that frame with the shockwave, sparks and debris; no break where none was;
+   * the slow-motion start shows no double breaks; holding rewind goes back smoothly
+     (no stutter), the fixture whole again before its hit;
+   * with `DOA3_D2S_TEST`, the log has `the KO replay starts`, the core's `replay: record
+     ... kept` lines, and `[rayhouse] the replay ended: the fight's end state back`.
+   After the replay: a round's result (not deciding) has no 0x14E, camera shake or 0x863
+   rumble; the deciding win pose raises the rigs once with 0x14F and one 0x864 rumble.
+   Repeat with the replay skipped at once (A / START): the same result screen.
 7. The final win pose: the rigs rise back with 0x14F.
 8. Fighter lights: a fighter near a wall is lit blue-white from it.
 9. Pause: everything holds.
@@ -562,3 +616,11 @@ DOA2U does.
 
 The trigger, a splat on a ring wall that was DOA2U 0x14 or a slam into a wall, works
 as described in §9.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None besides the bloom's.
+* **Bloom**: DOA2U's {div 4, threshold 0, TFACTOR 1.0}, slot 5 (0x25EF80, Init 0x1D3968). Ported.

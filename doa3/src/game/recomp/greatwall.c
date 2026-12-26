@@ -234,22 +234,20 @@ static int gw_next_area(int f, float x, float z, int area, int *tid)
     *tid = (int)r;
     return (int)r;
 }
-/* The faller's landing (after 0xA1F00, the switch's frame, before
- * StartStageTransitionJump 0xA6F80): DOA2U's GreatWall_GetTransitionAnchorPos
- * gives the other fighter's jump start for TransitionID 3 and 5 (the heads of
- * the lower stairways); DOA3's 0xA6F80 starts the jump there when 0x9B2832
- * is set (as nk_jump_anchor). The landing itself stays DOA3's. */
-static int gw_landing(int f, float *xyz)
+/* GreatWall_GetTransitionAnchorPos 0x1C9A20 (called from DOA2U's
+ * GetStageTransitionAnchor 0x14B010 inside StartStageTransitionJump):
+ * fixed jump starts for TransitionID 3 and 5 (the heads of the lower
+ * stairways); all other TIDs return 0 so 0x9B26C4 keeps the fall-start edge. */
+static int gw_jump_anchor(int j, float *xyzw)
 {
     int tid = d2s_tid(D2S_GREATWALL);
-    (void)f; (void)xyz;
+    (void)j;
     if (tid > 0 && tid < D2S_TID_MAX && s_anchor_ok[tid]) {
-        MEMF(A_JUMP_START) = s_anchor[tid][0];
-        MEMF(A_JUMP_START + 4u) = s_anchor[tid][1];
-        MEMF(A_JUMP_START + 8u) = s_anchor[tid][2];
-        MEMF(A_JUMP_START + 12u) = 0.0f;
-        MEM8(A_JUMP_START_ON) = 0;
-        if (d2s_test()) { fprintf(stderr, TAG " transition %d: jump start %.2f %.2f %.2f\n", tid, s_anchor[tid][0], s_anchor[tid][1], s_anchor[tid][2]); fflush(stderr); }
+        xyzw[0] = s_anchor[tid][0];
+        xyzw[1] = s_anchor[tid][1];
+        xyzw[2] = s_anchor[tid][2];
+        xyzw[3] = 0.0f;
+        return 1;
     }
     return 0;
 }
@@ -259,16 +257,9 @@ static void tiers_boot(void)
     X86In in;
     memset(&s_tiers, 0, sizeof s_tiers);
     s_tiers.next_area = gw_next_area;
-    s_tiers.landing = gw_landing;
+    s_tiers.jump_anchor = gw_jump_anchor;
     s_tiers.fall_shots = 1;   /* DOA2U's shots 0x64A560 for (0x35, TID) in DOA3's state 6 */
-    /* DOA2U 0x108200: in a stair area (IsStairTransition 0x101D60 of the
-     * current TransitionID 1 / 3 / 5 / 7) the switch is at once. The core
-     * tests the TID the switch takes: from a stair area that is 2 / 4 / 6 / 8,
-     * reached from nowhere else (docs/GREATWALL_PORT.md, Core changes) */
-    for (t = 0; t < D2S_AREAS; t++) {
-        int tid = 0, na = gw_next_area(2, 0.0f, 0.0f, t, &tid);
-        if ((t & 1) && na > 0 && na < D2S_TID_MAX) s_tiers.immediate_tids |= (uint16_t)(1u << na);
-    }
+    s_tiers.stair_tids = 1u << 1 | 1u << 3 | 1u << 5 | 1u << 7;   /* IsStairTransition 0x101D60, case 0x35: the tumble (d2s_tumble.c) */
     memset(&in, 0, sizeof in);
     for (t = 1; t < D2S_TID_MAX; t++) {
         uint32_t r = 0;
@@ -281,7 +272,7 @@ static void tiers_boot(void)
     s_tiers.edges[2].va = X_AREA2_EDGES; s_tiers.edges[2].n = 4; s_tiers.edges[2].kind = 1;
     d2s_tiers_set(D2S_GREATWALL, &s_tiers);
     if (d2s_test()) {
-        fprintf(stderr, TAG " tiers: immediate TIDs %04X, fall damage", s_tiers.immediate_tids);
+        fprintf(stderr, TAG " tiers: stair TIDs %04X, fall damage", s_tiers.stair_tids);
         for (t = 1; t < 9; t++) fprintf(stderr, " %u", s_tiers.fall_damage[t]);
         for (t = 1; t < 9; t++) if (s_anchor_ok[t]) fprintf(stderr, ", anchor T%d %.2f %.2f %.2f", t, s_anchor[t][0], s_anchor[t][1], s_anchor[t][2]);
         fprintf(stderr, "\n");
@@ -569,6 +560,8 @@ static void parts_burst(int n, const float *dir, const float *pos, float k)
 {
     float d[3], l;
     int i, j = 0;
+    parts_reset();
+    if (n > N_PARTS) n = N_PARTS;
     s_nparts = n;
     l = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
     for (i = 0; i < 3; i++) d[i] = l > 0.0f ? dir[i] * (0.25f / l) : 0.0f;
@@ -839,14 +832,15 @@ static void break_fx(Brk *b, int f, int se)
 static void break_pending(void)
 {
     Brk *b;
-    int k;
-    if ((s_pend_f != 0 && s_pend_f != 1) || s_pend_k < 0 || s_pend_k >= s_brk_n[s_area]) return;
+    int k, f = s_pend_f;
+    if ((f != 0 && f != 1) || s_pend_k < 0 || s_pend_k >= s_brk_n[s_area]) return;
+    s_pend_f = 2;
     b = &s_brk[s_brk_at[s_area] + s_pend_k];
     if (b->broken) return;
     b->broken = 1;
     for (k = 0; k < b->n; k++) d2s_wall_set_type(b->first + k, 0x14u);
-    break_fx(b, s_pend_f, 1);
-    if (d2s_test()) { fprintf(stderr, TAG " battlement %d of area %d broken by fighter %d (group %d, %d pieces from %d)\n", s_pend_k, s_area, s_pend_f, b->group, b->n, b->first); fflush(stderr); }
+    break_fx(b, f, 1);
+    if (d2s_test()) { fprintf(stderr, TAG " battlement %d of area %d broken by fighter %d (group %d, %d pieces from %d)\n", s_pend_k, s_area, f, b->group, b->n, b->first); fflush(stderr); }
 }
 
 /* ── sway (9 at 0x73C340) and the flags (0x1A at 0x73C588) ───────────── */
@@ -973,7 +967,7 @@ static void anim_draw(void)   /* GreatWall_DrawAnimatedProps 0x1C8170 */
 /* ── occlusion fades (GreatWall_UpdateOcclusionFades 0x1C84E0) ────────── */
 static int special_cam(void)   /* GreatWall_IsSpecialCamOrOddSubStage 0x1C6930: camera states 6 / 0x1B (the transition's: DOA3's transition on) or a stair area */
 {
-    return MEM8(A_TIER_DONE) != 0 || (s_area & 1);
+    return (d2s_replay() ? MEM8(A_TIER_DONE) != 0 : d2s_fall_shot()) || (s_area & 1);
 }
 static void fades_update(void)
 {
@@ -1137,12 +1131,19 @@ static void land_tid8(int f)
         parts_spawn(d, q, 0.0f, rnd() * 0.5f + 0.25f, 0xB4, 1);
     }
 }
-/* GreatWall_UpdateTransitionEvents 0x1C9AF0, on DOA3's events: the other
- * fighter's jump into a stair area (DOA3's transition switch) -> the area's
- * record at it; a landing (DOA3's FallingState LANDED) on a platform ->
- * 0x1A5 at the lander, at TransitionID 8 -> 0x187 and the dust; the stair
- * loop and the area's record follow the fighters */
-static void events(int switched)
+/* GreatWall_UpdateTransitionEvents 0x1C9AF0: in a stair area the loop
+ * follows the tumbler and the other fighter's jump down (its first frame)
+ * plays the area's record, which follows it; on a platform the tumble's end
+ * (DOA2U's AnimDefs 0x22C0 / 0x22C1) plays 0x1A5 at the tumbler; at
+ * TransitionID 8 a landing (DOA3's FallingState LANDED, or the end of a
+ * tumble that never left the ground) plays 0x187 and the dust. */
+static uint8_t s_was_jump[2], s_was_tumble[2];
+static int jumping(int f)   /* IsStageTransitionJumpMove 0x102190 */
+{
+    uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
+    return MEM8(p + 0x33u) == 1u && MEM16(p + 0x2Eu) == 0x39u;
+}
+static void events(void)
 {
     int f, other = (s_victim > 1 ? 0 : s_victim) ^ 1;
     float p[4];
@@ -1152,24 +1153,25 @@ static void events(int switched)
         uint32_t loop = s_area == 1 ? 0x1A9u : (s_area == 3 || s_area == 5) ? 0x1AAu : 0x1A8u;
         bone0(s_victim, p);
         d2s_se_move(loop, p);
-        if (switched && rec != 0xFFFFFFFFu) {
-            int j = (int8_t)MEM8(A_FALLER);
-            j = j == 0 || j == 1 ? j ^ 1 : other;
-            bone0(j, p);
-            d2s_se_trigger(rec, p);
+        if (jumping(other) && rec != 0xFFFFFFFFu) {
+            bone0(other, p);
+            if (!s_was_jump[other]) d2s_se_trigger(rec, p); else d2s_se_move(rec, p);
         }
     } else if (special_cam() && rec != 0xFFFFFFFFu) {
         bone0(other, p);
         d2s_se_move(rec, p);
     }
     for (f = 0; f < 2; f++) {
-        uint8_t st = MEM8(A_FALLING + (uint32_t)f);
-        if (st == 2 && s_landed[f] != 2 && !(s_area & 1)) {
+        uint8_t st = MEM8(A_FALLING + (uint32_t)f), tum = (uint8_t)d2s_tumbling(f);
+        int end = tum == 3 && s_was_tumble[f] != 3;
+        if (!(s_area & 1)) {
             bone0(f, p);
-            d2s_se_trigger(SE_LAND, p);
-            if (d2s_tid(D2S_GREATWALL) == 8 && s_land_rec == 0xFF) { s_land_rec = f; land_tid8(f); }
+            if (end) d2s_se_trigger(SE_LAND, p);
+            if ((end || (st == 2 && s_landed[f] != 2 && !tum)) && d2s_tid(D2S_GREATWALL) == 8 && s_land_rec == 0xFF) { s_land_rec = f; land_tid8(f); }
         }
         s_landed[f] = st;
+        s_was_tumble[f] = tum;
+        s_was_jump[f] = (uint8_t)jumping(f);
     }
 }
 
@@ -1199,6 +1201,10 @@ static void round_init(void)   /* GreatWall_Init 0x1CA3A0 */
     d2s_fx_emit_init(O_DUST_A, O_DUST_B, O_DUST_C, 1.0f);   /* PrepareGroundDustPool */
     memset(s_dust_cool, 0, sizeof s_dust_cool);
     s_landed[0] = s_landed[1] = 0;
+    s_was_jump[0] = s_was_jump[1] = 0;
+    s_was_tumble[0] = s_was_tumble[1] = 0;
+    s_victim = 2;
+    s_tid_seen = d2s_tid(D2S_GREATWALL);
     s_land_rec = 0xFF;
 }
 
@@ -1258,20 +1264,20 @@ void gw_draw(int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
     static uint32_t s_last_xpr;
-    int fight = d2s_live_fight(), reset = 0, tid, tid_changed, switched, i;
-    static uint8_t s_was_done;
+    int fight = d2s_live_fight(), reset = 0, rs, tid, tid_changed, i;
     if (!xpr || !s_ready) return;
     if (d2s_take_load(D2S_GREATWALL)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
+    rs = d2s_take_reset(D2S_GREATWALL);
     if (xpr != s_last_xpr) { s_last_xpr = xpr; load_init(); round_init(); reset = 1; }
-    else if (d2s_take_reset(D2S_GREATWALL)) { round_init(); reset = 1; }
+    else if (rs && !d2s_replay()) { round_init(); reset = 1; }
+    else if (rs) { parts_reset(); d2s_fx_emit_reset(); }
+    if (!d2s_fx_emit_mine(O_DUST_A)) d2s_fx_emit_init(O_DUST_A, O_DUST_B, O_DUST_C, 1.0f);
     if (reset && d2s_test()) test_area();
     s_live = live && MEM8(A_PAUSED) != 1;
     s_area = d2s_area(D2S_GREATWALL);
     if (s_area < 0 || s_area >= D2S_AREAS) s_area = 0;
     tid = d2s_tid(D2S_GREATWALL);
     tid_changed = s_tid_seen >= 0 && tid != s_tid_seen;
-    switched = MEM8(A_TIER_DONE) != 0 && !s_was_done;
-    s_was_done = MEM8(A_TIER_DONE);
     if (tid_changed) {
         s_pend_f = 2; s_pend_k = 0;
         if (s_area & 1) {   /* 0xE31198: the fighter in the stage fall (DOA3's transition faller) */
@@ -1313,7 +1319,7 @@ void gw_draw(int live)
      * is not ported (docs/GREATWALL_PORT.md 5 #17-18, Core changes); the
      * object drawn before it is */
     at_base();
-    d2s_draw_alpha(O_EFFECT_BASE, 1.0f);
+    d2s_draw_ex(O_EFFECT_BASE, 0x700, 1.0f);
     if (s_live) groups_update();
     groups_draw();
     if (reset || (tid_changed && (s_area & 1))) parts_reset();
@@ -1326,7 +1332,7 @@ void gw_draw(int live)
         d2s_fx_emit_update();
     }
     d2s_fx_emit_draw();
-    if (s_live && fight) events(switched);
+    if (s_live && fight) events();
     if (d2s_test() && s_live && fight) {   /* testing: DOA3_GW_BREAK=n */
         static int s_at = -1;
         static unsigned s_n;
@@ -1358,11 +1364,12 @@ void gw_late(void)
     d2s_pop_matrix();
 }
 
-/* DOA2U's stage event (FUN_0014A380 from 0x107B60): a splat (WallSplatState
- * 1) on a battlement (DOA2U's 0x1F / 0x20) picks the segment to break */
+/* DOA2U's stage event (FUN_0014A380 from 0x107B60): a splat, wall slam, or
+ * wall throw on a battlement (DOA2U's 0x1F / 0x20) picks the segment to break */
 void gw_event(int f, int kind, int wall2u)
 {
-    if ((kind & 0xFF) != D2S_EV_SPLAT || f < 0 || f > 1 || !s_ready) return;
+    int ev = kind & 0xFF;
+    if ((ev != D2S_EV_SPLAT && ev != D2S_EV_SLAM_WALL && ev != D2S_EV_WALL_THROW) || f < 0 || f > 1 || !s_ready) return;
     if (wall2u != 0x1F && wall2u != 0x20) return;
     s_area = d2s_area(D2S_GREATWALL);
     if (s_area < 0 || s_area >= D2S_AREAS) return;

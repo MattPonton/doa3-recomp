@@ -44,14 +44,17 @@ static const struct { const char *key, *label, *help; } k_dip[DIP_COUNT] = {
     { "Stages2U", "Add DOA2U's stages to the stage lists",
       "Adds the stages of DEAD OR ALIVE 2 ULTIMATE to the stage lists (single fights: Versus, Sparring, Watch; "
       "and Tag Battles where DOA2U has them), finished ports and unfinished ones alike. Needs the stages imported "
-      "from the DOA2 Ultimate disc (DEAD OR ALIVE 2 ULTIMATE, below). Offline only: always off in netplay." },
+      "from the DOA2 Ultimate disc (DEAD OR ALIVE 2 ULTIMATE, below). Applies the next time Stage Select opens or a mode starts. Offline only: always off in netplay." },
+    { "Bloom2U", "Bloom on DOA2U's stages",
+      "The soft glow around bright areas that DEAD OR ALIVE 2 ULTIMATE draws on some of its stages, such as "
+      "Yozakura and Ray House. Turn it off for a plainer, slightly faster picture. DOA3's own stages have none." },
 };
 
 /* 1.0.0: the ledge throw damage fix is to ship always on and out of the
  * menu (dip_hidden returning 1 for it). 0.2.25: listed again, on by default;
  * 0.2.28: kept listed for 1.0.0 (Matt: players may want the original). */
 int dip_hidden(dip_switch d) { (void)d; return 0; }
-static int dip_default(int i) { (void)i; return 0; }   /* 0.2.29: all off, ledge fix included */
+static int dip_default(int i) { return i == DIP_2U_BLOOM; }   /* 0.2.29: all off, ledge fix included; the 2U stages' bloom is DOA2U's own look: on */
 
 static volatile LONG g_loaded;
 static volatile LONG g_on[DIP_COUNT];
@@ -106,6 +109,7 @@ static const unsigned char k_netplay[DIP_COUNT] = {
     [DIP_SKIP_BOOT]            = 1,
     /* rollback.480: offline only for now */
     [DIP_2U_STAGES]            = 0,
+    [DIP_2U_BLOOM]             = 1,
 };
 
 int dip_netplay_fixed(void)

@@ -203,8 +203,7 @@ no tiers, so nothing stops Tag.
 
 * **Row.** None in DOA2U. Copy a template row as `yoz_names_init` does.
 * **Art.** In `spStgsel.xpr` (datahdd.afs 223), not referenced by any DOA2U row:
-  * the name sprite **0x5003D** ("THE MIYAMA", texture 1, rect 0,98-205,112);
-    `name_last_word` = 1;
+  * the name sprite **0x5003D** ("THE MIYAMA", texture 1, rect 0,98-205,112), shown whole as every imported stage's;
   * the preview **0x5000E** (texture 6, rect 0,0-90,64): the **fall** view. There is only
     one preview, so all seasons share it unless the host tints or swaps it.
 
@@ -247,7 +246,7 @@ own-guest allocation.
 | Wind ring (feeds leaves, snow, rope, fog) | 0x26B300 picks the block 0x7ADB80[id]; 0x26B130 sets it up; ring 0xE5AA40 (64 vec4), sampled by FUN_0026BB80 | fight | move yozakura.c's X_WIND port into d2s with a block per variant (0x7ADA7C dark/spring/fall, 0x7AD604 winter) | ported: `d2s_fx_wind_reset(DOA2U id)` per round, `_step` each live frame (miyama.c wind_frame) |
 | Offset history (wind offsets for effects) | `Miyama_ClearOffsetHistory` 0x1D4120, `Miyama_PushOffsetHistory` 0x1D42E0 (slot pointer 0xE321D0, 320 vec4), FUN_001D54C0 (wind strength flag 0xE3261C) | fight | miyama.c, host array | ported: 320 samples, host (s_hist), x / z halved |
 | Occluder fades (14 objects fade when between camera and fighters) | `Miyama_UpdateOccluderFades` 0x1D6140 on the dat's PVX section, once a frame (0x1D7380), `Miyama_ResetOccluderFades` 0x1D6120, `Miyama_GetOccluderFadeAlpha` 0x1D3C30, table 0x742CBC; not updated in menu / attract; 1 in camera mode 6 | fight (opaque in menus) | miyama.c, reading LNK section 1 | ported (update_fades, `d2s_occluder_clear` on LNK section 1). Camera state 6's "all 1" not mapped |
-| The rope (a physics rope mesh fighters push; the 0x1F wall's rope shakes on a splat) | `Miyama_SetupSpringChainBuffers` 0x1D6560, `Miyama_SimulateSpringChain` 0x1D68F0, `Miyama_SpringChainPushNodes` 0x1D67F0, `Miyama_DeformSpringChainMesh` 0x1D6C50, `Miyama_CollideFightersWithSpringChain` 0x1D7520 (12 bones, table 0x7441CC; impacts radius / push 0x74436C / 0x744368), `Miyama_UpdateSpringChain` 0x1D7A50, `Miyama_ResetSpringChain` 0x1D74A0, draws 0x1D5260 / 0x1D5390; impacts `Miyama_RegisterChainImpact` 0x1D5210, `Miyama_TickChainImpactTimers` 0x1D6510, `Miyama_ClearChainImpactState` 0x1D51F0; per-season object (fall 0x25, spring 0x37, winter 0x14, dark set in `MiyamaDark_CreateStageWork` 0x1D6F70); tables 0x7440E8, 0x7442C0-0x744308 | fight | miyama.c: host node arrays and double-buffered vertex copies; bones from DOA3's skeleton; impacts from DOA3's splat (Player +0x40 -> 1) on the rope wall | ported: params 0x744258, chain 0x7442C0, bones 0x7441C8; the vertex buffer deformed in place (no double buffer); impacts by `mi_event` and by watching Player +0x40 (DOA2U wall type 0x1F / 0x20 within 1.5); replay bytes `mi_replay` |
+| The rope (a physics rope mesh fighters push; the 0x1F wall's rope shakes on a splat) | `Miyama_SetupSpringChainBuffers` 0x1D6560, `Miyama_SimulateSpringChain` 0x1D68F0, `Miyama_SpringChainPushNodes` 0x1D67F0, `Miyama_DeformSpringChainMesh` 0x1D6C50, `Miyama_CollideFightersWithSpringChain` 0x1D7520 (12 bones, table 0x7441CC; impacts radius / push 0x74436C / 0x744368), `Miyama_UpdateSpringChain` 0x1D7A50, `Miyama_ResetSpringChain` 0x1D74A0, draws 0x1D5260 / 0x1D5390; impacts `Miyama_RegisterChainImpact` 0x1D5210, `Miyama_TickChainImpactTimers` 0x1D6510, `Miyama_ClearChainImpactState` 0x1D51F0; per-season object (fall 0x25, spring 0x37, winter 0x14, dark set in `MiyamaDark_CreateStageWork` 0x1D6F70); tables 0x7440E8, 0x7442C0-0x744308 | fight | miyama.c: host node arrays and double-buffered vertex copies; bones from DOA3's skeleton; impacts from DOA3's splat (Player +0x40 -> 1) on the rope wall | ported: params 0x744258, chain 0x7442C0, bones 0x7441C8; the vertex buffer deformed in place (no double buffer); impacts by `mi_event` and by watching Player +0x40 (DOA2U wall type 0x1F / 0x20 within 1.5); replay bytes `mi_replay` (played back by `impacts_sync`; DOA2U's step and rewind rules, Replays) |
 | Stage SEs, ambience | SE rows above; stop lists 0x744388 / 0x745520 / 0x746730 / 0x7479C0 (`Miyama*_StopStageSEs`, when the stage task's +0x87 flag is set) | fight | yozakura.c's se_* interpreter via d2s (as Koku An); **blocked on the bank size**, see Risks | core's interpreter on dark's row; stop lists: the core's SE reset (StopStageSEs runs only when the stage is left) |
 | Footsteps, body falls | the surface functions above | fight | d2s footsteps on `s_floor2u`; winter surface 8 also gets DOA2U's second body-fall sound (game SE 84, as Koku An) | ported: `mi_surface` by season (winter's second body-fall sound not done) |
 | Reverb rooms | above | fight | `doa2u_room` translation, a `g_stage_rooms` row per season (or set at load from the variant) | dark's rooms (core); seasons need the variant's rooms (core) |
@@ -339,23 +338,66 @@ Survey of every DOA2U function that tests the Miyama ids:
 
 ## Replays
 
-DOA3's replays re-run the fight, so most stage state comes back by itself.
+Status 2026-12-22: **ported** (rule 10), compile-checked; not yet seen in game. Until
+today the core's save hook sat on Lorelei's own writer (DOA3 0x104090), so `mi_replay`
+never had a record; DOA3's replay plays recorded frames, it does not re-run the fight.
+
+DOA2U (Ghidra, DOA2.xbe):
+
+* **Records.** The only Miyama state in DOA2U's replay records is the rope's two impact
+  slots. `Miyama_RecordChainImpactState` 0x1D6440 (the end of every season's
+  UpdateAndDraw, INTRO / FIGHT / KO / OVER 1-3) writes ReplayData +0x44 (fighter bits:
+  slot 0 bit 0, slot 1 bit 1), +0x45 / +0x46 (timers). `Miyama_SyncChainImpactState`
+  0x1D73B0 (the start of UpdateAndDraw) puts the played record's (DAT_008A7EDC) back in
+  REPLAY (or OVER sub-phase 4) instead of ticking them. The rope's nodes, the leaves,
+  petals, snow and lightning are not recorded: they re-run from the replayed fighters,
+  or are ambient.
+* **The replay's start** is the stage work's +0x87 (ResetStageFrameFlags 0x14C280), which
+  is **not** Init: StageWorkReset 0x14C4A0 runs Init only on ResetStageData (a load or
+  slot change, DAT_0087AD3A); StoreStageWorkFrameState 0x14B180 clears +0x87. Each
+  season's UpdateAndDraw does its own +0x87 part:
+  * fall: `MiyamaFall_HandleKickedLeafReset` 0x1D8B40 -> 0x1D8510, the kicked leaves
+    and their trail, on +0x87 and while the replay runs backwards (0x8A7ED4);
+  * winter: UpdateAndDraw 0x1E3210 on +0x87: FUN_00273C90 (ResetDeformGroundVertices)
+    and ClearSnowSprayPool 0x26F290 (called at 0x1E3308);
+  * all: `Miyama_SimulateSpringChain` 0x1D68F0 skips the +0x87 frame; the Tengu whirl
+    reset (not ported).
+* **The rope in the replay.** `Miyama_SimulateSpringChain` runs params +0x18 substeps x
+  |g_flStageFrameStep| (GetStageTimeStep 0x14B2A0: the replay's play step, so half the
+  substeps at half speed; a rewind still simulates forward), none over |5|.
+  `Miyama_CollideFightersWithSpringChain` 0x1D7520 is skipped while the replay runs
+  backwards (g_bReplayPlayBackwards 0x8A7ED4).
+* **0x8A7BE1** (g_bReplayPlayJumped): in Miyama it only gates the Tengu whirl reset at
+  the end of the fall / spring / dark UpdateAndDraw (0x1D9A90, 0x1D9ACB, 0x1DE66E); its
+  test at 0x1D8B89 in 0x1D8B40 sits in the non-REPLAY branch and is dead. DOA3's replay
+  has no such jump: nothing to port.
+
+The port (miyama.c):
+
+* `mi_replay` (D2S_REPLAY_BYTES): bytes 0-2 as DOA2U's +0x44..+0x46, saved after the
+  frame's update (d2s_draw_current, as DOA2U's at the end of its). A played record
+  (game logic, before the draw) is kept (`s_rp`) and put back by `impacts_sync` at the
+  draw's Sync point, after any reset that draw runs, so the replay's first record is
+  not thrown away. In the replay the timers are not ticked and no splat is watched
+  (`watch_splats`, `mi_event`: live fights only).
+* `replay_reset` on the core's reset when it comes in the replay (d2s.c `replay_start`):
+  DOA2U's +0x87 part above, not `stage_init`. The wind history, fades, lightning,
+  falling leaves, petals, foot trail, snowfall and chain objects carry on as DOA2U's.
+  One change for rule 10: the rope starts the replay at rest (0x1D74A0) instead of
+  carrying the KO's swing into frames before the hit; the recorded impacts and the
+  replayed fighters swing it.
+* `rope_update` / `rope_simulate`: DOA2U's step (`d2s_time_step`), the +0x87 skip, no
+  collision while rewinding.
+* Fall: the kicked leaves reset while the replay runs backwards (mi_draw).
+
+Left out: the lightning is not in DOA2U's records and continues from the KO's state
+(cosmetic, as DOA2U); the spring petals and foot trail carry over the replay's start as
+DOA2U's (a kick can show at the first replayed frame where a foot "jumped").
 
 * **The season** is host state and must stay fixed from the stage's load through its
   replays. Do not re-pick it on a replay or on a round reset.
-* **Rope impacts.** DOA2U records them for its replay and net sync:
-  * `Miyama_RecordChainImpactState` 0x1D6440 writes ReplayData +0x44..0x46;
-  * `Miyama_SyncChainImpactState` 0x1D73B0 reads them back.
-
-  In DOA3 they are re-triggered by the re-run splats. Reset the rope and its two impact
-  slots at each round start, as `Miyama_ResetSpringChain` 0x1D74A0 / 0x1D5720 do.
-  `Miyama_CollideFightersWithSpringChain` skips the replay review (BATTLE_STATE_OVER
-  substate 4).
-* **Deformable snow:** d2s_deform's round start, as Koku An.
-* **Random effects** (lightning, leaves, petals, snowfall) are cosmetic. A host RNG
-  reseeded per round keeps replays alike.
-* **Stage SEs:** the interpreter resets on the first live frame after SetupFloorAndWalls
-  (guide 13.2).
+* **Stage SEs:** suppressed by the core in replays; the interpreter resets at the
+  replay's start and on the first live frame after SetupFloorAndWalls (guide 13.2).
 
 ## Risks, open questions, plan
 
@@ -540,8 +582,9 @@ port wants them:
   miyama.c's own watch of Player +0x40 becoming 1 or 4 with DOA2U's wall type 0x1F /
   0x20 within 1.5 (`doa2u_stage_wall_type2u`); the same fighter twice in one frame is one
   impact, so both can run.
-* **Randoms**: `d2s_fx_rand` (DOA2U's LCG) reseeded with the DOA2U id at each Init, so a
-  round's lightning repeats in its replay as far as the frame count matches.
+* **Randoms**: `d2s_fx_rand` (DOA2U's LCG) reseeded with the DOA2U id at each Init, so
+  each round's randoms start alike (the KO replay does not reseed: DOA2U's +0x87 is not
+  Init, Replays).
 * **Reload detection**: CreateStageWork runs when the slot's xpr changes or when a
   flagged object's first material lost its load-time render flags (a fresh load at the
   same address).
@@ -642,8 +685,22 @@ DOA2.xbe in HDD\D_2U). Logging=1 shows `[MIYAMA] ready: ...` at boot and
    * footsteps sound (surface 5), ambience (wind, rain loops) plays.
 3. **Transparencies**: no black or opaque glow / bolt / flash quads; the extra objects
    0x3E-0x43 draw over the fighters where DOA2U's do (compare with DOA2U).
-4. **Replay** after a round with a rope splat: the rope shakes at the same moment (needs
-   k_g.replay wired); lightning may differ (cosmetic).
+4. **Replay** (DOA3_SINGLE_WINDOW=0, Logging=1; DOA3_YOZAKURA_STORY=1 for the log lines), each
+   season: win a round by knocking the opponent into the rope (wall 156, z 7.3) in its
+   last ~4 s, and walk into the rope once before that. In the KO replay:
+   * `[MIYAMA] the KO replay starts (<season>): DOA2U's +0x87 part` once, and the core's
+     `replay: record ... kept` lines (not `not kept`);
+   * the rope is still at the replay's start, bends where the replayed fighter walks
+     into it, and shakes hard at the replayed splat's frame (the impact log line shows
+     timers counting from the record); in the slowed start it moves at half speed;
+   * hold rewind: the rope is not pushed while running backwards, then reacts again;
+   * **fall**: no kicked leaves left over from the KO at the start; the replayed feet
+     kick them where the fight's did; rewinding clears them;
+   * **winter**: the snow is smooth at the replay's start and the tracks press in again
+     as the fighters walk (no end-of-round tracks before they are made); no spray left
+     over;
+   * **spring / dark**: petals and lightning carry on (ambient);
+   * the next round starts with the rope still, fades opaque, smooth snow.
 5. **Tag** fight on Miyama: same as 2.
 6. **Next round**: fades back to opaque, rope still, lightning timers restart.
 7. Seasons (after the core's variant work): pick each on Stage Select; fall shows the
@@ -663,3 +720,11 @@ DOA2.xbe in HDD\D_2U). Logging=1 shows `[MIYAMA] ready: ...` at boot and
    ported).
 10. Frame rate on spring (402 scatter items + 6 chain objects a frame) and fall (750 +
    125 leaves): if slow, say so (instancing is the fix).
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None besides the bloom's.
+* **Bloom**: the dark season only: DOA2U's {div 3, threshold 0.05, TFACTOR 0.3 (0xE32650)}, slot 5 (0x1D7730). Ported.

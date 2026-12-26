@@ -520,3 +520,11 @@ the lens-flare reset.
 The other `DemonsChurchUpper_*` / `DemonsChurchLower_*` / `DemonsChurch_*` names and
 plates were already in the project and are used as they are. No shared function was
 renamed or re-commented.
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * None besides the bloom's.
+* **Bloom**: upper: DOA2U's {div 4, threshold 0.3, TFACTOR 0.75}, slot 3 (0x22B240), ported. Lower: {div 4, threshold 0, TFACTOR 0.6} over a scene drawn into the bloom's own full-size target (0x236BC0: 0x2768A0 with the callback 0x2334B0), **not ported yet**: the core has no draw-into-target bloom.

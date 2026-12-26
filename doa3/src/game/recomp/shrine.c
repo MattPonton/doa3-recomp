@@ -11,12 +11,8 @@
  * the stage-move sounds, and the three areas (top plaza, stair, bottom
  * plaza) on DOA3's own tier machinery (d2s_tiers.c): the stair head's 0x21
  * opening is DOA3's pass-through 0xE, DOA3's DetectStageFall takes the
- * faller over it, the switch to area 1 is DOA2U's immediate stair switch,
- * the fall lands at the stair foot (DOA2U's floor 7 plus its 1.6) and the
- * landing there switches to area 2 (DOA2U's landing handler 0x106480's
- * floor-7 rule). DOA3 has no stair tumble motions (its common motions stop
- * at 0x2285; DOA2U's tumbles are 0x22BC-0x22C2), so the faller flies the
- * stair down in DOA3's stage-fall flight instead.
+ * faller over it, and on the stair (area 1) it tumbles down to the foot as in
+ * DOA2U, where area 2 begins (d2s_tumble.c, shared).
  * Research and status: docs/SHRINE_PORT.md; the method:
  * docs/STAGE_IMPORT_GUIDE.md. Offline only. */
 #define RECOMP_GENERATED_CODE
@@ -40,10 +36,6 @@
 #define A_PAUSED             0x5A27A0u
 #define A_TIER_DONE          0xC59862u
 #define A_FALLER             0x59301Cu   /* the transition's faller (DOA2U TransitionState) */
-#define A_AIR_VX             0x5CE7D8u   /* float a fighter (StartStageFallFlight 0xA1D70) */
-#define A_AIR_VY             0x5CE8C0u
-#define A_AIR_VZ             0x5CE764u
-#define A_GRAVITY            0x5CE824u   /* float a fighter: 0x25111C's 0.006 */
 #define P_STAGE_FALL         0x50u       /* Player +0x50: InStageFall (DOA2U Fighter +0x54) */
 #define P_SLAM               0x62u       /* Player +0x62: GroundSlamType */
 
@@ -68,8 +60,6 @@ static int shr_current(void) { return d2s_current() == SHR; }
 #define X_REFL_B     0x6FB60Cu   /* ... 4 more out of area 0 */
 #define X_REFL_LIT   0x6FB614u   /* ... 3 under the lantern lights */
 #define X_SE_KINDS   0x6F9FF8u   /* Shrine_ProcessStageSEs: 4 x {record, emitter} */
-#define X_JUMP_REACH 0x6E27E8u   /* FUN_00144EA0's {f32, u16 stage, u16 TID} rows: Shrine TID 1's 9.0 */
-#define X_FOOT_MARGIN 0x4145D4u  /* 0x1027B0's 1.6 past the floor-7 point */
 #define X_WATER_DECL 0x7AF0D8u   /* DOA2U's water shader (0x278720), as Yozakura's */
 #define X_WATER_PROG 0x7AF0F0u
 
@@ -121,7 +111,6 @@ static uint32_t k_light_rows[4][20], k_body_light[2][20];
 static float k_body_start[4][3];
 static struct { float p[3], rot; int32_t fade; uint32_t obj; } k_rope[4];
 static uint32_t k_se_kind[4][2];
-static float k_reach = 9.0f, k_margin = 1.6f;
 
 static uint16_t xu16(uint32_t va) { uint16_t v = 0; doa2u_xbe_read(va, &v, 2); return v; }
 static uint8_t xu8(uint32_t va) { uint8_t v = 0xFF; doa2u_xbe_read(va, &v, 1); return v; }
@@ -176,18 +165,9 @@ static int tables_load(void)
         ok &= doa2u_xbe_read(X_GLOW_B + (uint32_t)i * 24u, k_glow_b[i], 12);
         k_glow_b_f[i] = xu8(X_GLOW_B_B + (uint32_t)i);
     }
-    /* FUN_00144EA0's row for (Shrine, TID 1): the tumbler's reach to floor 7 */
-    for (i = 0; i < 64; i++) {
-        uint32_t r = X_JUMP_REACH + (uint32_t)i * 8u;
-        uint16_t st = xu16(r + 4), tid = xu16(r + 6);
-        if (st == 0x32 && tid == 1) { k_reach = doa2u_xbe_f32(r); break; }
-        if (st == 0xFFFF) break;
-    }
-    k_margin = doa2u_xbe_f32(X_FOOT_MARGIN);
     /* what the code relies on */
     for (i = 0; i < N_FADES; i++) if (k_fade[i].occ < 0 || k_fade[i].occ > 64) ok = 0;
     for (i = 0; i < 4; i++) if (k_rope[i].obj >= 0x280u) ok = 0;
-    if (!(k_margin > 0.0f && k_margin < 8.0f) || !(k_reach > 0.0f && k_reach < 40.0f)) ok = 0;
     return ok;
 }
 
@@ -342,7 +322,7 @@ static void draw_poles(int glow)
     for (i = 0; i < k_grp[G_POLES].n; i++) {
         float a = fade_of((int8_t)k_fa[G_POLES][i]) * fade_of((int8_t)k_fb[G_POLES][i]);
         inst_matrix(&k_inst[G_POLES][i], 0);
-        if (glow) d2s_draw_alpha(k_grp[G_POLES].obj, (k_fa[G_POLES][i] == 0x7F) ? 0.5f : a);
+        if (glow) d2s_draw_ex(k_grp[G_POLES].obj, k_fa[G_POLES][i] == 0x7F ? 0x100u : 0x400u, (k_fa[G_POLES][i] == 0x7F) ? 0.5f : a);
         else draw_faded(k_grp[G_POLES].obj, a);
     }
 }
@@ -491,7 +471,7 @@ static int sim_setup(void)
             s_sim_nbr[i][k] = MEM16(c + 2 * k);
             if (s_sim_nbr[i][k] >= (uint32_t)s_sim.n) goto bad;
         }
-        if (p + 4 > lists_end - lists) goto bad;
+        if (p > lists_end - lists || lists_end - lists - p < 4u) goto bad;
         s_sim_voff[i] = MEM32(lists + p);
     }
     s_sim.grid = grid; s_sim.grid_n = nodes - grid;
@@ -640,9 +620,8 @@ static void river_reflect(void)
  * 1 the tumble (0x142), 2 the tumble's end in area 2 (0x141), 3 the other
  * fighter's transition jump (0x140). A kind's record starts on the first
  * frame of its move and its emitter follows the fighter while it runs.
- * DOA3 has neither the stair throws nor the tumble moves: the tumble is the
- * faller's stage-fall flight in area 1, its end the switch to area 2, the
- * jump the other fighter's stage fall in area 1 (DOA3's 0xA6F80 jump). */
+ * DOA3 has no stair throws; its stage-fall throws have their landing in area
+ * 2 (0x141, the thrower's), as DOA2U's do. */
 static uint8_t s_mv[2];        /* 0xE2486C: 2 bits a kind (1 started, 2 running) */
 static uint16_t s_mv_last[2];  /* 0xE24EAC: the kind's record last running */
 static uint8_t s_slam_seen[2];
@@ -653,15 +632,15 @@ static void mv_set(int f, int kind)
     s_mv[f] |= (uint8_t)((s_mv_last[f] == rec ? 2u : 1u) << (kind * 2));
     s_mv_last[f] = rec;
 }
-static void se_track(int ended_faller)
+static void se_track(void)
 {
-    int a = d2s_area(SHR), f, faller = MEM8(A_FALLER) & 1;
+    int a = d2s_area(SHR), f;
     s_mv[0] = s_mv[1] = 0;
     if (a == 0) { s_mv_last[0] = s_mv_last[1] = 0; return; }
     for (f = 0; f < 2; f++) {
-        int falling = MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + P_STAGE_FALL) != 0;
-        if (a == 1 && falling) mv_set(f, f == faller ? 1 : 3);
-        if (a == 2 && f == ended_faller) mv_set(f, 2);
+        uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
+        if (d2s_tumbling(f) || (a == 2 && d2s_fall_throw(f) && MEM8(p + 0x33u) == 4u)) mv_set(f, a == 1 ? 1 : 2);
+        if (MEM8(p + 0x33u) == 1u && MEM16(p + 0x2Eu) == 0x39u) mv_set(f, 3);   /* IsStageTransitionJumpMove */
     }
 }
 static void se_play(void)
@@ -691,8 +670,7 @@ static void se_play(void)
 /* ── the areas: DOA2U's transitions on DOA3's machinery (d2s_tiers.c) ───
  * GetNextTransitionID (0x1441B0 / 0x144840) for Shrine: 0 -> 1, 1 -> 2,
  * 2 -> 0, SubStageID = TransitionID. TID 1 is a stair transition
- * (IsStairTransition 0x101D60): the switch is immediate (0x108200 cases 0
- * / 1). Fall damage FUN_00101EC0 = 0x14 for Shrine: DOA3's default 20, so
+ * (IsStairTransition 0x101D60): the tumble (d2s_tumble.c). Fall damage FUN_00101EC0 = 0x14 for Shrine: DOA3's default 20, so
  * fall_damage stays 0. No anchors (GetStageTransitionAnchor 0x14B010 has
  * no Shrine case), no scripted shots (0x33780: mode 0, DOA3's state 6). */
 static int shr_next_area(int f, float x, float z, int area, int *tid)
@@ -704,53 +682,13 @@ static int shr_next_area(int f, float x, float z, int area, int *tid)
     default: *tid = 0; return 0;
     }
 }
-/* The stair foot as DOA2U's tumble finds it: from (x, z) down the stair
- * (+z, the way its heights fall) the first point over floor 7 (DOA2U's
- * value, doa2u_stage_floor_type), then 0x1027B0's 1.6 further. 1 found. */
-static int stair_foot(float x, float z, float *fz)
-{
-    const D2SGround *g = doa2u_stage_ground(SHR);
-    float t;
-    if (!g) return 0;
-    for (t = z; t <= g[1].max_z; t += 0.125f)
-        if (doa2u_stage_floor_type(SHR, 1, x, t) == 7) { *fz = t + k_margin; return 1; }
-    return 0;
-}
-/* PredictStageFallLanding's override (after 0xA1F00, once a faller at the
- * switch): the stair foot. DOA2U's faller tumbles there (0x234-0x237);
- * DOA3 has no tumble motions, so the stage-fall flight StartStageFallFlight
- * 0xA1D70 just set (the momentum, DOA3's gravity) is aimed there: x / z
- * speeds such that it comes down at the foot when its height does. The
- * flight's arc stays over the stair (it falls 0.6 at most where the stair
- * has fallen 4). */
-static int shr_landing(int f, float *xyz)
-{
-    uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
-    float x = MEMF(p + 4), y = MEMF(p + 8), z = MEMF(p + 0xC), fz, yt, vy, g, h, t;
-    if (!shr_current() || d2s_area(SHR) != 1 || !stair_foot(x, z, &fz)) return 0;
-    yt = d2s_ground_height(x, fz);
-    xyz[0] = x; xyz[1] = yt; xyz[2] = fz;
-    vy = MEMF(A_AIR_VY + (uint32_t)f * 4u);
-    g = MEMF(A_GRAVITY + (uint32_t)f * 4u);
-    h = y - yt;
-    if (g > 0.0f && h > 0.0f) {
-        t = (vy + sqrtf(vy * vy + 2.0f * g * h)) / g;
-        if (t > 1.0f) {
-            MEMF(A_AIR_VX + (uint32_t)f * 4u) = 0.0f;
-            MEMF(A_AIR_VZ + (uint32_t)f * 4u) = (fz - z) / t;
-        }
-    }
-    fprintf(stderr, "[SHRINE] fighter %d falls down the stair: from %.2f %.2f %.2f to the foot %.2f %.2f %.2f\n", f, x, y, z, x, yt, fz);
-    fflush(stderr);
-    return 1;
-}
 static const D2STiers k_tiers = {
     NULL,               /* tier bytes: area 0 upper, 1 / 2 lower */
     shr_next_area,
     { 0 },              /* fall damage: DOA3's */
     1u << 1,            /* stair TIDs: 1 */
     0,                  /* immediate */
-    shr_landing,
+    NULL,               /* landing: DOA3's prediction, the slope under it */
     0,                  /* fall shots: DOA3's state 6 */
     { { 0, 0 } },       /* jump anchors: none */
     { { 0, 0, 0 } },    /* fall edges: none */
@@ -758,46 +696,6 @@ static const D2STiers k_tiers = {
     0,                  /* cliff throws: DOA3's */
     NULL
 };
-/* The stair's end (the landing handler 0x106480's floor-7 rule, and
- * HandleStageFallThrowMoves 0x10EBE0's both-fighters rule): once nobody is
- * in a stage fall, the faller down on floor 6 / 7 and the other one there
- * too or within area 2's ground, area 2 is set (FUN_00102DC0, TID 2); a
- * fighter still more than 1.0 over its new ground starts
- * BeginAirborneStageFall (DOA3 0xA92C0), as 0x108200's switch does.
- * Fight frames only: in a replay the core puts the recorded area back. */
-static int on_foot(int f)
-{
-    uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
-    int v = doa2u_stage_floor_type(SHR, 1, MEMF(p + 4), MEMF(p + 0xC));
-    return v == 6 || v == 7;
-}
-static int in_ground(int f, int a)
-{
-    const D2SGround *g = doa2u_stage_ground(SHR);
-    uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
-    float x = MEMF(p + 4), z = MEMF(p + 0xC);
-    return g && x >= g[a].min_x && x <= g[a].max_x && z >= g[a].min_z && z <= g[a].max_z;
-}
-static int stair_frame(void)
-{
-    int f, faller = MEM8(A_FALLER) & 1;
-    if (d2s_area(SHR) != 1 || !d2s_live_fight() || d2s_replay()) return -1;
-    for (f = 0; f < 2; f++) if (MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + P_STAGE_FALL)) return -1;
-    if (!on_foot(faller) || !(on_foot(faller ^ 1) || in_ground(faller ^ 1, 2))) return -1;
-    fprintf(stderr, "[SHRINE] stair transition 2: fighter %d at the foot, area 1 -> 2\n", faller);
-    fflush(stderr);
-    d2s_set_area(SHR, 2);
-    for (f = 0; f < 2; f++) {
-        uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
-        if (MEMF(p + 8) > d2s_ground_height(MEMF(p + 4), MEMF(p + 0xC)) + 1.0f) {
-            uint32_t r[6] = { eax, ebx, ecx, edx, esi, edi };
-            edi = (uint32_t)f;
-            PUSH32(esp, 0); sub_000A92C0();
-            eax = r[0]; ebx = r[1]; ecx = r[2]; edx = r[3]; esi = r[4]; edi = r[5];
-        }
-    }
-    return faller;
-}
 /* SampleHeight while area 1 (the stair) is loaded: its ground covers the
  * plaza only from z -29.75, and DOA2U's SampleHeight 0x146E90 answers
  * ref + 10000 past it (a fighter there stays where it is: DOA2U's other
@@ -881,6 +779,8 @@ static void stage_reset(void)
     for (i = 0; i < N_FADES; i++) s_alpha[i] = 1.0f;
     s_water = 1.0f; s_flicker = 1.0f;
     s_mv[0] = s_mv[1] = 0; s_mv_last[0] = s_mv_last[1] = 0;
+    s_slam_seen[0] = s_slam_seen[1] = 0;
+    s_area_seen = d2s_area(SHR);
     s_sim.dat = 0;
     s_first = 1;
 }
@@ -891,21 +791,25 @@ void shr_draw(int live)
 {
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
     static uint32_t s_last_xpr;
-    int ended = -1;
+    int rs, fs;
     if (!xpr || !s_ready) return;
     if (d2s_take_load(SHR)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
+    rs = d2s_take_reset(SHR);
+    fs = d2s_take_fight_start(SHR);
     if (xpr != s_last_xpr) { s_last_xpr = xpr; stage_reset(); }
-    if (d2s_take_reset(SHR)) { s_first = 1; s_mv_last[0] = s_mv_last[1] = 0; }
+    else if (rs || fs) {
+        s_first = 1;
+        s_mv[0] = s_mv[1] = 0; s_mv_last[0] = s_mv_last[1] = 0;
+        s_slam_seen[0] = s_slam_seen[1] = 0;
+        s_area_seen = d2s_area(SHR);
+    }
     d2s_camera_update();
     d2s_push_matrix();
     d2s_m_copy_from_guest(&d2s_world, A_WORLD_MATRIX);
     d2s_w = d2s_world;
     d2s_w_translate(0.0f, 1.0f, 0.0f);
     s_stage = d2s_w;
-    if (live) {
-        ended = stair_frame();
-        if (!d2s_replay()) se_track(ended);
-    }
+    if (live && !d2s_replay()) se_track();
     update_flags();
     lights_frame();
     update_fades();
@@ -921,18 +825,19 @@ void shr_draw(int live)
     draw_group(G_D1A0);
     draw_glows();
     draw_ropes();
+    d2s_extra_effect(1, river_reflect);
     s_area_seen = d2s_area(SHR);
     d2s_pop_matrix();
     s_first = 0;
 }
 
-/* After the frame's last list: extra effects 1 (the river), 3 (the late
+/* Extra effect 1 (the river, d2s_extra_effect: before the fighters' hair);
+ * after the frame's last list, extra effects 3 (the late
  * fades: the ropes' faded draws went into the frame's list with the rest)
  * and 5 (the glow, FUN_0019C890: SetStageGlowParams {3, 3, 0.1, 0.8},
  * ApplyStageGlow). */
 void shr_late(void)
 {
     if (!s_ready || !shr_current() || d2s_drawn != SHR + 1) return;
-    river_reflect();
     d2s_fx_glow(0.1f, 0.8f, 3);
 }

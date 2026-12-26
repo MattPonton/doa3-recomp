@@ -265,8 +265,10 @@ static float s_a_v[4][4], s_a_v2[4][4];     /* 0xE22728, 0xE22648 */
 static D2SMat s_a_r[4], s_a_r2[4];          /* 0xE21710, 0xE220A0 */
 static void parts_a0(int i)
 {
-    uint32_t p = s_pa + (uint32_t)i * 0xB4u;
+    uint32_t p;
     D2SMat save = d2s_w;
+    if (!s_pa) return;
+    p = s_pa + (uint32_t)i * 0xB4u;
     if (MEM8(p + 6) == 1) {
         s_a_v[i][0] = VAL(p + 8); s_a_v[i][1] = VAL(p + 0x28); s_a_v[i][2] = 0;
         rot_z(&s_a_r[i], VAL(p + 0x48));
@@ -280,7 +282,9 @@ static void parts_a0(int i)
 }
 static void parts_a2(int i)
 {
-    uint32_t p = s_pa + (uint32_t)i * 0xB4u;
+    uint32_t p;
+    if (!s_pa) return;
+    p = s_pa + (uint32_t)i * 0xB4u;
     MEM8(p + 0xB0) = 1;
     g_start(p, k_ga, 3, s_clock);
     parts_a0(i);
@@ -288,7 +292,7 @@ static void parts_a2(int i)
 static void parts_a1(void)
 {
     int i;
-    if (!s_live) return;
+    if (!s_live || !s_pa) return;
     for (i = 0; i < 4; i++) {
         uint32_t p = s_pa + (uint32_t)i * 0xB4u;
         if (!MEM8(p + 0xB0)) continue;
@@ -299,6 +303,8 @@ static void parts_a1(void)
 static void parts_a_init(void)
 {
     int i;
+    s_pa = d2s_fx_dat_section(3);
+    if (!s_pa) return;
     for (i = 0; i < 4; i++) {
         uint32_t p = s_pa + (uint32_t)i * 0xB4u;
         MEM8(p + 0xB0) = 0;
@@ -430,6 +436,7 @@ static void parts_b_init(void)
 {
     uint32_t sec = d2s_fx_dat_section(4);
     int g;
+    if (!sec) { memset(s_pb, 0, sizeof s_pb); return; }
     for (g = 0; g < 4; g++) s_pb[g] = sec + (uint32_t)g * 0xC30u;
     for (g = 0; g < 4; g++) parts_b2(g);
     { int l = s_live; s_live = 1; parts_b4(); s_live = l; }
@@ -458,7 +465,7 @@ static void parts_c0(int i)
 static void parts_c1(void)
 {
     int i;
-    if (!s_live || s_frame >= 0x9C5) return;
+    if (!s_live || !s_pc || s_frame >= 0x9C5) return;
     for (i = 0; i < 4; i++) {
         uint32_t p = PC(i);
         int r;
@@ -472,7 +479,7 @@ static void parts_c1(void)
 static void parts_c2(void)
 {
     int i;
-    if (!s_live || s_frame >= 0x9C5) return;
+    if (!s_live || !s_pc || s_frame >= 0x9C5) return;
     for (i = 0; i < 4; i++) {
         uint32_t p = PC(i);
         float f = s_clock - 750.0f;
@@ -487,6 +494,7 @@ static void parts_c3(void)
 {
     int i;
     float t = s_clock < 750.0f ? -1.0f : s_clock - 750.0f;
+    if (!s_pc) return;
     for (i = 0; i < 4; i++) { MEM32(PC(i) + 0xB4) = t >= 0.0f; MEMF(PC(i) + 0xB8) = t; }
     for (i = 0; i < 4; i++) {
         if (!MEM32(PC(i) + 0xB4)) continue;
@@ -498,6 +506,7 @@ static void parts_c_init(void)
 {
     int i;
     s_pc = d2s_fx_dat_section(5);
+    if (!s_pc) return;
     for (i = 0; i < 4; i++) {
         MEM32(PC(i) + 0xB4) = 0; MEM32(PC(i) + 0xB8) = 0;
         g_reset(PC(i), k_gc, 4, 1);
@@ -533,6 +542,7 @@ static void parts_d0(int s)
 }
 static void parts_d2(int s)
 {
+    if (!s_pd[s]) return;
     MEM32(s_pd[s] + 0x1E8) = 0;
     MEMF(s_pd[s] + 0x1EC) = -1.0f;
     g_reset(s_pd[s], k_gd, 6, 1);
@@ -554,7 +564,7 @@ static void parts_d1(void)
     for (s = 0; s < 4; s++) {
         uint32_t p = s_pd[s];
         int r;
-        if (!MEM32(p + 0x1E8)) continue;
+        if (!p || !MEM32(p + 0x1E8)) continue;
         r = g_step(p, k_gd, 6);
         parts_d0(s);
         MEM32(p + 0x1E8) = (uint32_t)r;
@@ -568,7 +578,7 @@ static void parts_d3(void)
     for (s = 0; s < 4; s++) {
         uint32_t p = s_pd[s];
         float f = s_clock - k_side_off[s];
-        if (MEM32(p + 0x1E8) || f < 0.0f) continue;
+        if (!p || MEM32(p + 0x1E8) || f < 0.0f) continue;
         MEMF(p + 0x1EC) = f;
         MEM32(p + 0x1E8) = 1;
         g_start(p, k_gd, 6, f);
@@ -581,11 +591,12 @@ static void parts_d4(void)
     int k, s;
     for (k = 0; k < 4; k++) {
         s = k_order[k];
+        if (!s_pd[s]) continue;
         if (s_clock < k_side_off[s]) parts_d2(s);
         else { MEMF(s_pd[s] + 0x1EC) = s_clock - k_side_off[s]; MEM32(s_pd[s] + 0x1E8) = 1; }
     }
     for (s = 0; s < 4; s++) {
-        if (!MEM32(s_pd[s] + 0x1E8)) continue;
+        if (!s_pd[s] || !MEM32(s_pd[s] + 0x1E8)) continue;
         g_start(s_pd[s], k_gd, 6, MEMF(s_pd[s] + 0x1EC));
         parts_d0(s);
     }
@@ -595,6 +606,7 @@ static void parts_d_init(void)
     int s;
     for (s = 0; s < 4; s++) {
         s_pd[s] = d2s_fx_dat_section(6u + (unsigned)s);
+        if (!s_pd[s]) continue;
         MEM32(s_pd[s] + 0x1E8) = 0; MEM32(s_pd[s] + 0x1EC) = 0;
         g_reset(s_pd[s], k_gd, 6, 1);
         parts_d0(s);
@@ -629,9 +641,17 @@ static void clock_advance(void)   /* 0x17FC30 */
 /* a wall hit or a slam into a wall rocks the ring about its edge nearest
  * the fighter (and shakes DOA2U's camera: StartCameraShakeEvent 0x6F88A8,
  * which DOA3's camera has no equivalent of here) */
+static int s_play, s_rp_fwd, s_rp_back;   /* the KO replay plays a record this draw / one on / backwards (dz_draw) */
+static int s_rp_fired;                     /* the played record's wobble started (or held) that frame */
+static int s_wob_fired;                    /* a live frame's wobble started (the record's) */
 static void wobble_start(void)
 {
     int f;
+    if (s_play) {   /* the KO replay: the record has the wobble (rp_apply); its shake on the frames it started */
+        if (s_rp_fwd && s_rp_fired) d2s_fx_shake_start(X_SHAKE);
+        return;
+    }
+    s_wob_fired = 0;
     if (!s_live || s_phase <= 3 || !d2s_live_fight()) return;
     for (f = 0; f < 2; f++) {
         uint32_t pl = D2S_PLAYERS + (uint32_t)f * 0x68u;
@@ -641,6 +661,7 @@ static void wobble_start(void)
         if (x < -5.0f) { s_wob_e = 6.0f; s_wob_axis = 1; }
         else if (x > 5.0f) { s_wob_axis = 1; s_wob_e = -6.0f; }
         else { s_wob_axis = 0; s_wob_e = z < -5.0f ? 6.0f : -6.0f; }
+        s_wob_fired = 1;
         d2s_fx_shake_start(X_SHAKE);   /* rollback.488: StartCameraShakeEvent(current, 0x6F88A8), each matching frame as DOA2U */
     }
     if (s_wob_d < 0x8000) { s_wob_d += 0x222; s_wob_a = (s_wob_a + 0xAAA) & 0xFFFF; }
@@ -725,8 +746,8 @@ static void put(uint32_t id, float a)
     if (id >= 0x280u) return;
     if (a < 1.0f) d2s_draw_alpha(id, a); else d2s_draw_opaque(id);
 }
-/* under an additive blend (SetBlendFunc(0x302, 1)): the queued draw keeps it */
-static void put_add(uint32_t id, float a) { if (id < 0x280u) d2s_draw_alpha(id, a < 1.0f ? a : 1.0f); }
+/* under an additive blend (SetBlendFunc(0x302, 1)), 0x700 / 0x100: before the fighters' hair, but there and then in a slot (d2s_draw_ex) */
+static void put_add(uint32_t id, float a) { if (id < 0x280u) d2s_draw_ex(id, 0x100, a); }
 static void blend_add(void) { d2s_set_blend(0x302, 1); }
 static void blend_norm(void) { d2s_set_blend(0x302, 0x303); }
 
@@ -1513,15 +1534,19 @@ static void fades_occ(int cut)
         if (use[f]) d2s_bone_pos(f, 0, fp[f]); else { fp[f][0] = 0.0f; fp[f][1] = 1.0f; fp[f][2] = 0.0f; }
     }
     if (!sec) return;
-    for (i = 0; i < N_FADES; i++) {
-        Fade *e = &s_fade[i];
-        uint32_t occ;
-        if (!group_on(e->group)) { e->a = 0.0f; continue; }
-        occ = sec + MEM32(sec + 0x14u + (uint32_t)e->occ * 4u);
-        e->clear = (uint8_t)d2s_occluder_clear(occ, &s_m[s_mgroup[e->group & 7]], (const float (*)[3])fp, use);
-        e->a += e->clear ? s_rate : -s_rate;
-        if (e->a > 1.0f) e->a = 1.0f;
-        if (e->a < e->min) e->a = e->min;
+    {
+        uint32_t noc = MEM32(sec + 0x10u);
+        for (i = 0; i < N_FADES; i++) {
+            Fade *e = &s_fade[i];
+            uint32_t occ;
+            if (!group_on(e->group)) { e->a = 0.0f; continue; }
+            if (e->occ < 0 || (uint32_t)e->occ >= noc) continue;
+            occ = sec + MEM32(sec + 0x14u + (uint32_t)e->occ * 4u);
+            e->clear = (uint8_t)d2s_occluder_clear(occ, &s_m[s_mgroup[e->group & 7]], (const float (*)[3])fp, use);
+            e->a += e->clear ? s_rate : -s_rate;
+            if (e->a > 1.0f) e->a = 1.0f;
+            if (e->a < e->min) e->a = e->min;
+        }
     }
 }
 /* 4x4 inverse (row vectors), for 0x284E10's inverse view-projection */
@@ -1572,6 +1597,7 @@ static void fades_boxes(int cut)
         float v[4] = { k_c[j][0], k_c[j][1], 0.0f, 1.0f }, o[4];
         int k;
         for (k = 0; k < 4; k++) o[k] = v[0] * inv[k] + v[1] * inv[4 + k] + v[2] * inv[8 + k] + v[3] * inv[12 + k];
+        if (fabsf(o[3]) < 1e-9f) o[3] = 1.0f;
         for (k = 0; k < 3; k++) corner[j][k] = o[k] / o[3];
     }
     for (f = 0; f < 2; f++) { shown[f] = d2s_fighter_shown(f); if (shown[f]) d2s_bone_pos(f, 0, bone[f]); }
@@ -1737,6 +1763,7 @@ static void fighter_lights_step(void)
         {
             const uint8_t *e = src + idx[i] * 12;
             float l = best[i], v[3], h, kk, s, n[3], yaw;
+            if (l <= 1e-6f) { d[0] = 0; s_fl[i * 22] = 0; continue; }
             v[0] = -w[0] / l; v[1] = -w[1] / l; v[2] = -w[2] / l;
             h = sqrtf(v[2] * v[2] + v[0] * v[0]);
             if (dir[2] > 0.0f) yaw = (float)(fixed_atan2(dir[0], dir[2]) + 0x10000);
@@ -1819,6 +1846,10 @@ static Streak s_streak[7];
 static struct { float scale, a; int16_t life, age; } s_flash;   /* +0x190 */
 static float s_ex_pos[3], s_ex_off[3];   /* +0x4A9C, +0x4AAC (0.75 toward the eye) */
 static int s_ex_side;            /* +0x4AC4 */
+static int s_ex_panel = -1;      /* the panel the explosion is at (its position and side) */
+static uint16_t s_ex_seed;       /* the explosion's random numbers: each of its frames re-seeds
+                                  * d2s_fx_rand from this and the frame (DOA2U draws Core::Math::
+                                  * Random unseeded), so the KO replay rebuilds the same pieces */
 static uint32_t s_points;        /* 0xE2268C: the sparks' point buffer (guest) */
 
 static void particles_clear(void)
@@ -2026,6 +2057,7 @@ static void explosion_frame(void)   /* 0x188D90's particle half */
 {
     int t = s_explo_t, k = -1;
     if (!s_live || t < 0) return;
+    d2s_fx_srand((uint32_t)s_ex_seed * 0x10001u + (uint32_t)t * 0x9E3779B9u);   /* this and particles_step's draws */
     if (t < 8 && d2s_fx_rand() % 3u == 0) puff_spawn(s_ex_pos);
     if (t < 10 && d2s_fx_rand() % 3u == 0) ring_spawn(s_ex_pos);
     switch (t) { case 3: case 10: k = 0; break; case 0xD: case 0x14: k = 1; break; case 0x17: case 0x1E: k = 2; break; }
@@ -2071,7 +2103,21 @@ static void explosion_trigger(void)
     }
     if (s_pan[side * 5 + idx].state == 0) { s_pan[side * 5 + idx].state = 1; s_trig = side * 5 + idx; }
 }
-/* 0x188D90: the panels' states and the darkening */
+/* the explosion at panel i: its position, side and random numbers (the
+ * seed from the panel and the frame, so a replay of the frame gets it too) */
+static void explo_at(int i, uint16_t seed)
+{
+    memcpy(s_ex_pos, s_pan[i].pos, 12);
+    s_ex_side = s_pan[i].tmpl & 3;
+    s_ex_panel = i;
+    s_ex_seed = seed;
+}
+static uint16_t explo_seed(int i) { return (uint16_t)((uint32_t)i * 0x9E37u ^ (uint32_t)s_frame * 0x2545u ^ (uint32_t)s_cycle * 0x6F4Bu); }
+/* 0x188D90: the panels' states and the darkening. In the KO replay this
+ * runs from the played record's start-of-frame state (rp_apply), so it
+ * steps as in the fight: DOA2U's replay leaves 0xE220D4 and the timer's
+ * count to the live frames and reads +0x4A / +0x5F back each frame, the
+ * same values one frame apart. */
 static void explosions_step(void)
 {
     int i;
@@ -2079,7 +2125,7 @@ static void explosions_step(void)
         Panel *q = &s_pan[i];
         if (q->state == 1) {
             q->timer = 90; q->state = 3;
-            if (!d2s_replay()) s_boom_side2 = q->side;
+            s_boom_side2 = q->side;
             s_boom_t = 150;
             d2s_danger_ko();   /* 0x188E8E */
             d2s_se_move(0x3E, q->pos);
@@ -2089,15 +2135,14 @@ static void explosions_step(void)
             if (q->timer > 0x3C) d2s_danger_ko();   /* 0x188E5A */
             if (q->timer == 0) { q->state = 4; s_hit_fighter = -1; if (s_explo_t >= 0) continue; }
             else if (q->timer < 0x58 && s_explo_t >= 0) continue;
-            memcpy(s_ex_pos, q->pos, 12);
-            s_ex_side = q->tmpl & 3;
+            explo_at(i, explo_seed(i));
             s_explo_t = 0;
             q->broken = 1;
         } else if (q->state == 3 && q->timer > 0x3C) {
             d2s_danger_ko();   /* frozen: no count, the flag still up */
         }
     }
-    if (!d2s_replay() && s_live && s_boom_t != 0) {
+    if (s_live && s_boom_t != 0) {
         s_boom_side = s_boom_t < 0x6F ? -1 : s_boom_side2;
         if (--s_boom_t == 0x5A) s_boom_side = -1;
     }
@@ -2117,6 +2162,32 @@ static void panels_reset(void)   /* 0x17FA30's panel half */
 }
 
 /* the explosion's draws (0x1891C0, DOA2U's extra effect 5: after the scene) */
+/* the chunks' and streaks' moves (0x181B60 / 0x182070 move them as they
+ * draw them; apart here so a replay's rebuild can run them undrawn). A
+ * streak's last frame (alpha at 0 by then) is not drawn. */
+static void debris_step(void)
+{
+    int i;
+    for (i = 0; i < 20; i++) {
+        Chunk *e = &s_chunk[i];
+        if (!e->t) continue;
+        if (e->t < 0x32) {
+            e->pos[0] += e->vel[0]; e->pos[1] += e->vel[1]; e->pos[2] += e->vel[2];
+            e->vel[1] -= 0.01f;
+            if (s_ex_side < 2) e->vel[2] *= 0.8f; else e->vel[0] *= 0.8f;
+            e->ay += e->sy; e->az += e->sz;
+        }
+        e->t--;
+    }
+    for (i = 0; i < 7; i++) {
+        Streak *e = &s_streak[i];
+        if (!e->n) continue;
+        e->p1[0] += e->vel[0]; e->p1[1] += e->vel[1]; e->p1[2] += e->vel[2];
+        e->len += 0.5f;
+        if (e->len > 2.0f) { e->len = 2.0f; if (e->a > 0.0f) e->a -= e->rate; }
+        e->n--;
+    }
+}
 static void billboard(D2SMat *b) { w_ident(); d2s_w_rot_y(d2s_yaw); d2s_w_rot_x((uint32_t)(-(int32_t)d2s_pitch)); *b = d2s_w; }
 static void explosion_draw(void)
 {
@@ -2127,19 +2198,10 @@ static void explosion_draw(void)
     d[0] = d2s_eye[0] - s_ex_pos[0]; d[1] = d2s_eye[1] - s_ex_pos[1]; d[2] = d2s_eye[2] - s_ex_pos[2];
     l = sqrtf(dot3(d, d));
     for (i = 0; i < 3; i++) s_ex_off[i] = l > 0.0f ? d[i] / l * 0.75f : 0.0f;
-    /* 0x181B60: the chunks (they move here, as DOA2U's) */
+    if (s_live) debris_step();
+    /* 0x181B60: the chunks */
     for (i = 0; i < 20; i++) {
         Chunk *e = &s_chunk[i];
-        if (!e->t) continue;
-        if (s_live) {
-            if (e->t < 0x32) {
-                e->pos[0] += e->vel[0]; e->pos[1] += e->vel[1]; e->pos[2] += e->vel[2];
-                e->vel[1] -= 0.01f;
-                if (s_ex_side < 2) e->vel[2] *= 0.8f; else e->vel[0] *= 0.8f;
-                e->ay += e->sy; e->az += e->sz;
-            }
-            e->t--;
-        }
         if (e->t && e->t < 0x32) {
             d2s_w = s_ring;
             d2s_w_translate(e->pos[0], e->pos[1], e->pos[2]);
@@ -2155,12 +2217,6 @@ static void explosion_draw(void)
         float v[3], u[3], s[3], n;
         D2SMat m;
         if (!e->n) continue;
-        if (s_live) {
-            e->p1[0] += e->vel[0]; e->p1[1] += e->vel[1]; e->p1[2] += e->vel[2];
-            e->len += 0.5f;
-            if (e->len > 2.0f) { e->len = 2.0f; if (e->a > 0.0f) e->a -= e->rate; }
-            e->n--;
-        }
         v[0] = d2s_eye[0] - e->p0[0]; v[1] = d2s_eye[1] - e->p0[1]; v[2] = d2s_eye[2] - e->p0[2];
         u[0] = e->p1[0] - e->p0[0]; u[1] = e->p1[1] - e->p0[1]; u[2] = e->p1[2] - e->p0[2];
         s[0] = v[1] * u[2] - v[2] * u[1]; s[1] = v[2] * u[0] - v[0] * u[2]; s[2] = v[0] * u[1] - v[1] * u[0];
@@ -2346,7 +2402,7 @@ static void wind_step(void)
     default: return;
     }
     s_drift[0] = 0.0f;
-    if (id == s_wind_id) return;
+    if (id == s_wind_id && d2s_fx_wind_mine(9)) return;
     s_wind_id = id;
     /* LoadWindBlock: 0 / 4 none; 1 / 3 0x6F8724 and 5 0x6F8758 with dwords
      * 0 and 2 changed (0 / 0.0075): the engine takes DOA2.xbe blocks only,
@@ -2377,7 +2433,7 @@ static void warn_reset(void)   /* 0x1865B0 */
 }
 static void warn_step(void)    /* 0x186A40 */
 {
-    int i, s, hold = d2s_replay();
+    int i, s, hold = s_rp_back;   /* DOA2U: no new side lit while the replay goes backwards (0x8A7ED4) */
     float dt = d2s_fx_time_step();
     if (!s_live) return;
     if (s_resync)
@@ -2533,6 +2589,7 @@ static void stage_init(void)
     d2s_fx_render_flags(d2s_obj_at(0x8A), 1, 0);
     d2s_fx_render_flags(d2s_obj_at(0x8B), 1, 0);
     lamps_reset();
+    d2s_fx_wind_reset(9);
     s_wind_id = -1;
     s_inited = 1;
     s_resync = 1;   /* the first frame re-syncs everything to the clock */
@@ -2601,13 +2658,19 @@ int dz_boot(void)
  * glow pass of effect 5 (SetStageGlowParams {4, 4, 0, 0xE22430} with the
  * lamps' cones, the panel lights and the lamps drawn into the glow target,
  * 0x2768A0) needs a draw-into-target glow the core does not have: not drawn. */
-static int s_late_hooked;
-static void late_body(void)
+static void dz_fx3(void)
 {
     d2s_push_matrix();
     d2s_apply_fog(s_fog);
     lights_frame();
     draw_panel_lights_add();
+    d2s_pop_matrix();
+}
+static void dz_fx5(void)   /* in DOA3's hooks: queued from dz_late, after the last list had run, neither was drawn (until 2026-12-23) */
+{
+    d2s_push_matrix();
+    d2s_apply_fog(s_fog);
+    lights_frame();
     d2s_w = s_ring;
     explosion_draw();
     if (s_flare_ok && s_vis[2]) {   /* 0x17D420 */
@@ -2617,53 +2680,169 @@ static void late_body(void)
     }
     d2s_pop_matrix();
 }
-void dz_late(void)
-{
-    if (!s_ready || !s_inited || d2s_current() != D2S_DANGERZONE) return;
-    s_late_hooked = 1;
-    late_body();
-}
 
-/* the stage's state in DOA3's KO replay (D2S_REPLAY_BYTES): the clock, the
- * darkening, the broken panels and the panel set off this frame (DOA2U
- * 0x180470 plays its own record of the same) */
-static int s_replay_fed;
-void dz_replay(uint8_t *b, int play)
+/* ── the KO replay (rule 10) ──────────────────────────────────────────── */
+/* DOA2U (0x17FD00 records at a frame's start, 0x180470 plays back at the
+ * same place): the clock, frame and darkening timer (+0x44 / +0x48 / +0x4A),
+ * the lit side +0x5F, the panel a fighter is splatted into (+0x60 / +0x61),
+ * the cycle +0x62 (0x18D310) and the broken bits +0x4B; everything else
+ * runs in the replay as in the fight from those (the curves and parts on
+ * GetStageTimeStep, skipped while the replay holds still, 0x8A7EFE), and the
+ * stage work's +0x87 at the replay's start (0x14C280) re-syncs the stage to
+ * the clock (0x188D50, the seek, parts A2 / B4 / C3 / D4, the light sets,
+ * the warning lights), with no Init.
+ *
+ * Here (D2S_REPLAY_BYTES a record, saved after the frame's update): the
+ * frame's start, captured before its update (rp_capture), and what came
+ * into it (the panel set off, the wobble). A played record re-runs the
+ * stage's update from that state, once a record: a record played again
+ * (the replay's 0.5 speed) holds the stage still, the next one steps it as
+ * the fight did; any other (the first, a rewind) re-syncs to the clock and
+ * puts the panels and the explosion back from the record (the explosion's
+ * pieces rebuilt from its seed and frame). The live state at the replay's
+ * start is kept and put back when it ends.
+ *
+ *   0 clock (f32)      4 darkening timer 0xE22730 (s16)   6 lit side 0xE223D4
+ *   7 cycle            8 broken bits (20)                 12 panel set off (0xFF none)
+ *  13 explosion frame (0xFF none)   14 sequence (u16)      16 explosion's panel
+ *  17 wobble: 1 axis, 2 edge -6, 4 started   18 / 20 wobble 0xE22664 / 0xE22920 (u16, after its start)
+ *  22 explosion seed  24 three exploding panels {index, timer}   30 side 0xE220D4   31 0xD2 */
+typedef struct {
+    float clock; int cycle, boom_t, boom_side, boom_side2;
+    uint32_t broken;
+    int act[3], act_t[3];
+    int explo, ex_panel; uint16_t seed, seq;
+    uint32_t wob_a, wob_d; int wob_axis; float wob_e;
+    int trig, fired;
+} DzRec;
+#define DZ_REC_MAGIC 0xD2u
+static DzRec s_pre;            /* this live frame's start, saved after its update */
+static int s_pre_ok;
+static uint16_t s_rp_n;        /* records saved: the next one's sequence */
+static DzRec s_rp;             /* the played record (dz_replay, before the draw) */
+static int s_rp_have;
+static int s_rp_seq = -1;      /* the record last played in this replay, -1 none */
+static struct { int ok; DzRec r; Panel pan[N_PANELS]; } s_snap;   /* the live state at the replay's start */
+
+static void rp_capture(DzRec *r)
 {
-    uint32_t bits = 0;
-    int16_t bt;
-    int i;
-    if (!s_ready || !s_inited) return;
-    if (!play) {
-        memset(b, 0, D2S_REPLAY_BYTES);
-        for (i = 0; i < N_PANELS; i++) if (s_pan[i].broken) bits |= 1u << i;
-        memcpy(b, &s_clock, 4);
-        bt = (int16_t)s_boom_t; memcpy(b + 4, &bt, 2);
-        b[6] = (uint8_t)(int8_t)s_boom_side2;
-        b[7] = (uint8_t)s_cycle;
-        memcpy(b + 8, &bits, 4);
-        b[12] = (uint8_t)(s_trig < 0 ? 0xFF : s_trig);
-        b[13] = (uint8_t)(int8_t)s_hit_fighter;
-        memcpy(b + 16, s_hit_bone, 12);
-        s_trig = -1;
-        return;
+    int i, n = 0;
+    memset(r, 0, sizeof *r);
+    r->clock = s_clock; r->cycle = s_cycle;
+    r->boom_t = s_boom_t; r->boom_side = s_boom_side; r->boom_side2 = s_boom_side2;
+    for (i = 0; i < 3; i++) r->act[i] = -1;
+    for (i = 0; i < N_PANELS; i++) {
+        if (s_pan[i].broken) r->broken |= 1u << i;
+        if (s_pan[i].state == 3 && n < 3) { r->act[n] = i; r->act_t[n] = s_pan[i].timer < 0 ? 0 : s_pan[i].timer > 255 ? 255 : s_pan[i].timer; n++; }
     }
-    memcpy(&s_replay_clock, b, 4);
-    if (!(s_replay_clock >= 0.0f && s_replay_clock < 4000.0f)) return;
-    s_clock = s_replay_clock;
+    r->explo = s_explo_t; r->ex_panel = s_explo_t >= 0 ? s_ex_panel : -1; r->seed = s_ex_seed;
+    r->wob_a = s_wob_a; r->wob_d = s_wob_d; r->wob_axis = s_wob_axis; r->wob_e = s_wob_e;
+    r->trig = -1;
+}
+static void rp_pack(uint8_t *b, const DzRec *r)
+{
+    int16_t bt = (int16_t)r->boom_t;
+    uint16_t u;
+    int i;
+    memset(b, 0, D2S_REPLAY_BYTES);
+    memcpy(b, &r->clock, 4);
+    memcpy(b + 4, &bt, 2);
+    b[6] = (uint8_t)(int8_t)r->boom_side;
+    b[7] = (uint8_t)r->cycle;
+    memcpy(b + 8, &r->broken, 4);
+    b[12] = r->trig < 0 || r->trig >= N_PANELS ? 0xFF : (uint8_t)r->trig;
+    b[13] = r->explo < 0 ? 0xFF : (uint8_t)r->explo;
+    memcpy(b + 14, &r->seq, 2);
+    b[16] = r->ex_panel < 0 ? 0xFF : (uint8_t)r->ex_panel;
+    b[17] = (uint8_t)((r->wob_axis ? 1 : 0) | (r->wob_e < 0.0f ? 2 : 0) | (r->fired ? 4 : 0));
+    u = (uint16_t)r->wob_d; memcpy(b + 18, &u, 2);
+    u = (uint16_t)r->wob_a; memcpy(b + 20, &u, 2);
+    memcpy(b + 22, &r->seed, 2);
+    for (i = 0; i < 3; i++) { b[24 + i * 2] = r->act[i] < 0 ? 0xFF : (uint8_t)r->act[i]; b[25 + i * 2] = (uint8_t)r->act_t[i]; }
+    b[30] = (uint8_t)(int8_t)r->boom_side2;
+    b[31] = DZ_REC_MAGIC;
+}
+static int rp_unpack(DzRec *r, const uint8_t *b)
+{
+    int16_t bt;
+    uint16_t u;
+    int i;
+    if (b[31] != DZ_REC_MAGIC) return 0;   /* not a record of this stage's (the core zeroes it) */
+    memset(r, 0, sizeof *r);
+    memcpy(&r->clock, b, 4);
+    if (!(r->clock >= 0.0f && r->clock < 4000.0f)) return 0;
+    memcpy(&bt, b + 4, 2); r->boom_t = bt;
+    r->boom_side = (int8_t)b[6];
+    r->cycle = b[7];
+    memcpy(&r->broken, b + 8, 4);
+    r->trig = b[12] < N_PANELS ? b[12] : -1;
+    r->explo = b[13] <= 0x96 ? b[13] : -1;
+    memcpy(&r->seq, b + 14, 2);
+    r->ex_panel = b[16] < N_PANELS ? b[16] : -1;
+    r->wob_axis = b[17] & 1; r->wob_e = (b[17] & 2) ? -6.0f : 6.0f; r->fired = (b[17] & 4) != 0;
+    memcpy(&u, b + 18, 2); r->wob_d = u;
+    memcpy(&u, b + 20, 2); r->wob_a = u;
+    memcpy(&r->seed, b + 22, 2);
+    for (i = 0; i < 3; i++) { r->act[i] = b[24 + i * 2] < N_PANELS ? b[24 + i * 2] : -1; r->act_t[i] = b[25 + i * 2]; }
+    r->boom_side2 = (int8_t)b[30];
+    return 1;
+}
+/* the explosion e frames in at panel p: its pieces run again from the
+ * start, undrawn (explosion_frame re-seeds each frame from the seed) */
+static void explo_rebuild(int e, int p, uint16_t seed)
+{
+    int l = s_live, t;
+    explosions_reset();
+    if (e < 1 || e > 0x96 || p < 0 || p >= N_PANELS) return;
+    explo_at(p, seed);
+    s_live = 1;
+    for (t = 0; t < e; t++) {
+        s_explo_t = t;
+        explosion_frame();
+        particles_step();
+        if (s_explo_t >= 0) debris_step();
+    }
+    s_live = l;
+}
+/* a record's (or the kept) frame start into the stage; panels: the panels
+ * from the record too (a re-sync); explo 1: the explosion rebuilt, 0: only
+ * when it is not where the record has it */
+static void rp_apply(const DzRec *r, int panels, int explo)
+{
+    int i;
+    s_replay_clock = r->clock;
+    s_clock = r->clock;
     s_frame = (int)floorf(s_clock);
     s_frac = s_clock - floorf(s_clock);
-    memcpy(&bt, b + 4, 2); s_boom_t = bt;
-    s_boom_side2 = (int8_t)b[6];
-    s_cycle = b[7];
-    memcpy(&bits, b + 8, 4);
-    for (i = 0; i < N_PANELS; i++) if (s_pan[i].state != 1 && s_pan[i].state != 3) s_pan[i].broken = (uint8_t)((bits >> i) & 1u);
-    if (b[12] < N_PANELS && s_pan[b[12]].state != 3) {
-        s_pan[b[12]].state = 1; s_pan[b[12]].broken = 0;
-        s_hit_fighter = (int8_t)b[13];
-        memcpy(s_hit_bone, b + 16, 12);
+    s_cycle = r->cycle;
+    s_boom_t = r->boom_t; s_boom_side = r->boom_side; s_boom_side2 = r->boom_side2;
+    s_wob_a = r->wob_a; s_wob_d = r->wob_d; s_wob_axis = r->wob_axis; s_wob_e = r->wob_e;
+    if (panels) {
+        for (i = 0; i < N_PANELS; i++) {
+            Panel *q = &s_pan[i];
+            q->broken = (uint8_t)((r->broken >> i) & 1u);
+            q->state = q->broken ? 4 : 0;
+            q->timer = 0;
+        }
+        for (i = 0; i < 3; i++) if (r->act[i] >= 0) { s_pan[r->act[i]].state = 3; s_pan[r->act[i]].timer = r->act_t[i]; }
     }
-    s_replay_fed = 1;
+    if (explo || panels || s_explo_t != r->explo || (s_explo_t >= 0 ? s_ex_panel : -1) != r->ex_panel)
+        explo_rebuild(r->explo, r->ex_panel, r->seed);
+}
+void dz_replay(uint8_t *b, int play)
+{
+    if (!s_ready || !s_inited) return;
+    if (!play) {   /* after a live frame's update */
+        if (!s_pre_ok) return;   /* no update this frame: no record */
+        s_pre.trig = s_trig;
+        s_pre.fired = s_wob_fired;
+        s_pre.wob_a = s_wob_a; s_pre.wob_d = s_wob_d; s_pre.wob_axis = s_wob_axis; s_pre.wob_e = s_wob_e;
+        s_pre.seq = ++s_rp_n;
+        rp_pack(b, &s_pre);
+        s_pre_ok = 0;
+        return;
+    }
+    s_rp_have = rp_unpack(&s_rp, b);   /* applied in the draw, where DOA2U plays its record back */
 }
 
 /* DangerZone_UpdateAndDraw 0x18D310 */
@@ -2672,30 +2851,71 @@ void dz_draw(int live)
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
     static uint32_t s_last_xpr;
     static int s_was_replay;
-    int rep = d2s_replay(), play = rep && s_replay_fed, prev, i, cut;
-    if (!xpr || !s_ready) return;
+    int rep = d2s_replay(), restore = 0, jump = 0, prev, i, cut;
+    if (!xpr || !s_ready) { s_rp_have = 0; return; }
     s_resync = 0;
+    s_pre_ok = 0;
+    if (rep && !s_was_replay) {   /* the KO replay starts: keep the fight's state for after it */
+        rp_capture(&s_snap.r);
+        memcpy(s_snap.pan, s_pan, sizeof s_pan);
+        s_snap.ok = 1;
+        s_rp_seq = -1;
+        s_resync = 1;
+    }
+    if (!rep && s_was_replay && s_snap.ok) {   /* back from it: the fight's state, before a round's reset takes it */
+        memcpy(s_pan, s_snap.pan, sizeof s_pan);
+        rp_apply(&s_snap.r, 0, 1);
+        s_snap.ok = 0;
+        restore = 1;
+        s_resync = 1;
+    }
+    s_was_replay = rep;
     if (d2s_take_load(D2S_DANGERZONE)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
     {   /* rollback.491: +0x75 is "not the fight's first round" (DOA2U loads a stage a fight): a fight on
          * the Stage Select reel's copy, or a rematch, started on the last clock */
         int first = d2s_take_fight_start(D2S_DANGERZONE);
-        if (xpr != s_last_xpr) { s_last_xpr = xpr; s_round = 0; d2s_take_reset(D2S_DANGERZONE); stage_init(); }
-        else if (d2s_take_reset(D2S_DANGERZONE)) { s_round = !first; stage_init(); }
+        if (xpr != s_last_xpr) { s_last_xpr = xpr; s_round = 0; d2s_take_reset(D2S_DANGERZONE); stage_init(); restore = 0; }
+        else if (d2s_take_reset(D2S_DANGERZONE)) {
+            if (rep) s_resync = 1;   /* the KO replay's start: DOA2U's +0x87 (0x14C280 at REPLAY) re-syncs, no Init */
+            else { s_round = !first; stage_init(); restore = 0; }
+        }
     }
-    if (s_was_replay && !rep) s_resync = 1;   /* back from the KO replay */
-    s_was_replay = rep;
-    /* in the KO replay the stage moves only on the replay's own record */
-    s_live = live && (!rep || play);
+    /* in the KO replay the stage moves once a record, from the record */
+    s_play = s_rp_fwd = s_rp_back = 0;
+    if (rep && s_rp_have && live) {
+        int d = s_rp_seq < 0 ? 0x7FFF : (int16_t)(uint16_t)(s_rp.seq - (uint16_t)s_rp_seq);
+        if (d != 0) {
+            s_play = 1;
+            s_rp_fwd = d == 1;
+            s_rp_back = d < 0;
+            jump = !s_rp_fwd;
+            s_rp_fired = s_rp.fired;
+            s_rp_seq = s_rp.seq;
+        }
+    }
+    s_live = live && (!rep || s_play);
     s_flyby = !d2s_live_fight() && !rep;
-    if (s_resync) resync_explosions();
+    if (jump) s_resync = 1;
+    if (s_resync && !restore) resync_explosions();
+    if (s_play) rp_apply(&s_rp, jump, 0);
+    if (d2s_test() && (jump || restore)) {
+        fprintf(stderr, TAG " replay: %s, clock %.1f cycle %d explo %d boom %d\n", restore ? "over, the fight's state back" :
+                s_rp_back ? "backwards: re-sync" : "re-sync to the record", s_clock, s_cycle, s_explo_t, s_boom_t);
+        fflush(stderr);
+    }
     d2s_camera_update();
     d2s_push_matrix();
     d2s_m_copy_from_guest(&d2s_world, A_WORLD_MATRIX);
     d2s_w = d2s_world; d2s_w_translate(0.0f, 1.0f, 0.0f); s_ring = d2s_w;
     lights_frame();
-    if (!rep) explosion_trigger();
+    if (!rep) {   /* the frame's start, for its record (dz_replay) */
+        s_trig = -1;
+        rp_capture(&s_pre);
+        s_pre_ok = 1;
+        explosion_trigger();
+    } else if (s_play && s_rp.trig >= 0 && s_pan[s_rp.trig].state == 0) s_pan[s_rp.trig].state = 1;   /* 0x180470 */
     /* DangerZone_ProcessMotionCurves 0x189690 */
-    if (!play) { lift_step(); lift_sounds(); }
+    lift_step(); lift_sounds();
     for (i = 0; i < 2; i++) s_left[i] = d2s_fx_curve_left(&s_co[i].c[0]);
     /* the floor and the lift's seek */
     prev = s_floor;
@@ -2704,20 +2924,19 @@ void dz_draw(int live)
     if (prev != s_floor) {
         float t;
         if (prev < 0) { t = s_clock - 750.0f; if (s_floor > 0) t -= (float)(s_floor * 0x19F - 0x19F); }
-        else if (play) t = s_floor + s_cycle * 4 < 1 ? s_clock - 750.0f : ((s_clock - 2509.0f) - (float)(s_floor * 0x19F - 0x19F)) + 1759.0f;
+        else if (s_rp_back) t = s_floor + s_cycle * 4 < 1 ? s_clock - 750.0f : ((s_clock - 2509.0f) - (float)(s_floor * 0x19F - 0x19F)) + 1759.0f;
         else t = fmodf(s_clock - 2094.0f, 415.0f) + 1344.0f;
         lift_seek(0, t);
     }
-    if (!play) {
-        parts_a1();
-        if (s_resync) for (i = 0; i < 4; i++) parts_a2(i);
-        if (s_frame < 1000) { parts_b1(); parts_b3(); }
-        if (s_resync) parts_b4();
-        parts_d1();
-        if (!s_resync) parts_d3(); else parts_d4();
-        parts_c1();
-        if (!s_resync) parts_c2(); else parts_c3();
-    }
+    /* the parts (each steps on s_live: not while the replay holds a record) */
+    parts_a1();
+    if (s_resync) for (i = 0; i < 4; i++) parts_a2(i);
+    if (s_frame < 1000) { parts_b1(); parts_b3(); }
+    if (s_resync) parts_b4();
+    parts_d1();
+    if (!s_resync) parts_d3(); else parts_d4();
+    parts_c1();
+    if (!s_resync) parts_c2(); else parts_c3();
     wobble_start();
     build_matrices();
     if (s_flare_ok && s_vis[2]) { d2s_w = s_m[1]; d2s_fx_flare_occlusion(&s_flare); }   /* TestLensFlareSuns */
@@ -2745,12 +2964,11 @@ void dz_draw(int live)
     draw_ring();
     stage_se();
     clock_advance();
-    /* the late effects until the core calls dz_late (k_g's late field):
-     * the additive draws are queued after the fighters either way */
-    if (!s_late_hooked) late_body();
+    d2s_extra_effect(3, dz_fx3);
+    d2s_extra_effect(5, dz_fx5);
     lights_frame();
     d2s_pop_matrix();
-    s_replay_fed = 0;
+    s_rp_have = 0;
     if (d2s_test()) {
         static unsigned s_n;
         if ((s_n++ % 120u) == 0) {

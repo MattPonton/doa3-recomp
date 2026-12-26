@@ -18,19 +18,19 @@
  *   lights kept for the effects (0xE1A508), the billboard (0xE165B0);
  *   the updates (live frames): steam, the ambient arcs (pillars, wall
  *   panels, floor), the events (the splat burst A, the floor-slam burst B),
- *   the shock arcs, the console blink, the busy flag;
+ *   the shock arcs, the console blink, the busy flag (in the KO replay the
+ *   events, shocks and tank pushes come from the played record: bl_replay);
  *   the scenery: StageFx (0x2677D0 with Biolab's sort 0x1758D0), the
  *   unfaded list 0x6EDEF8, pass 1, the list 0x6EE2A0;
  *   the texture animations, the glow;
  *   DOA2U's extra effect slots 1 / 3 (0x17A420 / 0x17A470: the per-entry
- *   effects in the sorted order, pass 0 of StageFx): queued into DOA3's
- *   last render list from here, so they run after the fighters as DOA2U's
- *   effect slots do (guide 11.3).
+ *   effects in the sorted order, pass 0 of StageFx): queued from here,
+ *   slot 1's before the fighters' hair and slot 3's after it (d2s_draw_slot,
+ *   guide 26.6d).
  *
  * DOA2U draw calls: DrawOpaqueObject -> d2s_draw_opaque (drawn now);
- * DrawObjectEx(.., 0x700, a) -> opaque at a >= 1, else d2s_draw_alpha;
- * every additive effect (SetBlendFunc(0x302, 1)) -> d2s_draw_alpha (the
- * last list keeps the blend factors in the object's header);
+ * DrawObjectEx(.., 0x700, a) -> d2s_draw_ex (the lists keep the blend
+ * factors in the object's header);
  * DrawObjectsComplex(obj, matrices, n, alphas) -> one d2s_draw_alpha a
  * matrix. */
 #define RECOMP_GENERATED_CODE
@@ -137,8 +137,27 @@ static int s_fight;              /* not the menu backdrop (0x264F70): the fight-
 static unsigned s_budget;        /* effect objects left this frame (DOA3's last list holds ~760) */
 #define FX_BUDGET 520u
 
-static float frnd(void) { return (float)d2s_fx_rand() * 3.0517578e-05f; }
-static int irnd(void) { return (int)d2s_fx_rand(); }
+/* DOA2U's Core::Math::Random (d2s_fx_rand), except while an event spawns:
+ * then the event's own stream (ev_seed: the event's kind, serial and place),
+ * so a spawn the KO replay makes again or rebuilds (bl_replay) throws its
+ * pieces as the fight's did. The CRT's LCG either way. */
+static uint32_t s_lrng;
+static int s_lrng_on;
+static unsigned rnd15(void)
+{
+    if (!s_lrng_on) return d2s_fx_rand();
+    s_lrng = s_lrng * 0x343FDu + 0x269EC3u;
+    return (s_lrng >> 16) & 0x7FFFu;
+}
+static float frnd(void) { return (float)rnd15() * 3.0517578e-05f; }
+static int irnd(void) { return (int)rnd15(); }
+static uint32_t ev_seed(int kind, int ser, int a, int b)
+{
+    uint32_t h = (uint32_t)kind * 0x9E3779B1u ^ (uint32_t)ser * 0x85EBCA6Bu ^ (uint32_t)(uint16_t)a * 0xC2B2AE35u ^ (uint32_t)(uint16_t)b * 0x27D4EB2Fu;
+    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+    return h ? h : 1u;
+}
+static uint8_t next_ser(int s, int mask) { s = (s + 1) & mask; return (uint8_t)(s ? s : 1); }   /* an event's serial: 1.. (0 none) */
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 static float fsin(int a) { return d2s_fx_sin16(a); }
 static float fcos(int a) { return d2s_fx_cos16(a); }
@@ -162,14 +181,14 @@ static void lights_restore(void)
     for (k = 0; k < 4; k++) { PUSH32(esp, k); PUSH32(esp, 0); sub_000BBF20(); esp += 4; }
     PUSH32(esp, 0); sub_00180060();
 }
-/* an effect object into the frame's last list (after the fighters) */
+/* an effect object (0x700): there and then, or where its slot is (d2s_draw_slot) */
 static void fx_put(uint32_t id, float a)
 {
     if (!(a > 0.0f) || !s_budget) return;
     s_budget--;
-    d2s_draw_alpha(id, a > 1.0f ? 1.0f : a);
+    d2s_draw_ex(id, 0x700, a);
 }
-static void ex700(uint32_t id, float a) { if (a >= 1.0f) d2s_draw_opaque(id); else d2s_draw_alpha(id, a); }
+static void ex700(uint32_t id, float a) { d2s_draw_ex(id, 0x700, a); }
 static int obj_ok(uint32_t id) { return id < 0x280u && d2s_obj_at(id) != 0; }
 
 /* ── StageFx: the scenery (E1) ────────────────────────────────────────── */
@@ -969,7 +988,11 @@ static void farc_draw(int k, int pass)   /* Biolab_DrawFloorArc (0x170B20) */
  * the Yozakura precedent) or on +0x62 turning 3 should DOA3 give it. */
 static struct { int f, cool, t; float fog, scr; } s_eva, s_evb;   /* 0xE20B0C.. / 0xE1CBD4.. */
 static int s_pend_a = -1, s_pend_b = -1;   /* the fighter that triggered this frame */
-static int s_rp_a = 2, s_rp_b = 2, s_rp_on;   /* a played replay frame's event bytes */
+/* each event's last spawn, for the replay records (bl_replay): its serial
+ * (1..255, 0 none this round), fighter, frames since (saturating at 255)
+ * and place (bone 0, in mm: the spawn runs from it, live or replayed) */
+typedef struct { uint8_t ser, f; int age; int16_t q[3]; } EvRec;
+static EvRec s_ra, s_rb;
 static float s_flash_pos[4];               /* 0xE1D35C: the last event's place */
 static Flick s_fla, s_flb;                 /* 0xE1EAF8 / 0xE18540: the flash sprites 0xC9 */
 static uint32_t s_fog_now[8];
@@ -1293,48 +1316,50 @@ static void bursts_draw(int pass)
 
 /* ── the events ───────────────────────────────────────────────────────── */
 static void fog_flash(float k);
-static void event_a_spawn(int f)   /* Biolab_SplatEvent_Spawn (0x177A30) */
+static void q_from_bone(int f, int16_t *q)   /* bone 0 in mm */
 {
     float p[4] = { 0, 0, 0, 1.0f };
+    int i;
     d2s_bone_pos(f, 0, p);
-    p[3] = 1.0f;
-    s_eva.f = f;
-    s_eva.cool = 20;
-    s_eva.t = 20;
-    spawn_burst(p);
-    spawn_ceiling(p);
-    spawn_motes(p);
-    spawn_dust(p, f);
-    memcpy(s_flash_pos, p, sizeof s_flash_pos);
-    flick_start(&s_fla, p);
-    d2s_fx_se_at_fighter(0xBD, f);
+    for (i = 0; i < 3; i++) {
+        float v = clampf(p[i] * 1000.0f, -32767.0f, 32767.0f);
+        q[i] = (int16_t)(v < 0.0f ? v - 0.5f : v + 0.5f);
+    }
 }
-static void event_b_spawn(int f)   /* Biolab_SlamEvent_Spawn (0x177D10) */
+/* Biolab_SplatEvent_Spawn (0x177A30) / SlamEvent_Spawn (0x177D10) at a
+ * place: the pieces from the event's stream, the timers, the flash */
+static void event_spawn(int which, const EvRec *r)
 {
-    float p[4] = { 0, 0, 0, 1.0f };
-    d2s_bone_pos(f, 0, p);
-    p[3] = 1.0f;
-    s_evb.f = f;
-    s_evb.cool = 20;
-    s_evb.t = 8;
-    s_grav = 0x3B5ED289u;
-    spawn_burst(p);
-    spawn_slam_sparks(p, f);
+    float p[4];
+    int f = r->f & 1;
+    p[0] = (float)r->q[0] * 0.001f; p[1] = (float)r->q[1] * 0.001f; p[2] = (float)r->q[2] * 0.001f; p[3] = 1.0f;
+    s_lrng = ev_seed(which, r->ser, r->q[0], r->q[2]);
+    s_lrng_on = 1;
+    if (!which) {
+        s_eva.f = f; s_eva.cool = 20; s_eva.t = 20;
+        spawn_burst(p);
+        spawn_ceiling(p);
+        spawn_motes(p);
+        spawn_dust(p, f);
+    } else {
+        s_evb.f = f; s_evb.cool = 20; s_evb.t = 8;
+        s_grav = 0x3B5ED289u;
+        spawn_burst(p);
+        spawn_slam_sparks(p, f);
+    }
+    s_lrng_on = 0;
     memcpy(s_flash_pos, p, sizeof s_flash_pos);
-    flick_start(&s_flb, p);
-    d2s_fx_se_at_fighter(0xBD, f);
+    flick_start(which ? &s_flb : &s_fla, p);
+    if (!d2s_replay()) d2s_fx_se_at_fighter(0xBD, f);   /* DOA3 has no stage SEs in its replay */
+    *(which ? &s_rb : &s_ra) = *r;
+    (which ? &s_rb : &s_ra)->age = 0;
 }
-/* Biolab_SplatEvent_Start (0x177AD0) / SlamEvent_Start (0x177DB0): the
- * spawn on a trigger (live: the fighters' state, replay: the recorded
- * byte, 2 none), the timers, Biolab_FlashAState / FlashBState */
-static void event_start(int which)
+/* Biolab_SplatEvent_Start (0x177AD0) / SlamEvent_Start (0x177DB0) after
+ * the spawn, then the fog / screen factors of SplatEvent_Update (0x1796F0)
+ * / SlamEvent_Update (0x179830): one frame of an event's state */
+static void event_tick(int which)
 {
     struct { int f, cool, t; float fog, scr; } *ev = which ? (void *)&s_evb : (void *)&s_eva;
-    int *pend = which ? &s_pend_b : &s_pend_a, rp = which ? s_rp_b : s_rp_a;
-    if (d2s_replay()) {
-        if (s_rp_on && rp != 2 && 20 - ev->cool > 4) { if (which) event_b_spawn(rp & 1); else event_a_spawn(rp & 1); }
-    } else if (*pend >= 0 && ev->cool < 1) { if (which) event_b_spawn(*pend); else event_a_spawn(*pend); }
-    *pend = -1;
     if (--ev->cool < 0) ev->cool = -1;
     if (--ev->t < 0) ev->t = -1;
     /* FlashAState / FlashBState (0x172C50 / 0x172F70): entry 0x18's cylinder at the flash */
@@ -1342,34 +1367,54 @@ static void event_start(int which)
     s_burst_cyl.pad = 1.0f; s_burst_cyl.y1 = 1.0f; s_burst_cyl.r = 1.0f;
     if (ent(0x18)) { ent(0x18)->px = s_flash_pos[0]; ent(0x18)->pz = s_flash_pos[2]; ent(0x18)->radius = 1.0f; }
     flicker_one(which ? &s_flb : &s_fla);
-}
-static void event_a_update(void)   /* Biolab_SplatEvent_Update (0x1796F0) */
-{
-    if (!s_fight) return;
-    if (s_anim) event_start(0);
-    if (s_eva.t <= 10) {
-        if (s_eva.t < 1) { s_eva.fog = 0.0f; s_eva.scr = 0.0f; }
-        else {
-            float t = (float)(10 - s_eva.t) / 10.0f, t3 = t * t * t;
-            s_eva.fog = clampf(1.0f - t3 * t3, 0.0f, 1.0f);
-            s_eva.scr = clampf(1.0f - t3, 0.0f, 1.0f);
+    if (!which) {
+        if (s_eva.t <= 10) {
+            if (s_eva.t < 1) { s_eva.fog = 0.0f; s_eva.scr = 0.0f; }
+            else {
+                float t = (float)(10 - s_eva.t) / 10.0f, t3 = t * t * t;
+                s_eva.fog = clampf(1.0f - t3 * t3, 0.0f, 1.0f);
+                s_eva.scr = clampf(1.0f - t3, 0.0f, 1.0f);
+            }
+        } else {
+            s_eva.fog = s_eva.fog != 1.0f ? 1.0f : 0.986f;
+            s_eva.scr = 1.0f;
         }
     } else {
-        if (s_anim) s_eva.fog = s_eva.fog != 1.0f ? 1.0f : 0.986f;
-        s_eva.scr = 1.0f;
+        if (s_evb.t > 5) { s_evb.fog = 1.0f; s_evb.scr = 1.0f; }
+        else if (s_evb.t <= 0) { s_evb.fog = 0.0f; s_evb.scr = 0.0f; }
+        else {
+            float t = (float)(5 - s_evb.t) / 5.0f, t3 = t * t * t;
+            s_evb.scr = clampf(1.0f - t, 0.0f, 1.0f);
+            s_evb.fog = clampf(1.0f - t3 * t3, 0.0f, 1.0f);
+        }
     }
 }
-static void event_b_update(void)   /* Biolab_SlamEvent_Update (0x179830) */
+/* One moving frame of the events, in Biolab_UpdateAndDraw's order: Event
+ * A (its spawn, a: NULL none), the pieces, Event B (b). The fight runs it
+ * with the fighters' triggers (events_live), the KO replay with the
+ * played records' spawns (events_replay). */
+static void events_frame(const EvRec *a, const EvRec *b)
 {
-    if (!s_fight) return;
-    if (s_anim) event_start(1);
-    if (s_evb.t > 5) { s_evb.fog = 1.0f; s_evb.scr = 1.0f; }
-    else if (s_evb.t <= 0) { s_evb.fog = 0.0f; s_evb.scr = 0.0f; }
-    else {
-        float t = (float)(5 - s_evb.t) / 5.0f, t3 = t * t * t;
-        s_evb.scr = clampf(1.0f - t, 0.0f, 1.0f);
-        s_evb.fog = clampf(1.0f - t3 * t3, 0.0f, 1.0f);
-    }
+    if (s_fight) { if (a) event_spawn(0, a); event_tick(0); }
+    particles_update();
+    if (s_fight) { if (b) event_spawn(1, b); event_tick(1); }
+}
+static void events_clear(void)   /* Biolab_ResetFlashA / B, ResetBurstA .. ResetSlamFlash: the replay's rebuild */
+{
+    particles_reset();
+    memset(&s_eva, 0, sizeof s_eva); memset(&s_evb, 0, sizeof s_evb);
+    s_eva.f = s_evb.f = 2; s_eva.cool = s_eva.t = s_evb.cool = s_evb.t = -1;
+    s_fla.t = s_flb.t = -1;
+    s_grav = 0x3A03126Fu;
+}
+static void events_live(void)   /* a fight's frame: a trigger (ev_take) spawns once the event's 20 frames are over */
+{
+    EvRec a, b;
+    int sa = s_fight && s_pend_a >= 0 && s_eva.cool < 1, sb = s_fight && s_pend_b >= 0 && s_evb.cool < 1;
+    if (sa) { a.ser = next_ser(s_ra.ser, 0xFF); a.f = (uint8_t)s_pend_a; a.age = 0; q_from_bone(s_pend_a, a.q); }
+    if (sb) { b.ser = next_ser(s_rb.ser, 0xFF); b.f = (uint8_t)s_pend_b; b.age = 0; q_from_bone(s_pend_b, b.q); }
+    s_pend_a = s_pend_b = -1;
+    events_frame(sa ? &a : NULL, sb ? &b : NULL);
 }
 /* Biolab_FogFlashA / B (0x16D810 / 0x16DF20): the fog toward 0x6EEC40 */
 static void fog_flash(float k)
@@ -1398,6 +1443,8 @@ const uint32_t *bl_fog(void) { return s_fog_on ? s_fog_now : NULL; }
 typedef struct { int life, f, bone, pillar; float src[3]; Arc a; } Shock;
 static Shock s_shk[2][8];   /* [0] pillars (0xE1D3B0), [1] panels */
 static int s_shock_cool[2] = { -1, -1 };
+typedef struct { uint8_t ser, geo; int age; } ShRec;   /* each fighter's last shock, for the replay records */
+static ShRec s_rs[2];
 
 static void shock_point(const Shock *s, float *o)   /* the bolt's source, wobbling */
 {
@@ -1405,45 +1452,58 @@ static void shock_point(const Shock *s, float *o)   /* the bolt's source, wobbli
     o[1] = s->src[1] + (frnd() - 0.5f) * 0.2f;
     o[2] = s->src[2] + (frnd() - 0.5f) * 0.2f;
 }
-static void shock_start(int f)
+/* the shock's sources: set 0 the pillar kp's electrode idx, 1 the wall panels' point idx */
+static void shock_src(int set, int kp, int idx, float *o)
 {
-    float b[4] = { 0, 0, 0, 1 }, best = 100000.0f;
-    int k, kp = 0, i, j, set, order[8], n;
-    float src[8][3], dd[8];
+    if (set == 0) {
+        int ea = s_electrode[kp * 5 + (idx < 5 ? idx : 4)];
+        o[0] = fcos(ea) * 1.75f + s_pillar[kp][0];
+        o[1] = s_pillar[kp][1];
+        o[2] = fsin(ea) * -1.75f + s_pillar[kp][2];
+    } else memcpy(o, s_panel_pts[idx & 7], 12);
+}
+/* Biolab_PillarShockArcs / PanelShockArcs' choice for fighter f: the set
+ * (within 3.0 of a pillar: its electrodes nearest in angle, else the wall
+ * panels' points nearest), as set | pillar << 1 | first << 2 | second << 5 */
+static int shock_geo(int f)
+{
+    float best = 100000.0f, dd[8];
+    int k, kp = 0, i, j, set, order[8], n = 0;
     uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
     float fx = MEMF(p + 4u), fz = MEMF(p + 0xCu);
-    if (s_shock_cool[f] >= 0) return;
-    s_shock_cool[f] = 40;
     for (k = 0; k < 2; k++) {
         float dx = fx - s_pillar[k][0], dz = fz - s_pillar[k][2];
         if (dx * dx + dz * dz < best) { best = dx * dx + dz * dz; kp = k; }
     }
     set = best < 9.0f ? 0 : 1;
-    n = 0;
-    if (set == 0) {   /* the pillar's electrodes, nearest in angle first */
+    if (set == 0) {
         int16_t fa = (int16_t)(atan2f(-(fz - s_pillar[kp][2]), fx - s_pillar[kp][0]) * 10430.378f);
         for (i = 0; i < 5; i++) {
-            int ea = s_electrode[kp * 5 + i];
-            int16_t d = (int16_t)((int16_t)ea - fa);
-            dd[n] = (float)(d < 0 ? -d : d);
-            src[n][0] = fcos(ea) * 1.75f + s_pillar[kp][0];
-            src[n][1] = s_pillar[kp][1];
-            src[n][2] = fsin(ea) * -1.75f + s_pillar[kp][2];
-            n++;
+            int16_t d = (int16_t)((int16_t)s_electrode[kp * 5 + i] - fa);
+            dd[n++] = (float)(d < 0 ? -d : d);
         }
-    } else {          /* the wall panels' points, nearest first */
+    } else
         for (i = 0; i < 8; i++) {
             float dx = fx - s_panel_pts[i][0], dz = fz - s_panel_pts[i][2];
-            dd[n] = dx * dx + dz * dz;
-            memcpy(src[n], s_panel_pts[i], 12);
-            n++;
+            dd[n++] = dx * dx + dz * dz;
         }
-    }
     for (i = 0; i < n; i++) order[i] = i;
     for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) if (dd[order[j]] < dd[order[i]]) { k = order[i]; order[i] = order[j]; order[j] = k; }
+    return set | kp << 1 | order[0] << 2 | order[1] << 5;
+}
+/* the shock (0x178010 / 0x178660): the light at the fighter, SE 188, 2 x 4
+ * bolts from the two sources to random bones 0-13 (the shock's stream),
+ * 40 frames */
+static void shock_start(int f, int geo, uint8_t ser)
+{
+    float b[4] = { 0, 0, 0, 1 };
+    int i, set = geo & 1, kp = geo >> 1 & 1;
+    s_shock_cool[f] = 40;
     d2s_bone_pos(f, 0, b);
     if (set == 0) flick_start(&s_flick[f], b); else flick_start(&s_flick2[f], b);
-    if (s_anim) d2s_fx_se_at_fighter(0xBC, f);
+    if (s_anim && !d2s_replay()) d2s_fx_se_at_fighter(0xBC, f);
+    s_lrng = ev_seed(2 + f, ser, geo, 0);
+    s_lrng_on = 1;
     for (i = 0; i < 8; i++) {
         Shock *s = &s_shk[set][i];
         memset(s, 0, sizeof *s);
@@ -1451,10 +1511,12 @@ static void shock_start(int f)
         s->f = f;
         s->pillar = kp;
         s->bone = irnd() % 14;
-        memcpy(s->src, src[order[i >> 2]], 12);
+        shock_src(set, kp, geo >> (i < 4 ? 2 : 5) & 7, s->src);
         s->a.alpha = frnd() * 0.4f + 0.1f;
         s->a.scale = (frnd() + 1.0f) * 0.5f;
     }
+    s_lrng_on = 0;
+    s_rs[f].ser = ser; s_rs[f].geo = (uint8_t)geo; s_rs[f].age = 0;
 }
 static void shocks_update(void)
 {
@@ -1574,36 +1636,31 @@ static void ev_poll(void)
         prev[f][0] = slam; prev[f][1] = splat; prev[f][2] = wt;
     }
 }
-static void shocks_take(void)
+/* One moving frame of the shocks: fighter 0's start, fighter 1's (s0 / s1:
+ * NULL none), then the bolts and lights (the fight: shocks_live, the KO
+ * replay: shocks_replay) */
+static void shocks_frame(const ShRec *s0, const ShRec *s1)
 {
-    int f;
+    if (s0) shock_start(0, s0->geo, s0->ser);
+    if (s1) shock_start(1, s1->geo, s1->ser);
+    shocks_update();
+}
+static void shocks_live(void)
+{
+    ShRec r[2];
+    int f, go[2];
     for (f = 0; f < 2; f++) {
-        if (d2s_replay()) { if (s_rp_on && (s_rp_a >> 4 & (1 << f))) shock_start(f); }
-        else if (s_shock_req[f] && s_anim) shock_start(f);
+        go[f] = s_shock_req[f] && s_shock_cool[f] < 0;
+        if (go[f]) { r[f].ser = next_ser(s_rs[f].ser, 0xFF); r[f].geo = (uint8_t)shock_geo(f); r[f].age = 0; }
         s_shock_req[f] = 0;
     }
+    shocks_frame(go[0] ? &r[0] : NULL, go[1] ? &r[1] : NULL);
 }
-/* The replay: DOA2U records the events in ReplayData +0x48 (bits 0-1 A,
- * 2-3 B: the fighter while the event is 3 frames old or less, else 2) and
- * the shocks in +0x44; played back they fire again (0x177AD0 / 0x177DB0 /
- * 0x178010). Byte 0: A | shocks << 4, byte 1: B. */
-static int wobble_rec_bits(void);
-static void wobble_rp_set(int b);
-void bl_replay(uint8_t *bytes, int play)
+static void shocks_clear(void)
 {
-    if (!play) {
-        int f, sh = 0;
-        bytes[0] = (uint8_t)(20 - s_eva.cool <= 3 && s_eva.cool >= 0 ? s_eva.f & 1 : 2);
-        bytes[1] = (uint8_t)(20 - s_evb.cool <= 3 && s_evb.cool >= 0 ? s_evb.f & 1 : 2);
-        for (f = 0; f < 2; f++) if (s_shock_cool[f] >= 37) sh |= 1 << f;
-        bytes[0] |= (uint8_t)(sh << 4);
-        bytes[2] = (uint8_t)wobble_rec_bits();   /* ReplayData +0x4A */
-    } else {
-        s_rp_a = bytes[0] & 0xF; s_rp_b = bytes[1] & 0xF;
-        s_rp_a |= bytes[0] & 0x30;
-        wobble_rp_set(bytes[2] & 7);
-        s_rp_on = 1;
-    }
+    int k;
+    memset(s_shk, 0, sizeof s_shk);
+    for (k = 0; k < 2; k++) { s_flick[k].t = -1; s_flick2[k].t = -1; s_shock_cool[k] = -1; }
 }
 
 /* ── the tanks (E14-E18: Biolab_DrawTank 0x179E20) ────────────────────── */
@@ -1726,33 +1783,22 @@ static void bubbles_draw(int k)
  * (The vertex-buffer wobble 0x16FB70 and its snapshots 0x16F8D0 run only
  * in cutscene 7, the occupant scene: left out with E26.) */
 static struct { int t; float y, vy, ay, rx, vrx, arx, rz, vrz, arz; } s_wob[3];   /* 0xE1E9C8, 0x28 each */
-static int s_wob_rp;   /* a played replay frame's kicks (bits) */
-static int wobble_rec_bits(void)
+typedef struct { uint8_t ser, signs; int age; } WbRec;   /* each tank's last kick (serial 1..31), for the replay records */
+static WbRec s_rw[3];
+static void wobble_kick(int k, int signs, uint8_t ser)   /* Biolab_TankWobble_Step (0x16F2C0): the springs' push, its signs */
 {
-    int k, b = 0;
-    for (k = 0; k < 3; k++) if (s_wob[k].t >= 0 && 10 - s_wob[k].t < 5) b |= 1 << k;
-    return b;
-}
-static void wobble_rp_set(int b) { s_wob_rp = b; }
-static void wobble_kick(int k)
-{
-    s_wob[k].vy = (float)((irnd() & 1) * -2 + 1) * 0.06f;
-    s_wob[k].vrx = (float)((irnd() & 1) * -2 + 1) * 13500.0f;
-    s_wob[k].vrz = (float)((irnd() & 1) * -2 + 1) * 12400.0f;
+    s_wob[k].vy = (float)((signs & 1) * -2 + 1) * 0.06f;
+    s_wob[k].vrx = (float)((signs >> 1 & 1) * -2 + 1) * 13500.0f;
+    s_wob[k].vrz = (float)((signs >> 2 & 1) * -2 + 1) * 12400.0f;
     s_wob[k].t = 10;
+    s_rw[k].ser = ser; s_rw[k].signs = (uint8_t)signs; s_rw[k].age = 0;
 }
-static void wobble_update(void)
+/* One moving frame of the tanks: the kicks (kick[k]: NULL none), then
+ * every tank's springs */
+static void wobble_frame(const WbRec **kick)
 {
-    int k, f;
-    if (!s_anim) return;
-    for (k = 0; k < 3; k++) {
-        if (d2s_replay()) { if (s_rp_on && (s_wob_rp >> k & 1) && 10 - s_wob[k].t > 4) wobble_kick(k); }
-        else if (s_fight) for (f = 0; f < 2; f++) {
-            uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
-            float dx = MEMF(p + 4u) - s_tank[k][0], dz = MEMF(p + 0xCu) - s_tank[k][2];
-            if (MEM8(p + 0x40u) == 1 && dx * dx + dz * dz < 1.0f) wobble_kick(k);
-        }
-    }
+    int k;
+    for (k = 0; k < 3; k++) if (kick[k]) wobble_kick(k, kick[k]->signs, kick[k]->ser);
     for (k = 0; k < 3; k++) {
         {
             float *w = &s_wob[k].y;   /* y, vy, ay, rx, vrx, arx, rz, vrz, arz */
@@ -1768,6 +1814,198 @@ static void wobble_update(void)
         }
         if (--s_wob[k].t < 0) s_wob[k].t = -1;
     }
+}
+static void wobble_live(void)   /* a fight's frame: a splat within 1.0 kicks the tank, every frame it lasts (0x174E10) */
+{
+    WbRec r[3];
+    const WbRec *kick[3] = { NULL, NULL, NULL };
+    int k, f;
+    for (k = 0; k < 3; k++) {
+        if (s_fight) for (f = 0; f < 2; f++) {
+            uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
+            float dx = MEMF(p + 4u) - s_tank[k][0], dz = MEMF(p + 0xCu) - s_tank[k][2];
+            if (MEM8(p + 0x40u) == 1 && dx * dx + dz * dz < 1.0f) {
+                r[k].ser = next_ser(s_rw[k].ser, 0x1F);
+                r[k].signs = (uint8_t)((irnd() & 1) | (irnd() & 1) << 1 | (irnd() & 1) << 2);
+                r[k].age = 0;
+                kick[k] = &r[k];
+                break;
+            }
+        }
+    }
+    wobble_frame(kick);
+}
+static void wobble_clear(void)
+{
+    int k;
+    memset(s_wob, 0, sizeof s_wob);
+    for (k = 0; k < 3; k++) s_wob[k].t = -1;
+}
+
+/* â”€â”€ the KO replay (D2S_REPLAY_BYTES a record) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+ * DOA2U records Biolab's one-shot effects in each ReplayData record: the
+ * events' fighter while the event is 0-3 frames old, else 2 (+0x48 bits
+ * 0-1 A, 2-3 B: Biolab_SplatEvent_Start 0x177AD0 / SlamEvent_Start
+ * 0x177DB0), the shocked fighters (+0x44 / +0x46, Biolab_FlagShocked-
+ * Fighters 0x1729D0), the wall SE's fighter (+0x49, 0x175470) and the
+ * kicked tanks (+0x4A, Biolab_TankWobble_Update 0x174E10: kicked within 5
+ * frames). Played forwards, each fires again on a recorded fighter when its
+ * own timer says more than 4 frames since its last; played backwards
+ * (g_bReplayPlayBackwards 0x8A7ED4: Stage_IsReplayPlayback 0x18E360 is 1)
+ * nothing fires and every effect is cleared each frame (the reset blocks
+ * of 0x177AD0 / 0x177DB0 / 0x17A510, as on StageWork +0x87 or a jump,
+ * g_bReplayPlayJumped 0x8A7BE1). DOA3's replay starts with the round reset
+ * (d2s.c replay_start: DOA2U's +0x87), plays a record twice when slowed and
+ * runs backwards, so here each record keeps the effects' last start
+ * instead: its serial, fighter, frames since and place (events), source
+ * choice (shocks), push signs (tanks), with the round's frame count. A
+ * played record steps the shown state on to it (the start that happened
+ * between at its frame: the same spawn from the same stream, so the pieces
+ * fly as in the fight); a record played again changes nothing (the effects
+ * move with the records, not the draws); anything else (the replay's first
+ * record, a rewind, a jump) rebuilds the record's state from a cleared
+ * stage: each effect still going started again at its place and stepped on
+ * to its age, the older first (A / B share the sparks and the gravity, the
+ * two fighters' shocks share the bolts). DOA3 plays no stage SEs in its
+ * replay, so the wall SE (+0x49) is not kept. A tank pushed again while
+ * still swinging, rebuilt, swings from its last push alone.
+ * Bytes: 0 1 = written; A: 1 serial, 2 fighter, 3 frames since, 4-9 place
+ * (mm); B: 10-18 the same; 19-21 / 22-24 fighter 0 / 1's shock: serial,
+ * frames since, sources (shock_geo); 25-27 the tanks' serial << 3 |
+ * signs, 28-30 their frames since; 31 the round's frame (mod 256). */
+#define EV_LIVE 200   /* frames an event's effects last at most (pieces 116, dust ~100) */
+#define SH_LIVE 64    /* a shock's (bolts 40, light 30) */
+#define WB_LIVE 255   /* a tank's swing (the X tilt is ~1 degree at 255) */
+static uint8_t s_rec_frame;   /* the fight's frames this round (mod 256) */
+static struct { uint8_t b[D2S_REPLAY_BYTES], shown[D2S_REPLAY_BYTES]; int fed, valid; } s_rp;
+static int age8(int a) { return a > 255 ? 255 : a; }
+static void rec_tick(void)   /* a fight's moving frame: every effect one frame older */
+{
+    int k;
+    s_rec_frame++;
+    if (s_ra.age < 255) s_ra.age++;
+    if (s_rb.age < 255) s_rb.age++;
+    for (k = 0; k < 2; k++) if (s_rs[k].age < 255) s_rs[k].age++;
+    for (k = 0; k < 3; k++) if (s_rw[k].age < 255) s_rw[k].age++;
+}
+/* a record's effect against the shown one, n frames on: 0 the same start
+ * (nothing new), 1 the next start, within the n frames; -1 neither (rebuild) */
+static int rp_chan(int cur_ser, int cur_age, int ser, int age, int n, int mask)
+{
+    if (ser == cur_ser) return !ser || age == age8(cur_age + n) ? 0 : -1;
+    return ser == next_ser(cur_ser, mask) && age < n ? 1 : -1;
+}
+static void put_q(uint8_t *b, const int16_t *q) { int i; for (i = 0; i < 3; i++) { b[i * 2] = (uint8_t)q[i]; b[i * 2 + 1] = (uint8_t)((uint16_t)q[i] >> 8); } }
+static void get_q(const uint8_t *b, int16_t *q) { int i; for (i = 0; i < 3; i++) q[i] = (int16_t)(uint16_t)(b[i * 2] | b[i * 2 + 1] << 8); }
+static void events_replay(const uint8_t *b, int n, int valid)
+{
+    EvRec ra, rb;
+    int ca, cb, j, la, lb;
+    ra.ser = b[1]; ra.f = b[2] & 1; ra.age = b[3]; get_q(b + 4, ra.q);
+    rb.ser = b[10]; rb.f = b[11] & 1; rb.age = b[12]; get_q(b + 13, rb.q);
+    ca = valid ? rp_chan(s_ra.ser, s_ra.age, ra.ser, ra.age, n, 0xFF) : -1;
+    cb = valid ? rp_chan(s_rb.ser, s_rb.age, rb.ser, rb.age, n, 0xFF) : -1;
+    if (ca >= 0 && cb >= 0)
+        for (j = n - 1; j >= 0; j--) events_frame(ca && ra.age == j ? &ra : NULL, cb && rb.age == j ? &rb : NULL);
+    else {
+        la = ra.ser && ra.age < EV_LIVE; lb = rb.ser && rb.age < EV_LIVE;
+        events_clear();
+        j = la && lb ? (ra.age > rb.age ? ra.age : rb.age) : la ? ra.age : lb ? rb.age : -1;
+        for (; j >= 0; j--) events_frame(la && ra.age == j ? &ra : NULL, lb && rb.age == j ? &rb : NULL);
+    }
+    s_ra = ra; s_rb = rb;
+}
+static void shocks_replay(const uint8_t *b, int n, int valid)
+{
+    ShRec r[2];
+    int c[2], l[2], f, j;
+    for (f = 0; f < 2; f++) {
+        r[f].ser = b[19 + f * 3]; r[f].age = b[20 + f * 3]; r[f].geo = b[21 + f * 3];
+        c[f] = valid ? rp_chan(s_rs[f].ser, s_rs[f].age, r[f].ser, r[f].age, n, 0xFF) : -1;
+        l[f] = r[f].ser && r[f].age < SH_LIVE;
+    }
+    if (c[0] >= 0 && c[1] >= 0)
+        for (j = n - 1; j >= 0; j--) shocks_frame(c[0] && r[0].age == j ? &r[0] : NULL, c[1] && r[1].age == j ? &r[1] : NULL);
+    else {
+        shocks_clear();
+        j = l[0] && l[1] ? (r[0].age > r[1].age ? r[0].age : r[1].age) : l[0] ? r[0].age : l[1] ? r[1].age : -1;
+        for (; j >= 0; j--) shocks_frame(l[0] && r[0].age == j ? &r[0] : NULL, l[1] && r[1].age == j ? &r[1] : NULL);
+    }
+    s_rs[0] = r[0]; s_rs[1] = r[1];
+}
+static void wobble_replay(const uint8_t *b, int n, int valid)
+{
+    WbRec r[3];
+    const WbRec *kick[3];
+    int c[3], l[3], k, j, ok = 1, top = -1;
+    for (k = 0; k < 3; k++) {
+        r[k].ser = b[25 + k] >> 3; r[k].signs = b[25 + k] & 7; r[k].age = b[28 + k];
+        c[k] = valid ? rp_chan(s_rw[k].ser, s_rw[k].age, r[k].ser, r[k].age, n, 0x1F) : -1;
+        l[k] = r[k].ser && r[k].age < WB_LIVE;
+        if (c[k] < 0) ok = 0;
+        if (l[k] && r[k].age > top) top = r[k].age;
+    }
+    if (ok)
+        for (j = n - 1; j >= 0; j--) {
+            for (k = 0; k < 3; k++) kick[k] = c[k] && r[k].age == j ? &r[k] : NULL;
+            wobble_frame(kick);
+        }
+    else {
+        wobble_clear();
+        for (j = top; j >= 0; j--) {
+            for (k = 0; k < 3; k++) kick[k] = l[k] && r[k].age == j ? &r[k] : NULL;
+            wobble_frame(kick);
+        }
+    }
+    for (k = 0; k < 3; k++) s_rw[k] = r[k];
+}
+void bl_replay(uint8_t *b, int play)
+{
+    int k;
+    if (!s_ready) return;
+    if (!play) {
+        memset(b, 0, D2S_REPLAY_BYTES);
+        b[0] = 1;
+        b[1] = s_ra.ser; b[2] = s_ra.f; b[3] = (uint8_t)age8(s_ra.age); put_q(b + 4, s_ra.q);
+        b[10] = s_rb.ser; b[11] = s_rb.f; b[12] = (uint8_t)age8(s_rb.age); put_q(b + 13, s_rb.q);
+        for (k = 0; k < 2; k++) { b[19 + k * 3] = s_rs[k].ser; b[20 + k * 3] = (uint8_t)age8(s_rs[k].age); b[21 + k * 3] = s_rs[k].geo; }
+        for (k = 0; k < 3; k++) { b[25 + k] = (uint8_t)(s_rw[k].ser << 3 | (s_rw[k].signs & 7)); b[28 + k] = (uint8_t)age8(s_rw[k].age); }
+        b[31] = s_rec_frame;
+        return;
+    }
+    if (!b[0]) return;
+    memcpy(s_rp.b, b, D2S_REPLAY_BYTES);
+    s_rp.fed = 1;
+}
+/* in the KO replay's draw: the played record's effects (bl_replay), once a record */
+static void replay_apply(void)
+{
+    const uint8_t *b = s_rp.b;
+    int n, valid = s_rp.valid, anim = s_anim;
+    if (!s_rp.fed) return;
+    s_rp.fed = 0;
+    n = (uint8_t)(b[31] - s_rp.shown[31]);
+    if (valid && !memcmp(b, s_rp.shown, D2S_REPLAY_BYTES)) return;   /* the slowed replay's record again */
+    if (n < 1 || n > 8) valid = 0;   /* back, or far on: rebuild */
+    if (d2s_test()) {
+        static uint32_t s_said;
+        uint32_t key = (uint32_t)b[1] | (uint32_t)b[10] << 8 | (uint32_t)b[19] << 16 | (uint32_t)b[22] << 24;
+        static int s_was_valid = 1;
+        if ((!valid && s_was_valid) || s_said != key) {
+            fprintf(stderr, TAG " replay record frame %u: %s, A %u/%u age %u, B %u/%u age %u, shocks %u/%u age %u / %u, tanks %02X %02X %02X\n",
+                    b[31], valid ? "on" : "rebuilt", b[1], b[2], b[3], b[10], b[11], b[12], b[19], b[22], b[20], b[23], b[25], b[26], b[27]);
+            fflush(stderr);
+            s_said = key;
+        }
+        s_was_valid = valid;
+    }
+    s_anim = 1;   /* the steps move the effects, as a fight's frame */
+    events_replay(b, n, valid);
+    shocks_replay(b, n, valid);
+    wobble_replay(b, n, valid);
+    s_anim = anim;
+    memcpy(s_rp.shown, b, D2S_REPLAY_BYTES);
+    s_rp.valid = 1;
 }
 
 static void tank_draw(int i, int pass)
@@ -1854,7 +2092,7 @@ static void stage_init(void)
     particles_reset();
     memset(&s_eva, 0, sizeof s_eva); memset(&s_evb, 0, sizeof s_evb);
     s_eva.f = s_evb.f = 2; s_eva.cool = s_eva.t = s_evb.cool = s_evb.t = -1;
-    s_pend_a = s_pend_b = -1; s_rp_a = s_rp_b = 2; s_rp_on = 0;
+    s_pend_a = s_pend_b = -1;
     s_fla.t = s_flb.t = -1;
     for (k = 0; k < 2; k++) { s_flick[k].t = -1; s_flick2[k].t = -1; s_shock_cool[k] = -1; s_shock_req[k] = 0; }
     s_wall_se_t = -1;
@@ -1864,7 +2102,12 @@ static void stage_init(void)
     s_grav = 0x3A03126Fu;
     memset(s_wob, 0, sizeof s_wob);
     for (k = 0; k < 3; k++) s_wob[k].t = -1;
-    s_wob_rp = 0;
+    /* the replay records' starts; the record fed this frame stays (the KO
+     * replay's reset runs after its first record came, d2s.c replay_start) */
+    memset(&s_ra, 0, sizeof s_ra); memset(&s_rb, 0, sizeof s_rb);
+    memset(s_rs, 0, sizeof s_rs); memset(s_rw, 0, sizeof s_rw);
+    s_rec_frame = 0;
+    s_rp.valid = 0;
     bubbles_reset();
     steam_preroll();
 }
@@ -1877,12 +2120,12 @@ void bl_draw(int live)
     int f, cut, nofx = (d2s_dbg() & DBG_NOFX) != 0;
     D2SFxEntry *e5;
     if (!xpr || !s_ready) return;
+    d2s_camera_update();
     if (d2s_take_load(D2S_BIOLAB)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
     if (d2s_take_reset(D2S_BIOLAB) || xpr != s_last_xpr) { s_last_xpr = xpr; stage_init(); }
     s_anim = live && MEM8(A_PAUSED) != 1;
     s_fight = d2s_live_fight() || d2s_replay();
     s_budget = FX_BUDGET;
-    d2s_camera_update();
     d2s_push_matrix();
     d2s_m_copy_from_guest(&d2s_world, A_WORLD_MATRIX);
     d2s_w = d2s_world;
@@ -1915,16 +2158,17 @@ void bl_draw(int live)
         pillar_arcs_update();
         panel_arcs_update();
         farcs_update();
-        event_a_update();
-        particles_update();
-        event_b_update();
-        shocks_take();
-        shocks_update();
+        if (d2s_replay()) replay_apply();   /* the KO replay: the played record's events, shocks and tanks */
+        else if (s_anim) {
+            rec_tick();
+            events_live();
+            shocks_live();
+            wobble_live();
+        } else shocks_update();   /* paused: the shock lights' flicker at rest (0x16EA30) */
         bubbles_update();
-        wobble_update();
         if (s_anim && s_wall_se_t >= 0) s_wall_se_t--;
     }
-    s_rp_on = 0;
+    if (!d2s_replay()) s_rp.fed = 0;
     busy_update();
     blink_update();
     /* the scenery (StageFx) */
@@ -1950,12 +2194,14 @@ void bl_draw(int live)
     lights_restore();
     if (s_fx_ok) {
         s_fx.opaque_mode = 0;
-        if (!nofx) { extra_entries(1); extra_entries(0); }
+        if (!nofx) { d2s_draw_slot(1); extra_entries(1); d2s_draw_slot(3); extra_entries(0); }
+        d2s_draw_slot(3);
         d2s_w = s_stage;
         d2s_fx_sfx_draw(&s_fx, 0);
         e5 = ent(5);
         d2s_w = s_stage;
         if (e5 && e5->hidden) d2s_fx_sfx_list(&s_fx, X_E5_LIST, e5);
+        d2s_draw_slot(-1);
     }
     d2s_pop_matrix();
 }

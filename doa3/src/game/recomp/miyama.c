@@ -30,7 +30,8 @@
  *   the rope (the spring chain: 0x1D6560 / 0x1D68F0 / 0x1D67F0 / 0x1D6C50 /
  *   0x1D7520, params 0x744258, chain 0x7442C0, bones 0x7441C8; impacts from
  *   wall splats on the rope wall 0x1F / 0x20, 0x1D5210);
- *   the extra effects after the fighters: objects 0x3E-0x43 (slot 1), the
+ *   the extra effects: objects 0x3E-0x43 (slot 1, before the fighters'
+ *   hair); after them the
  *   rope when faded (slot 3), the sky flash and DOA2U's post glow {3, 3,
  *   0.05, 0.3} (slot 5, 0x1D7730).
  * Left out (docs/MIYAMA_PORT.md): the rain, rain splashes, billboard
@@ -134,8 +135,10 @@ static int s_season_ok[MI_SEASONS];   /* its code is ported (mi_season_ported) *
 static void at_stage(void) { d2s_w = s_stage; }
 static uint32_t s_turn[2];      /* fall: 0xE32728 (+2 a frame), 0xE3272C (+5) */
 static void opaque(uint32_t id) { d2s_draw_opaque(id); }
-/* DrawObjectEx(.., 0x100 / 0x400 / 0x700, a): the frame's last list */
+/* DrawObjectEx(.., 0x400, a), and what DOA2U draws in its slots 3 and 5: the
+ * frame's last list; first: 0x100 and slot 1, before the fighters' hair */
 static void faded(uint32_t id, float a) { d2s_draw_alpha(id, a); }
+static void first(uint32_t id, float a) { d2s_draw_ex(id, 0x100, a); }
 static float fade(int i) { return i < 0 || i >= N_FADES ? 1.0f : s_fade[i].a; }
 
 /* ── load: MiyamaDark_CreateStageWork 0x1D6F70 ───────────────────────── */
@@ -278,11 +281,20 @@ static void rope_collide(void)
         }
     }
 }
-/* Miyama_SimulateSpringChain 0x1D68F0 (frame step 1) */
+/* Miyama_SimulateSpringChain 0x1D68F0: params +0x18 substeps x |the frame
+ * step| (g_flStageFrameStep, GetStageTimeStep 0x14B2A0: 1 in a fight; in the
+ * KO replay its play step, 0.5 -> 1, negative rewinding, which still runs
+ * forward), none over 5 and none on the stage's +0x87 frame (s_rope_hold:
+ * the replay's start, replay_reset) */
+static int s_rope_hold;
 static void rope_simulate(void)
 {
-    int step, i;
-    for (step = 0; step < s_substeps; step++) {
+    float fs = d2s_time_step();
+    int step, i, n;
+    if (s_rope_hold) { s_rope_hold = 0; return; }
+    if (fs > 5.0f || fs < -5.0f) return;
+    n = (int)((float)s_substeps * (fs <= 0.0f ? -fs : fs));
+    for (step = 0; step < n; step++) {
         float e = 0.0f, c = 1.0f - s_k1 * 2.0f, h = s_k2 * 0.5f;
         if (!s_rope_on) continue;
         for (i = 0; i < s_nn; i++) { memcpy(s_node[i].sp, s_node[i].p, 16); memcpy(s_node[i].sv, s_node[i].v, 16); }
@@ -298,6 +310,16 @@ static void rope_simulate(void)
         }
         if (e < s_thresh) s_rope_on = 0;
     }
+}
+/* Miyama_UpdateSpringChain 0x1D7A50 (once a live frame: not frozen):
+ * 0x1D7520 collides the fighters except while a replay runs backwards
+ * (g_bReplayPlayBackwards 0x8A7ED4: a rewind does not push the rope), then
+ * the simulation */
+static void rope_update(int live)
+{
+    if (!live) return;
+    if (!(d2s_replay() && d2s_time_step() < 0.0f)) rope_collide();
+    rope_simulate();
 }
 /* Miyama_DrawSpringChainOpaque 0x1D5260 / _Translucent 0x1D5390 (alpha:
  * fade entry 3, DAT_00742CEC) */
@@ -353,17 +375,38 @@ static void watch_splats(void)
         s_splat_was[f] = st;
     }
 }
-/* Miyama_RecordChainImpactState 0x1D6440 / _SyncChainImpactState 0x1D73B0:
- * ReplayData +0x44..0x46 */
+/* the KO replay (D2S_REPLAY_BYTES): Miyama_RecordChainImpactState 0x1D6440
+ * (the end of each season's UpdateAndDraw) keeps the two impact slots in
+ * ReplayData +0x44..0x46: byte 0 fighter bits (slot 0 bit 0, slot 1 bit 1),
+ * bytes 1 / 2 the timers. Miyama_SyncChainImpactState 0x1D73B0 (the start of
+ * UpdateAndDraw) puts the played record's back (DAT_008A7EDC; REPLAY, or OVER
+ * sub-phase 4) instead of ticking them, so the replayed rope is pushed when
+ * and by whom the fight's was. Nothing else of the stage is in DOA2U's
+ * records: the rope itself, the leaves, petals, snow and lightning re-run
+ * from the replayed fighters (MIYAMA_PORT.md, Replays). Saved here after
+ * the frame's update (d2s_draw_current), as DOA2U's at the end of its; a
+ * played record (game logic, before the draw) is kept and put back at the
+ * draw's Sync point (impacts_sync), after a reset the draw may run first. */
+static struct { uint8_t b[3]; int fed; } s_rp;
 void mi_replay(uint8_t *bytes, int play)
 {
     if (!play) {
         bytes[0] = (uint8_t)((s_imp_f[0] & 1) | ((s_imp_f[1] & 1) << 1));
         bytes[1] = (uint8_t)s_imp_t[0]; bytes[2] = (uint8_t)s_imp_t[1];
-    } else {
-        s_imp_f[0] = bytes[0] & 1; s_imp_f[1] = (bytes[0] >> 1) & 1;
-        s_imp_t[0] = bytes[1]; s_imp_t[1] = bytes[2];
+        return;
     }
+    memcpy(s_rp.b, bytes, 3);
+    s_rp.fed = 1;
+}
+/* Miyama_SyncChainImpactState 0x1D73B0: the replay's played record (a
+ * record played twice in the slowed replay gives the same slots twice), else
+ * the timers ticked once a live frame */
+static void impacts_sync(int live)
+{
+    if (!d2s_replay()) { s_rp.fed = 0; if (live) tick_impacts(); return; }
+    if (!s_rp.fed) return;   /* no record kept for this frame: the slots stay */
+    s_imp_f[0] = s_rp.b[0] & 1; s_imp_f[1] = (s_rp.b[0] >> 1) & 1;
+    s_imp_t[0] = s_rp.b[1]; s_imp_t[1] = s_rp.b[2];
 }
 
 /* ── occluder fades: Miyama_UpdateOccluderFades 0x1D6140 ─────────────── */
@@ -388,7 +431,7 @@ static void update_fades(int cut)
     if (!sec || memcmp((const void *)XBOX_PTR(sec), "PVX", 3)) return;
     n = MEM32(sec + 0x10u);
     for (p = 0; p < 2; p++) {
-        memcpy(fp[p], (const void *)XBOX_PTR(D2S_PLAYERS + (uint32_t)p * 0x68u + 4u), 12);
+        d2s_bone_pos(p, 0, fp[p]);   /* the hips (DOA2U's bone 0), as 0x1D6170 */
         /* a fighter outside the ground (floor over 14, past the walls) is left out */
         use[p] = d2s_fighter_shown(p) && doa2u_stage_floor_type(D2S_MIYAMA, 0, fp[p][0], fp[p][2]) <= 14;
     }
@@ -460,7 +503,7 @@ static void glow_objects(int live)
     at_stage();
     for (i = 0; i < 12; i++) {
         int16_t o; memcpy(&o, g + i * 16, 2);
-        faded((uint16_t)o, d2s_fx_sin16((int16_t)s_glow_ph[i]) * 0.25f + 0.75f);
+        first((uint16_t)o, d2s_fx_sin16((int16_t)s_glow_ph[i]) * 0.25f + 0.75f);
     }
     d2s_set_blend(0x302, 0x303);
 }
@@ -614,7 +657,7 @@ static void bolts_draw(void)
             d2s_w_rot_y(d2s_yaw); d2s_w_rot_x((uint32_t)-(int32_t)d2s_pitch);   /* * 0xE321E0 */
             d2s_w_rot_y((uint32_t)(int32_t)q->ry);
             d2s_w_scale3(q->sx, q->sy, 1.0f);
-            faded((uint16_t)ob[m == 1 ? q->ka : q->kb], q->a);
+            first((uint16_t)ob[m == 1 ? q->ka : q->kb], q->a);
         }
         if (f->t != 0 && m != 0) {
             at_stage();
@@ -623,7 +666,7 @@ static void bolts_draw(void)
             d2s_w_rot_y((uint32_t)(int32_t)f->ry);
             d2s_w_scale3(f->sx, f->sy, 1.0f);
             d2s_w_translate(0.0f, 0.0f, f->ry == 0 ? 10.0f : -10.0f);
-            faded(OBJ_BOLT_FLASH, f->a);
+            first(OBJ_BOLT_FLASH, f->a);
         }
     }
     d2s_set_blend(0x302, 0x303);
@@ -994,15 +1037,15 @@ static void fall_draw(int live, int cut)
     at_stage();
     opaque(0x53); opaque(0x54);
     d2s_set_blend(0x302, 0x303);
-    if (live) { rope_collide(); rope_simulate(); }
+    rope_update(live);
     rope_deform();
     rope_draw();
     if (live) leaves_step();
     leaves_draw();
     kicked_leaves(live, cut);
-    /* extra effect 1 (0x1D8CA0 -> 0x1D8830): the sun, after the fighters */
+    /* extra effect 1 (0x1D8CA0 -> 0x1D8830): the sun, after the fighters, before their hair */
     d2s_w = s_sun_m;
-    faded(0x51, 1.0f);
+    first(0x51, 1.0f);
     at_stage();
 }
 
@@ -1159,7 +1202,7 @@ static void chain_update(Chain *c, int paused)
     /* the links into the object's space (MirrorMatrixTranslation: the
      * inverse of a rigid matrix), each link's frame, its vertices */
     nv = d2s_fx_stream_vb(d2s_obj_at(c->obj), 0, &vb);
-    if (!nv || !vb || !(data = MEM32(vb + 4u) & 0x03FFFFFFu) || c->max_off >= nv * 0x20u) return;   /* DOA2U's stride 0x20 */
+    if (!nv || !vb || !(data = MEM32(vb + 4u) & 0x03FFFFFFu) || c->max_off + 12u > nv * 0x20u) return;   /* DOA2U's stride 0x20 */
     for (i = 0; i < 16; i++) inv.m[i] = w.m[(i & 3) * 4 + (i >> 2)];
     {
         float dl[N_CLINK][3], p[3];
@@ -1589,7 +1632,7 @@ static void spring_draw(int live)
     at_stage();
     opaque(0x67); opaque(0x68);
     d2s_set_blend(0x302, 0x303);
-    if (live) { rope_collide(); rope_simulate(); }
+    rope_update(live);
     rope_deform();
     rope_draw();
     /* extra effect 3 (FUN_001DE470), after the fighters: the scatter, the
@@ -1739,7 +1782,6 @@ static void wsnow_respawn(WFlake *f)
 static void wsnow_init(void)
 {
     int i;
-    if (!s_wsnow_buf) s_wsnow_buf = xbox_HeapAllocHigh(N_WSNOW * 16u, 16);
     for (i = 0; i < N_WFLAKE; i++) {
         WFlake *f = &s_wfl[i];
         uint32_t a;
@@ -1861,7 +1903,7 @@ static void winter_draw(int live)
     instances(X_WIN_13, 7, 0x13, 0, 1.0f);       /* FUN_001DE7D0 */
     if (live) { wsnow_camera(); wsnow_frame(); }
     if (run) d2s_fx_spray_frame();                /* ProcessSnowSprayFrame */
-    if (live) { rope_collide(); rope_simulate(); }
+    rope_update(live);
     rope_deform();
     rope_draw();
     /* extra effect 3 (FUN_001E30A0): the rope faded (rope_draw), the
@@ -1916,6 +1958,7 @@ int mi_boot(void)
     }
     s_season_ok[MI_SPRING] = spring_load();
     s_season_ok[MI_WINTER] = winter_load();
+    if (s_season_ok[MI_WINTER]) s_wsnow_buf = xbox_HeapAllocHigh(N_WSNOW * 16u, 16);
     fprintf(stderr, TAG " ready: rope %d nodes (spacing %.3f, %d substeps), push %.4f / radius %.2f; seasons ported: dark%s%s%s\n",
             s_nn, s_spacing, s_substeps, s_push, s_radius, s_season_ok[MI_SPRING] ? ", spring" : "",
             s_season_ok[MI_FALL] ? ", fall" : "", s_season_ok[MI_WINTER] ? ", winter" : "");
@@ -1931,9 +1974,12 @@ unsigned mi_season_doa2u_id(int season) { return season >= 0 && season < MI_SEAS
 const char *mi_season_name(int season) { return season >= 0 && season < MI_SEASONS ? k_season[season].name : "?"; }
 /* the core, before it serves a load of stage 0x55: the season whose files
  * (xpr, env) it serves; an unported season falls back to dark */
+static int s_slot_season[2] = { -1, -1 };
+static unsigned s_created_epoch[2];
 void mi_set_season(int season)
 {
     s_season_next = mi_season_ported(season) ? season : MI_DARK;
+    s_fog[0] = 0;
 }
 
 /* GetStageSurfaceType 0x14A4C0 by season: dark / fall StageProps_Count5
@@ -1967,7 +2013,8 @@ static const uint32_t *season_fog(void)
 static void stage_init(void)
 {
     int i;
-    d2s_fx_srand(k_season[s_season].id2u);   /* the stage's randoms alike each round (replays re-run the fight) */
+    s_fog[0] = 0;
+    d2s_fx_srand(k_season[s_season].id2u);   /* the stage's randoms alike each round */
     for (i = 0; i < N_FADES; i++) { s_fade[i].a = 1.0f; s_fade[i].clear = 1; }
     memset(s_hist, 0, sizeof s_hist);               /* Miyama_ClearOffsetHistory */
     s_imp_f[0] = s_imp_f[1] = 0; s_imp_t[0] = s_imp_t[1] = 0;
@@ -1979,6 +2026,30 @@ static void stage_init(void)
     if (s_season == MI_WINTER) winter_init();
     chain_matrix();
     rope_reset();
+}
+/* The KO replay's start: DOA2U's ResetStageFrameFlags 0x14C280 raises the
+ * stage work's +0x87 when the battle state turns to REPLAY, which does not
+ * run Init (StageWorkReset 0x14C4A0 runs it only on ResetStageData: a load,
+ * a round), only each UpdateAndDraw's own +0x87 part:
+ *  * fall: MiyamaFall_HandleKickedLeafReset 0x1D8B40 -> 0x1D8510, the kicked
+ *    leaves and their trail (also while the replay runs backwards: mi_draw);
+ *  * winter: UpdateAndDraw 0x1E3210 on +0x87, FUN_00273C90
+ *    (ResetDeformGroundVertices: the snow as loaded, pressed again by the
+ *    replayed fighters) and ClearSnowSprayPool 0x26F290 (called at 0x1E3308);
+ *  * every season: Miyama_SimulateSpringChain 0x1D68F0 skips that frame;
+ *    the Tengu whirl reset (not ported).
+ * The impact slots, wind history, fades, lightning, falling leaves, petals,
+ * foot trail, snowfall and chain objects carry on as DOA2U's do (ambient, or
+ * the replay's records give them). One change for STAGE_IMPORT_GUIDE rule
+ * 10: the rope starts the replay at rest (0x1D74A0) instead of carrying the
+ * KO's swing into frames before the hit; the replayed impacts swing it. */
+static void replay_reset(void)
+{
+    if (s_season == MI_FALL && s_kick_ok) kick_reset();
+    if (s_season == MI_WINTER) { if (s_deform_ok) d2s_deform_reset(); d2s_fx_spray_clear(); }
+    rope_reset();
+    s_rope_hold = 1;
+    if (d2s_test()) { fprintf(stderr, TAG " the KO replay starts (%s): DOA2U's +0x87 part\n", k_season[s_season].name); fflush(stderr); }
 }
 /* a flagged object's first material keeps the load's render flags (high
  * half 2): a fresh load (even at the same address) has 0 there */
@@ -2004,25 +2075,35 @@ void mi_draw(int live)
     d2s_w_translate(0.0f, 1.0f, 0.0f);
     s_stage = d2s_w;   /* Miyama_LoadStageBaseMatrix 0x1DE7C0 */
     reset = d2s_take_reset(D2S_MIYAMA);
-    if (d2s_take_load(D2S_MIYAMA)) s_loaded_xpr = 0;   /* rollback.490: loaded again at the same address */
-    if (needs_create(xpr)) {   /* Lifecycle 1: a load (CreateStageWork), then Init */
-        s_season = s_season_next;
-        s_loaded_xpr = xpr;
-        if (s_season == MI_FALL) fall_create();
-        else if (s_season == MI_SPRING) spring_create();
-        else if (s_season == MI_WINTER) winter_create();
-        else create_stage_work();
-        stage_init();
-        fprintf(stderr, TAG " loaded: %s (DOA2U 0x%02X)\n", k_season[s_season].name, k_season[s_season].id2u);
-        fflush(stderr);
+    {
+        unsigned sl = slot & 1u, ep = d2s_slot_epoch(sl);
+        int fresh_load = d2s_take_load(D2S_MIYAMA);
+        if (fresh_load) { s_loaded_xpr = 0; s_slot_season[sl] = s_season_next; s_created_epoch[sl] = 0; }
+        if (s_slot_season[sl] < 0) s_slot_season[sl] = s_season_next;
+        s_season = s_slot_season[sl];
+        if (ep != s_created_epoch[sl] || needs_create(xpr)) {   /* Lifecycle 1: a load (CreateStageWork), then Init */
+            s_loaded_xpr = xpr;
+            if (ep != s_created_epoch[sl]) {
+                s_created_epoch[sl] = ep;
+                if (s_season == MI_FALL) fall_create();
+                else if (s_season == MI_SPRING) spring_create();
+                else if (s_season == MI_WINTER) winter_create();
+                else create_stage_work();
+            }
+            stage_init();
+            fprintf(stderr, TAG " loaded: %s (DOA2U 0x%02X, slot %u)\n", k_season[s_season].name, k_season[s_season].id2u, sl);
+            fflush(stderr);
+        }
+        else if (reset && d2s_replay()) replay_reset();   /* the KO replay's start (d2s.c replay_start) */
+        else if (reset) stage_init();
     }
-    else if (reset) stage_init();
+    if (!d2s_fx_wind_mine(k_season[s_season].id2u)) d2s_fx_wind_reset(k_season[s_season].id2u);
     if (s_season == MI_WINTER && !d2s_deform_mine(X_WIN_DEFORM)) s_deform_ok = d2s_deform_setup(X_WIN_DEFORM) > 0;   /* rollback.491: another stage took the shared ground (the Stage Select) */
+    if (s_season == MI_WINTER && !d2s_fx_spray_mine(X_WIN_SPRAY)) d2s_fx_spray_create(0, X_WIN_SPRAY, spray_anywhere, 0);
     cut = camera_cut();
     chain_matrix();
-    /* Miyama_SyncChainImpactState 0x1D73B0: ticked on live frames (a
-     * replay's come from mi_replay) */
-    if (live && !d2s_replay()) tick_impacts();
+    if (s_season == MI_FALL && s_kick_ok && d2s_replay() && d2s_time_step() < 0.0f) kick_reset();   /* 0x1D8B40: while the replay runs backwards (0x8A7ED4) */
+    impacts_sync(live);   /* Miyama_SyncChainImpactState 0x1D73B0 */
     if (live && d2s_live_fight()) watch_splats();
     if (fight && live) update_fades(cut);   /* not in the menus (Stage Select reel): opaque there */
     wind_frame(live);
@@ -2034,16 +2115,16 @@ void mi_draw(int live)
         scrolled_objects();
         if (live) { lightning_frame(); bolts_tick(); }
         bolts_draw();
-        if (live) { rope_collide(); rope_simulate(); }
+        rope_update(live);
         rope_deform();
         rope_draw();
-        /* extra effect 1 (0x1D3B80): objects 0x3E-0x43 after the fighters
-         * (the frame's last list); extra effect 5's sky flash too (0x1D7A30) */
+        /* extra effect 1 (0x1D3B80): objects 0x3E-0x43 after the fighters,
+         * before their hair; extra effect 5's sky flash (0x1D7A30) last */
         d2s_set_blend(0x302, 0x303);
         at_stage();
         {
             uint32_t id;
-            for (id = 0x3E; id <= 0x43; id++) faded(id, 1.0f);
+            for (id = 0x3E; id <= 0x43; id++) first(id, 1.0f);
         }
         sky_flash();
     } else {
@@ -2079,9 +2160,11 @@ void mi_late(void)
     if (!s_ready || d2s_drawn != D2S_MIYAMA + 1) return;
     if (s_season == MI_DARK) d2s_fx_glow(0.05f, 0.3f, 3u);
     else if (s_season == MI_FALL && s_flare_ok) {
+        d2s_push_matrix();
         d2s_w = s_sun_m;
         s_flare.paused = MEM8(A_PAUSED) == 1;
         d2s_fx_flare_draw(&s_flare, 1.0f);
+        d2s_pop_matrix();
     }
     else if (s_season == MI_WINTER) wsnow_draw();   /* extra effect 3's snowfall (0x1DEAA0) */
 }

@@ -317,6 +317,7 @@ static int fall_camera(void)
 {
     /* DOA2U's camera states 6 / 0x1B (the fall): DOA3's transition state 6
      * while a faller is still falling */
+    if (!d2s_replay()) return d2s_fall_shot();
     return MEM8(A_TIER_DONE) && (MEM8(A_FALLING) == 1 || MEM8(A_FALLING + 1u) == 1);
 }
 static int list_index(void)
@@ -331,7 +332,7 @@ static void fades_update(void)
     uint32_t sec = d2s_fx_dat_section(4), n = sec ? MEM32(sec + 0x10u) : 0;
     float fp[2][3], ey = d2s_eye[1], ez = d2s_eye[2];
     for (f = 0; f < 2; f++) {
-        memcpy(fp[f], (const void *)XBOX_PTR(D2S_PLAYERS + (uint32_t)f * 0x68u + 4u), 12);
+        d2s_bone_pos(f, 0, fp[f]);   /* the hips (DOA2U's bone 0), as 0x1F33E0 */
         /* DOA2U leaves out a fighter outside the ground (floor over 14) behind
          * a wall, outside the fall camera; outside the ground is enough here */
         use[f] = d2s_fighter_shown(f) && (fall_camera() || doa2u_stage_floor_type(s_d->s, a, fp[f][0], fp[f][2]) <= 14);
@@ -746,7 +747,7 @@ static void debris_bounce(PSys *q, float *p)
         p[4] = fr * (p[4] + nv[1]) + nv[1] * rs;
         p[5] = fr * (p[5] + nv[2]) + nv[2] * rs;
         hv = sqrtf(p[5] * p[5] + p[3] * p[3]);
-        p[9] = (hv / (p[6] * rad) + p[9]) * 0.5f;
+        { float denom = p[6] * rad; if (fabsf(denom) > 1e-6f) p[9] = (hv / denom + p[9]) * 0.5f; }
         p[10] *= rs;
         p[8] = atan2f(0.0f - p[5], p[3]) + 1.5707964f;
     }
@@ -1060,7 +1061,7 @@ static void cues(void)
         if (s_anim)
             for (k = 0; k < v->nshake && k < 16; k++) {
                 const uint32_t *r = (const uint32_t *)doa2u_xbe_at(v->shake + k * 32u, 32);
-                if (r && r[0] == B_EV_FRAME) shake_start(r + 1);
+                if (r && r[0] == B_EV_FRAME) { shake_start(r + 1); d2s_fx_shake_start(v->shake + k * 32u + 4u); }
             }
     }
     for (f = 0; f < 2; f++) {
@@ -1132,9 +1133,10 @@ static void flames(void)
                 q->h = h + q->v;
                 q->v = (q->v - q->spring * (h + q->v)) * q->damp;
             }
-            if (obj_ok(q->obj) && q->dur > 0.0f) {
-                uint32_t ti = xu(q->texl + (uint32_t)(int)(q->t / q->dur) * 4u);
-                d2s_fx_set_texture(d2s_obj_at(q->obj), 1, d2s_tex_at(ti));
+            if (obj_ok(q->obj) && q->dur > 0.0f && q->period > 0u) {
+                int idx = (int)(q->t / q->dur);
+                if (idx < 0 || (uint32_t)idx >= q->period) idx = 0;
+                d2s_fx_set_texture(d2s_obj_at(q->obj), 1, d2s_tex_at(xu(q->texl + (uint32_t)idx * 4u)));
             }
         }
     d2s_set_blend(0x302, 1);
@@ -1168,6 +1170,7 @@ static void stage_init(void)
     memcpy(s_m, s_mats[s_k], sizeof s_m);
     s_tick = 0;
     s_rp_have = 0;
+    s_fog_on = 0;
     s_reset87 = 1;
     if (burning()) {
         static const uint16_t k_hide[] = { 76, 80, 197, 198, 209, 208, 219, 178, 0, 1, 2, 3, 4, 6, 98 };
@@ -1224,11 +1227,14 @@ static int frame_begin(int k, int live)
     uint32_t slot = MEM8(A_STAGE_BANK_INDEX), xpr = MEM32(A_SLOT_FILES + slot * 12u);
     static uint32_t s_last_xpr;
     static int s_last_k = -1;
+    int rs;
     if (!xpr || !s_ready[k]) return 0;
     s_d = &k_def[k];
     s_k = k;
     if (d2s_take_load(s_d->s)) s_last_xpr = 0;   /* rollback.490: loaded again at the same address */
-    if (d2s_take_reset(s_d->s) || xpr != s_last_xpr || s_last_k != k) { s_last_xpr = xpr; s_last_k = k; stage_init(); }
+    rs = d2s_take_reset(s_d->s);
+    if (xpr != s_last_xpr || s_last_k != k || (rs && !d2s_replay())) { s_last_xpr = xpr; s_last_k = k; stage_init(); }
+    else if (rs) { s_reset87 = 1; memset(s_shk, 0, sizeof s_shk); }
     s_anim = live && MEM8(A_PAUSED) != 1;
     s_step = d2s_fx_time_step();
     s_frame_seen = d2s_live_frames;
@@ -1298,7 +1304,7 @@ static void lamps(void)
  * the mirrored view into our target, then the floor (object 0x1B) with it
  * at fade 62's strength; the stage front (0x17, 0x19) at fade 53's. The
  * stencil-masked glow of object 0x2F is left out (OPERA_PORT.md). */
-static void reflection(void)
+static void reflection_draw(void)
 {
     float h = 0.0f, a = fade(62), a53 = fade(53);
     int f;
@@ -1307,34 +1313,41 @@ static void reflection(void)
         s_refl_list = xbox_HeapAllocHigh(0x40000u, 16);
         if (s_refl_list && d2s_mirror_create(&s_mir, 8, 8)) {   /* "refstage" 0x100 x 0x100 */
             s_refl_vsh = d2s_vsh_create(X_FLOOR_DECL, 16u, X_FLOOR_PROG);
-            s_refl_ok = 1;
+            if (s_refl_vsh) s_refl_ok = 1;
         }
     }
-    if (s_refl_ok && a > 0.0f && obj_ok(0x1B)) {
+    if (s_refl_ok && s_refl_vsh && a > 0.0f && obj_ok(0x1B)) {
         for (f = 0; f < 2; f++) {   /* ComputeStageMirrorCamera 0x279D60 */
             uint32_t r = D2S_PLAYERS + (uint32_t)f * 0x68u;
             h += d2s_fighter_shown(f) ? d2s_ground_height(MEMF(r + 4u), MEMF(r + 0xCu)) : 1.0f;
         }
         h *= 0.5f;
         d2s_mirror_begin(&s_mir, h, 0, D2S_MIRROR_FLOOR);
-        if (s_mir.on) d2s_mirror_fighters(&s_mir, s_refl_list);
-        d2s_mirror_end(&s_mir);
-        d2s_apply_lights(s_base_l, 1);
-        d2s_mirror_floor_begin(&s_mir, s_refl_vsh, &s_stage, a);
-        d2s_mirror_object(d2s_obj_at(0x1B), &s_stage);
-        d2s_mirror_floor_end();
+        if (s_mir.on) {
+            d2s_mirror_fighters(&s_mir, s_refl_list);
+            d2s_mirror_end(&s_mir);
+            d2s_apply_lights(s_base_l, 1);
+            d2s_mirror_floor_begin(&s_mir, s_refl_vsh, &s_stage, a);
+            d2s_mirror_object(d2s_obj_at(0x1B), &s_stage);
+            d2s_mirror_floor_end();
+        } else {
+            d2s_mirror_end(&s_mir);
+        }
     }
     d2s_set_blend(0x302, 0x303);
     if (obj_ok(0x17)) { d2s_w = s_stage; d2s_draw_alpha(0x17, a53); }
     if (obj_ok(0x19)) { w_abs(&s_m[0]); d2s_draw_alpha(0x19, a53); }
 }
+static void reflection(void)   /* extra effect 1, in DOA3's hook: queued from op2_late, the stage front was never drawn */
+{
+    d2s_push_matrix();
+    d2s_m_copy_from_guest(&d2s_world, A_WORLD_MATRIX);
+    reflection_draw();
+    d2s_pop_matrix();
+}
 void op2_late(void)
 {
     if (s_d != &k_def[1] || !s_ready[1] || s_frame_seen != d2s_live_frames) return;
-    d2s_push_matrix();
-    d2s_m_copy_from_guest(&d2s_world, A_WORLD_MATRIX);
-    reflection();          /* extra effect 1 (its own lists: before ours opens) */
-    d2s_pop_matrix();
     late_begin();
     cloth(1);              /* extra effect 3 (FUN_001FB4D0): FUN_001F9340, FUN_001F9F20 */
     blended();
@@ -1353,6 +1366,7 @@ void op2_draw(int live)
     scenery();
     lamps();
     cloth(0);
+    d2s_extra_effect(1, reflection);
     s_reset87 = 0;
     d2s_pop_matrix();
 }

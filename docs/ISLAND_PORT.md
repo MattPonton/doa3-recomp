@@ -28,6 +28,7 @@ interpreter, the fade / occluder system, the water module and the lens flare.
 | 6 Props: 6 palm trees, 12 coconuts; the coconut on the head | written: `isl_props`, `isl_head_hit` (needs the k_g fields, section 11) |
 | 7 Danger zones | nothing to do: no Island case in 0x105380 (section 5) |
 | 8 Online | off |
+| 9 KO replay (rule 10) | written 2026-12-22, compiles (`stage_cc`), not yet seen running: coconuts from each record (DOA2U's sync 0x16B530, interpolated), DOA2U's +0x87 replay-start resets (water, splashes) plus the spray, spray from the replayed steps, the birds' replay path (section 6). Replay SEs need a core call (section 11) |
 
 ---
 
@@ -277,23 +278,70 @@ There are no damage floors and no damage walls on Island.
 
 ## 6. Replays
 
-DOA2U keeps the following Island stage state for its replays:
+DOA3's KO replay plays recorded frames (it does not re-run the fight), so host state has to
+come from the records (STAGE_IMPORT_GUIDE.md rule 10, STAGE_SELECTION_AND_REPLAY.md
+section 5). Until 2026-12-22 the core never saved a record for an imported stage (its save
+was hooked on Lorelei's own writer 0x104090), so `isl_replay` had never run.
 
-* **Coconuts.** `Island_SyncPropStatesWithReplay` 0x16B530 packs 3 bits per coconut and
-  the last idle position into `ReplayData` +0x44..+0x64. On playback it unpacks them,
-  interpolates the positions, fires SE 0x102 / 0x103 (records 258 / 259) and the bounce
-  effects, and stops stage SEs 0x1E1 / 0x1E2.
-* **Birds** step differently in a replay (`Island_UpdateCirclingObjects`).
-* **Deformable sand and spray** come from the bones each frame. A replay that re-runs the
-  frames rebuilds them, as Koku An found ("DOA3's replays re-run the fight").
+**DOA2U (Ghidra, DOA2.xbe):**
 
-**Plan.** DOA3 replays re-run the fight, so the host state only has to be deterministic:
-* no host random numbers, or a fixed seed from the round start;
-* every pool and coconut state reset at the round's start (the +0x87 reset flag; the
-  `d2s_take_reset` path);
-* the reset run again at the replay's start.
+* `Island_SyncPropStatesWithReplay` 0x16B530, called by `Island_UpdateAndDraw` after
+  `Island_UpdateProps`. Live (INTRO / FIGHT / KO / OVER 1-3) it packs each coconut's
+  {attached +0x0E, landed +0x11, launched +0x10} (`Island_PropStates` + i * 0x48), 3 bits,
+  five to a u16, into `ReplayDataPtr` +0x54, and the last moving coconut's index / place
+  into +0x44 / +0x48..+0x50. In REPLAY (and OVER 4) it unpacks the played record
+  (`DAT_008a7edc`). A moving coconut, whichever it is, goes to the record's place,
+  interpolated to the next record (`DAT_008a7c98`) by the play position's fraction. A
+  landed one goes to its own +0x38 (the place of its last update, so where it lay at the
+  KO: a coconut falls once a round). It plays SE 0x102 when launched turns on and 0x103 when
+  landed turns on, but not while the replay runs backwards (`DAT_008a7ed4`) or has jumped
+  (`DAT_008a7be1`). It stops 0x1E1 / 0x1E2 when they turn off.
+* `Island_UpdateProps` 0x16C840 does not run in replays (no falls, no palm-hit release, no
+  head launch).
+* The replay's start: `ResetStageFrameFlags` 0x14C280 raises StageWork +0x87. Island's
+  frame then resets only the water module (FUN_0027c9c0 / FUN_0027d490), the splash rings
+  (`Island_UpdateAdditiveParticles` 0x16C360) and the droplets
+  (`Island_UpdateBallisticParticles` 0x1682F0). **`Island_Init` does not run**:
+  `StageWorkReset` runs on ResetStageData only. Footprints, palms, birds, hammocks, the
+  coconuts and the spray carry on from the KO. Island does not call `ClearSnowSprayPool`,
+  unlike White Storm upper, Koku An and Miyama winter.
+* `Island_UpdateCirclingObjects` 0x1695D0 has its own replay path. It steps by
+  `GetStageTimeStep` 0x14B2A0: the frame and the bob by whole steps, the angle by the step.
+* Spray: `EmitFighterSnowSpray` 0x270040 emits in replays from the replayed bones. While
+  the replay runs backwards it only counts its timers down.
 
-Then check by eye that a coconut falling in the fight falls again in the replay.
+**Here (island.c, 2026-12-22):**
+
+* `isl_replay(b, 0)`: the record (32 bytes): bytes 0-4 the 36 bits (coconut i at bit 3i:
+  attached 1, landed 2, launched 4); 5 = 1 (written); 6 / 7 the moving coconuts A
+  (DOA2U's, the last in index order) / B (0xFF none); 8-19 A's place (floats); 20-25 A's
+  velocity (s16 / 8192); 26-31 B's place (s16 / 256; Island lies within x -69..67,
+  z -41..54).
+* `isl_replay(b, 1)` (logic, after ReplayPlayFrame) only keeps the bytes.
+  `coco_replay_apply` gives them back at each replay draw, after the replay start's reset.
+  The first record reaches the logic before that reset's draw. The apply is idempotent, so
+  a record played on two frames (the 0.5 -> 1 ramp) changes nothing the second time.
+  * A moving coconut: A at its place + velocity * DOA3's fraction 0x5CD23C (DOA2U's
+    interpolation: the record's velocity is the one its next update moves it by), never
+    below the ground. B at its own place. Any third coconut takes A's place, as in DOA2U.
+  * A landed coconut: at `prev`, its landing place from the fight.
+  * If a coconut has no fall in this host round (`fell` is 0), it goes under its place on
+    the palm, on the ground.
+  * SE 0x102 / 0x103 on the bits' rising edges, not on the first apply, not backwards
+    (`d2s_time_step() < 0`), not after a jump (0x5CD235). `d2s_se_trigger` is silent in
+    replays (section 11).
+* The replay's start (`d2s_take_reset` while `d2s_replay()`): `replay_reset`, not
+  `round_init`. It clears the water (`d2s_fx_water_reset`), the rings, the droplets and the
+  splash bone history, as DOA2U. It also clears the sand spray and its bone history, which
+  DOA2U's Island does not do: under rule 10 the fight's last spray does not belong in the
+  replay's first frame. Coconuts, footprints, palms, birds, hammocks, glints and fades
+  carry on, as in DOA2U.
+* Spray in the replay: `spray_triggers` runs on forward replay frames too. Backwards it
+  emits nothing and drops the bone history, so a rewound step is not read as a move.
+* Birds: the replay path of 0x1695D0, by `d2s_time_step()`.
+* Not changed: palm-hit shakes (`isl_prop_impact`, live fights only), `coco_update` (live
+  fights only), the head hit (the core's `d2s_head_hit` is 0 in replays). Nothing writes
+  guest fighter state.
 
 ## 7. Risks, open questions, plan
 
@@ -319,8 +367,8 @@ Then check by eye that a coconut falling in the fight falls again in the replay.
      0x14C0B0's water group).
 5. **EFC objects 73 / 75** (splash pools) come from DOA2U's effect xpr `efc0.xpr`
    (datahdd.afs entry 3, file id 3, registered into 0xEA6838 by 0xD35xx; pointers
-   0xEB31A0; `GetPartObject` 0x4E4F0 treats 0x2000 | idx as EFC). There is no loader for
-   it yet. Either load it as a second stage resource, or substitute DOA3 effect objects.
+   0xEB31A0; `GetPartObject` 0x4E4F0 treats 0x2000 | idx as EFC). The core loads it now
+   (2026-12-20): `d2s_efc_obj(idx)` in d2s.c gives the registered object.
 6. **Double splashes.** Check whether DOA3 draws its own splash / footstep effects on
    material 6. Island's splashes (rows 19-23) would then double them.
 7. **The DOA3 id.** It is to be assigned by the coordinator from 0x4E-0x5D (0x57 and 0x58
@@ -460,8 +508,9 @@ No DOA2U data is pasted into the source.
 * **Head hit.** The fall reaches the fighter's DOA3 hurt sphere of type {1, 1} (types
   0x5A2818, positions 0x598C80), radius 0.3. That is DOA3's reach; DOA2U's 0.25 is not
   used.
-* **Replay (`isl_replay`).** It stores 12 x 3 bits, the moving coconut's index (byte 6)
-  and its position (bytes 8-19), within `D2S_REPLAY_BYTES`.
+* **Replay (`isl_replay`, `coco_replay_apply`, `replay_reset`).** See section 6: the
+  coconuts come from each record (12 x 3 bits, two moving coconuts, A interpolated). The
+  replay's start clears what DOA2U's +0x87 clears, plus the spray.
 * **Determinism.** All random numbers come from `d2s_fx_rand`. Every pool is reset in
   `round_init` (Init on each round and on `d2s_take_reset`).
 * **Test log** (`d2s_test()`): load / round lines, then a status line every 600 frames.
@@ -479,15 +528,22 @@ No DOA2U data is pasted into the source.
 | Shadow offset +0.15 (0x62920) | DOA3's shadow code, a core hook (section 11) |
 | Water-throw swaps (0x10C1F0, table 0x441B38) | Gameplay; DOA3's rule applies |
 | Net stage-state | Online off |
+| The replay's clock on the palms, texture frames, scrolls, shore, hammocks, cloth, glints, rings, droplets and spray motion (DOA2U steps them by `g_flStageFrameStep`, the replay's step, and some backwards) | Ambient, not fight state (rule 10). They run one step a drawn frame in the replay too. The birds do follow the replay's step (section 6) |
+| Replay SEs 0x102 / 0x103 and the stops 0x1E1 / 0x1E2 | The core keeps stage SEs silent in replays (section 11, item 2) |
+| Coconuts in reels of older fights (DOA3 0x83A20 / 0x83600) | The apply runs only in the KO replay (`d2s_replay()`). A landed coconut with no fall this round is put under its palm place |
 
 ## 11. Core changes needed (not in island.c)
 
-1. **d2s.c `k_g` row 0x17**: fill the fields the row leaves NULL:
-   `{ 0x17, 37, -1, 0, { 0, 0 }, isl_boot, isl_draw, isl_surface, NULL, &isl_props, NULL, isl_late, D2S_LIST_SINGLES, NULL, NULL, isl_head_hit, isl_replay, NULL }`.
-   Without them there are no palm colliders or coconut shake, no lens flare, no head
-   hit, and no coconut state in replays. island.h declares all four.
-2. Optional: the fighter shadow +0.15 on Island (DOA2U 0x62920), as for Koku An's snow.
-3. Later: a shared render-to-texture engine for the palm shadows; moving the mode-1 spray
+1. **d2s.c `k_g` row 0x17**: done (bank 59, `&isl_props`, `isl_late`, `isl_head_hit`,
+   `isl_replay` are in the row).
+2. **Stage SEs in the replay**: DOA2U's sync plays 0x102 / 0x103 when a played record turns
+   a coconut launched or landed, and stops 0x1E1 / 0x1E2. `d2s_se_trigger` and
+   `d2s_se_fade_stop` do nothing in replays, so the replay's coconuts are silent.
+   `replay_se` in island.c is where the call goes. It needs a core call that plays a
+   stage SE record during the replay, such as `d2s_se_trigger_replay(rec, pos)`, given only
+   on the forward edges island.c already detects.
+3. Optional: the fighter shadow +0.15 on Island (DOA2U 0x62920), as for Koku An's snow.
+4. Later: a shared render-to-texture engine for the palm shadows; moving the mode-1 spray
    into `d2s_fx` (both copies are marked).
 
 ## 12. Hand-test checklist
@@ -515,6 +571,22 @@ DOA3_AUTOPAD=1 DOA3_YOZTEST_STAGE=54`. By hand: Island2U dip switch, singles Sta
 - [ ] Wading: splash rings at the knees / feet, droplets; DOA3 water ripples and wakes.
 - [ ] Sand: footprints (deform) and sand spray on running; no spray on water.
 - [ ] Footsteps: water sounds in the shallows, sand on the islets; slipping on water.
-- [ ] Replay: the same coconut falls at the same time; no SE doubles.
+- [ ] Replay (section 6): knock a fighter into a palm a few seconds before the KO. In the
+      replay the coconut hangs on the palm until the replayed hit, falls at the same frame
+      and along the same path (smooth through the slow start), and lands where it landed
+      in the fight. Coconuts that fell before the replay window lie where they fell from the
+      first frame. Rewinding puts a fallen coconut back in the air or on the palm, with no
+      SEs. The log shows "the KO replay starts: water, splashes and spray cleared" and a
+      "replay record: coconuts ..." line when the bits change. No splash or spray left over
+      from the KO in the first frame. Spray and splashes come from the replayed steps. Birds
+      slow with the replay. The next round has every coconut back on the palms.
 - [ ] Second round: every pool reset (coconuts back on the trees, no stale splashes).
 - [ ] Compare by eye against DOA2U on the same camera (screenshots).
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * The sea is DOA3's own water pass (`d2s_fx_water_init`): its guest targets.
+* **Bloom**: none in DOA2U.

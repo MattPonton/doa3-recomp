@@ -13,7 +13,6 @@ void aq_draw(int live);             /* the stage's frame inside DrawCurrentStage
 int  aq_surface(float x, float z);  /* DOA2U's footstep surface (StageSurfaceSE_*) */
 /* for the core's k_g row (not wired yet: docs/AQUARIUM_PORT.md, core changes) */
 int  aq_splat_pick(int f);          /* GuestStage.splat_pick: 0x1AB / 0x1AC / 0x1AD by the hit's place */
-void aq_late(void);                 /* GuestStage.late: the depth-only occluder (extra effect 1) */
-void aq_replay(uint8_t *bytes, int play);   /* GuestStage.replay: the wall hits (cable kicks) per replay frame */
+void aq_replay(uint8_t *bytes, int play);   /* GuestStage.replay: the cables' pose and the Tag fade per replay record */
 
 #endif

@@ -38,44 +38,26 @@ switch `DIP_SHRINE_STAGE`. Code: `doa3/src/game/recomp/shrine.c` (prefix `shr_`)
 | 5 Stage code: the effect inventory (section 4) | **partly**: see the "Port" column of section 4 | shrine.c |
 | 6 Props | none (DOA2U has none) | |
 | 7 Wall breaks | none | |
-| 8 Danger zones / transitions | **done** on the rollback.487 tier core: 0x21 -> 0xE, DOA3's DetectStageFall, the immediate stair switch (TID 1), the fall aimed at the stair foot, floor 7 -> area 2; **the move-bounds line 0x440A70 needs a core row** (Core changes needed) | shrine.c, d2s_tiers.c |
+| 8 Danger zones / transitions | **done** on the rollback.487 tier core: 0x21 -> 0xE, DOA3's DetectStageFall, the stair tumble (TID 1, shared: guide 23.5), floor 7 -> area 2; **the move-bounds line 0x440A70 needs a core row** (Core changes needed) | shrine.c, d2s_tiers.c |
 | 9 Replays | done: the stage-move flags and the generator per frame (`shr_replay`); the area is the core's | shrine.c |
 | 10 Online | off (as the other imported stages) | |
 
-### The stair: what DOA3 can and cannot do
+### The stair
 
-**DOA3 has no stair tumble motions.** DOA2U's tumble moves 0x234-0x23A (common move table
-0x6AFBE0 + (id - 0x1E) x 0x10) use motions 0x22BC-0x22C2. DOA3's common move table
-(0x2C94E0, moves 0x401E-0x42B0) ends at motion 0x2285; no DOA3 move uses 0x22BC-0x22C2,
-and where both games have a stage-fall motion the ids agree (0x6A81F8 vs 0x2D3CB0). So
-the tumble cannot be played. The port uses DOA3's own stage fall and DOA2U's data:
+2026-12-24: the stair tumble is DOA2U's, in the shared `d2s_tumble.c` (guide 23.5). DOA3 has
+no such moves, so DOA2U's are read from the player's files. The flight to the foot that stood
+in for it (`shr_landing`, `stair_frame`) is gone. What Shrine itself gives:
 
-1. Area 0 -> 1: the 0x21 opening is DOA3's 0xE pass-through, past it floor 15 -> 8, so
-   DOA3's DetectStageFall 0xA77B0 starts the fall. `D2STiers.stair_tids` bit 1 makes the
-   switch immediate (DOA2U 0x108200 cases 0 / 1 on a stair TID), `next_area` gives 0 -> 1
-   (TID 1), 1 -> 2 (TID 2), 2 -> 0 (TID 0), as GetNextTransitionID 0x1441B0.
-2. The landing (`shr_landing`, after 0xA1F00, once at the switch): DOA2U's tumble ends
-   where the slope meets floor 7; the port finds the first floor-7 point straight down the
-   stair (+z) from the faller (`doa2u_stage_floor_type`, DOA2U's own floor values), adds
-   0x1027B0's 1.6 (DOA2.xbe 0x4145D4), and aims the stage-fall flight that
-   StartStageFallFlight 0xA1D70 just set there (its vertical momentum and DOA3's gravity
-   0.006 kept; the z speed set so it lands at the foot; x speed 0). The arc stays over the
-   stair: it has fallen 0.6 where the stair has fallen 4.
-3. Area 1 -> 2 (`stair_frame`, fight frames only): when nobody is in a stage fall, the
-   faller is over DOA2U floor 6 / 7 and the other fighter is too or is inside area 2's
-   ground, area 2 is set (`d2s_set_area`), and a fighter still more than 1.0 above its new
-   ground gets BeginAirborneStageFall (DOA3 0xA92C0), as 0x108200's switch does. This is
-   DOA2U's landing-handler rule (0x106480: STUNNED_UNHOLDABLE landing on floor 7) and
-   HandleStageFallThrowMoves' both-fighters rule; a fighter left standing on the stair
-   keeps area 1 (a full ground with its walls) until both are down.
-4. The other fighter: DOA3's 0xA6F80 jumps at once toward the faller's landing (the
-   foot). DOA2U waits on a stair TID until the tumbler is 9.0 (0x6E27E8, Shrine TID 1)
-   from floor 7. The wait needs a core hook (Core changes needed, 2).
-5. While area 1 is loaded its grid starts at z -29.75; the plaza behind it answers from
-   area 0's converted grid (`shr_height`, the 0xDBE20 override), so the other fighter
-   stands on the plaza until it jumps (DOA2U answers ref + 10000 there).
-6. Rounds start in area 0 (the core: DOA3's 0x76DD0, guide 0.1). Fall damage stays DOA3's
-   20 (= DOA2U's 0x14). No anchors, no scripted shots (DOA3's state 6).
+1. Area 0 -> 1: the 0x21 opening is DOA3's 0xE pass-through, past it floor 15 -> 8, so DOA3's
+   DetectStageFall 0xA77B0 starts the fall. `next_area` gives 0 -> 1 (TID 1), 1 -> 2 (TID 2),
+   2 -> 0 (TID 0), as GetNextTransitionID 0x1441B0; `stair_tids` is bit 1.
+2. The other fighter jumps when the tumbler is 9.0 (0x6E27E8, Shrine TID 1) from floor 7.
+3. A stage-fall throw goes 0 -> 1 -> 2 in one switch: no tumble.
+4. While area 1 is loaded its grid starts at z -29.75; the plaza behind it answers from area
+   0's converted grid (`shr_height`, the 0xDBE20 override), so the other fighter stands on the
+   plaza until it jumps (DOA2U answers ref + 10000 there).
+5. Rounds start in area 0 (the core: DOA3's 0x76DD0, guide 0.1). Fall damage is DOA3's 20
+   (= DOA2U's 0x14). No scripted shots (DOA3's state 6).
 
 ### Core changes needed
 
@@ -84,18 +66,7 @@ the tumble cannot be played. The port uses DOA3's own stage fall and DOA2U's dat
    ```c
    case 0x32: if (area == 0) { *va = 0x440A70u; *n = 1u; } break;   /* Shrine: the line under the roof's front (-6.5, -30.7)-(6.5, -30.7), area 0, any match (SHRINE_PORT.md 5 (g)) */
    ```
-2. **The other fighter's jump on a stair TID (recomp_manual.c `sub_000A6F80`, d2s.h
-   `D2STiers`)**: DOA2U's StartStageTransitionJump 0x1027B0 does not jump on a stair
-   transition until the tumbler is `reach` (FUN_00144EA0: 9.0 for Shrine TID 1) from
-   floor 7. Add to `D2STiers` a field `int (*jump_hold)(int jumper);` and at the top of
-   the `sub_000A6F80` override:
-   ```c
-   { int s = d2s_current(); const D2STiers *t = s >= 0 ? d2s_tiers_get(s) : NULL;   /* a getter over s_t[] in d2s_tiers.c */
-     if (t && t->jump_hold && t->jump_hold((int)(MEM8(0x59301Cu) & 1u) ^ 1)) return; }
-   ```
-   shrine.c would then give `shr_jump_hold` (1 while the faller is in its stage fall and
-   more than 9.0 from its landing). Without it DOA3's jump runs at once toward the foot
-   (the same end point).
+2. *(Done 2026-12-24: the jump waits for the tumbler, in the shared tumble.)*
 3. None other: the sound limits, the bank size, the per-area height scale, D2S_AREAS and
    the Stage Select variant array were already raised in the core.
 
@@ -350,11 +321,7 @@ HandleStageFallThrowMoves twin. So the port adds a stage-own stair module in shr
 * the damage rule (20 on the fall, 1 per tumble hit, never a KO) in DOA3's damage path;
 * the stair throws, if DOA3's common motions have them.
 
-**Open: the tumble motions.** 0x234-0x23A are DOA2U common-motion ids. Whether DOA3's
-common motion set has the same stair tumbles (and at which ids) is not known. DOA3's
-stage-fall moves (0xABC60) are 0x423E-0x4241, 0x4246-0x4249, 0x424C-0x4257, 0x425B,
-0x4260-0x4264, 0x4269-0x426C. Check these against DOA2U's 0x234-0x23A by motion data
-before anything else; without them the stair port is a slide, not a tumble.
+**The tumble motions** are not in DOA3; they are read from the player's DOA2U (guide 23.5).
 
 DOA3's CheckStageFallThrowRequirement 0xA96A0 has `if (stage == 0x32) return false` in
 kind 0: that is DOA3's own id 0x32, unrelated. In DOA2U, kind 0 needs a 0x16 or a
@@ -436,8 +403,8 @@ RNG per replay so fireworks repeat.
 
 1. **Height scale** (area 1 at 1/128): converter + replayer + a gen edit of DOA3's three
    ground readers. Without it the stair cannot be represented at all.
-2. **The stair tumble**: DOA3 has no stair branch; the motions 0x234-0x23A may not exist
-   in DOA3's common motion set.
+2. **The stair tumble**: DOA3 has no stair branch and no such motions; done in the shared
+   core (guide 23.5).
 3. **D2S_AREAS = 2** (doa2u_stage.h): every per-area array (s_floor2u, s_mb, AreaDef) must
    grow to 3.
 4. **Sound**: env_FC.wva 522,184 bytes (> 0x36000), 59 SE records and 178 emitters (d2s.c
@@ -540,3 +507,11 @@ Globals typed (set_global, each with a plate): `g_abShrineFadeTable` 0x6FA02C (b
 left as they were: `Shrine_Init` 0x1A2B10, `Shrine_UpdateAndDraw` 0x1A2CC0, `Shrine_Lifecycle`
 0x19C840, `UpdateFireworkType` 0x197D20, `StageProps_Count2` 0x19AA00. Nothing was written to
 Default.xbe. The project was saved (save_all_programs).
+
+## Offscreen buffers and bloom (2026-12-23)
+
+The rule for every stage is STAGE_IMPORT_GUIDE.md section 29. On this stage:
+
+* **Offscreen buffers** (Xbox size x Reflection resolution):
+  * The river's mirror target, 256 x 256.
+* **Bloom**: DOA2U's {div 3, threshold 0.1, TFACTOR 0.8}, slot 5 (0x19C890). Init's {5, 5, 0.1, 1.0} is replaced by it every frame. Ported.
