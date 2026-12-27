@@ -76,7 +76,7 @@ void d2s_fx_spray_clear(void)
  * stage is DOA2U's Island (its growth and blocks) */
 static int spray_owned(void)
 {
-    unsigned slot = MEM8(0xC59865u) & 1u;
+    unsigned slot = MEM8(D2S_VA(0xC59865u)) & 1u;
     return s_ok && s_owner == d2s_current() && s_slot == slot && s_epoch == d2s_slot_epoch(slot);
 }
 int d2s_fx_spray_mine(uint32_t xbe_config) { return spray_owned() && s_cfg_va == xbe_config; }
@@ -91,7 +91,7 @@ int d2s_fx_spray_create(int mode, uint32_t xbe_config, D2SFxSprayFloor floor, in
     s_blocks = island ? X_BLOCKS_1 : X_BLOCKS;
     s_cfg_va = xbe_config;
     s_owner = d2s_current();
-    s_slot = MEM8(0xC59865u) & 1u;
+    s_slot = MEM8(D2S_VA(0xC59865u)) & 1u;
     s_epoch = d2s_slot_epoch(s_slot);
     s_ok = doa2u_xbe_read(xbe_config, s_cfg, sizeof s_cfg);
     if (!s_ok) return 0;

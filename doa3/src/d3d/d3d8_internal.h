@@ -184,4 +184,13 @@ void    d3d8_states_apply_sampler(DWORD stage);
 extern unsigned g_d3d8_bind_epoch;
 void    d3d8_BindInvalidate(void);
 
+/* Fighter bloom mask (R8_UNORM on SV_Target1 when DIP_2U_BLOOM == STAGE ONLY):
+ * lazily allocated in d3d8_device.c alongside default_tex and bound as RTV[1]
+ * only on the default target while stage-only bloom is active. */
+void                      d3d8_SyncFighterMaskTarget(void);
+void                      d3d8_ClearFighterMask(void);
+ID3D11ShaderResourceView *d3d8_GetFighterMaskSRV(void);
+void                      d3d8_SetFighterMaskValue(float v);
+float                     d3d8_GetFighterMaskValue(void);
+
 #endif /* DOA3_D3D8_INTERNAL_H */

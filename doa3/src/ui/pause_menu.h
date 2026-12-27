@@ -39,6 +39,13 @@ bool Toggle(const char *label, bool &on, const char *help, bool enabled = true);
 bool Confirm(const char *label, const char *question, int &armed, const char *help);
 bool Choice(const char *label, int &index, const char *const *names, int count,
             const char *help, bool enabled = true);
+/* A Choice row whose confirmIndex option (e.g. "REMOVE") asks a red NO/YES
+ * question when activated via Enter/A or click. Returns true once YES is
+ * confirmed; sets *changed (when non-null) when index stepped. */
+bool ChoiceConfirm(const char *label, int &index, const char *const *names, int count,
+                   int confirmIndex, const char *question, int &armed,
+                   const char *help, bool enabled = true, bool *changed = nullptr,
+                   bool *focused = nullptr);
 bool Step(const char *label, int &value, int lo, int hi, int step, const char *fmt,
           const char *help, bool enabled = true);
 /* rollback.64: as Step, drawn as a bar that fills (with the number before

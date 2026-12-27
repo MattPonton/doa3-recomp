@@ -62,22 +62,22 @@ uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 #define X_REACH        0x6E27E8u   /* {f32 reach, u16 stage, u16 TransitionID}, 0xFFFF ends (FUN_00144EA0) */
 #define X_PLACE_ROWS   0x69EED8u   /* {u8 stage, u8 TransitionID (0xFF any), u16, u32 points, u32 n}; a point = start xyz0, target xyz0 */
 #define N_PLACE_ROWS   22u
-#define D3_ANIME_CM    0x5A0CE4u
-#define D3_COMON_MOT   0x5A0CE0u
+#define D3_ANIME_CM    D2S_VA(0x5A0CE4u)
+#define D3_COMON_MOT   D2S_VA(0x5A0CE0u)
 #define M2_FIRST       0x234u
 #define N_MOVES        7
-#define A_FALLING      0x9B26BCu   /* DOA2U FallingState: 1 falling, 2 landed */
-#define A_FALLER       0x59301Cu
-#define A_TRANS        0x9B243Eu   /* TransitionState, 0xFF none */
-#define A_TIER_DONE    0xC59862u   /* StageTransitionPhase */
-#define A_NO_LAND      0x9B273Cu
-#define A_FALL_REACT   0x9B2730u
-#define A_DZ_STATE     0x9B25BCu   /* DangerZoneStateBak: 3 the freefall's */
-#define A_DMG_INDEX    0x9B2574u
-#define A_FACE_COUNT   0x9B23D4u
-#define A_AIR_VY       0x5CE8C0u
-#define A_LANDING      0x5CE8CCu
-#define A_INTERACT     0x5CB674u   /* StageInteractionEnabled */
+#define A_FALLING      D2S_VA(0x9B26BCu)   /* DOA2U FallingState: 1 falling, 2 landed */
+#define A_FALLER       D2S_VA(0x59301Cu)
+#define A_TRANS        D2S_VA(0x9B243Eu)   /* TransitionState, 0xFF none */
+#define A_TIER_DONE    D2S_VA(0xC59862u)   /* StageTransitionPhase */
+#define A_NO_LAND      D2S_VA(0x9B273Cu)
+#define A_FALL_REACT   D2S_VA(0x9B2730u)
+#define A_DZ_STATE     D2S_VA(0x9B25BCu)   /* DangerZoneStateBak: 3 the freefall's */
+#define A_DMG_INDEX    D2S_VA(0x9B2574u)
+#define A_FACE_COUNT   D2S_VA(0x9B23D4u)
+#define A_AIR_VY       D2S_VA(0x5CE8C0u)
+#define A_LANDING      D2S_VA(0x5CE8CCu)
+#define A_INTERACT     D2S_VA(0x5CB674u)   /* StageInteractionEnabled */
 #define P_ROT          0x14u
 #define P_HEALTH       0x20u
 #define P_MOVE         0x2Eu

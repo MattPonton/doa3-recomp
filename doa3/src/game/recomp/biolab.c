@@ -50,12 +50,12 @@
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 
 #define TAG "[BIOLAB]"
-#define A_STAGE_BANK_INDEX   0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES         0x5A0D70u   /* per slot {xpr, dat, ?} buffers */
-#define A_WORLD_MATRIX       0x5964B0u
-#define A_PAUSED             0x5A27A0u   /* 1 in the pause */
-#define A_LIGHT_DESCS        0x9B3048u   /* DOA3's active light descs, 4 of 0x58 */
-#define A_RS_BLENDENABLE     0x1EB05Cu   /* DOA3's cache of render state 0x40304 (DOA2U 0x35534C - 0x16A2F0) */
+#define A_STAGE_BANK_INDEX   D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES         D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} buffers */
+#define A_WORLD_MATRIX       D2S_VA(0x5964B0u)
+#define A_PAUSED             D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_LIGHT_DESCS        D2S_VA(0x9B3048u)   /* DOA3's active light descs, 4 of 0x58 */
+#define A_RS_BLENDENABLE     D2S_VA(0x1EB05Cu)   /* DOA3's cache of render state 0x40304 (DOA2U 0x35534C - 0x16A2F0) */
 
 /* ── DOA2.xbe's tables (read where they are; DOA2U addresses) ───────────── */
 #define X_ENTRIES       0x6EE2E0u   /* StageFx: 31 fade entries of 0x38 bytes */
@@ -1625,7 +1625,7 @@ static void ev_poll(void)
     if (!d2s_live_fight() || MEM8(A_PAUSED) == 1) { memset(prev, 0, sizeof prev); return; }
     for (f = 0; f < 2; f++) {
         uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
-        uint8_t slam = (uint8_t)d2s_slam_type(f), splat = MEM8(p + 0x40u), wt = MEM8(0x9B2898u + (uint32_t)f);
+        uint8_t slam = (uint8_t)d2s_slam_type(f), splat = MEM8(p + 0x40u), wt = MEM8(D2S_VA(0x9B2898u) + (uint32_t)f);
         int w = -1;
         if ((slam && slam != prev[f][0]) || (splat && splat != prev[f][1]))
             w = doa2u_stage_wall_type2u(D2S_BIOLAB, 0, MEMF(p + 4u), MEMF(p + 0xCu), 1.5f, NULL);

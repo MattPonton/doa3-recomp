@@ -1220,9 +1220,9 @@ int doa2u_stage_remove(char *err, size_t errlen)
  * banks by DOA2.xbe's g_awStageEnvBankFileIds (0x3F -> env_MISM). */
 typedef struct { int8_t stage; uint8_t v, doa2u_id; const char *afs_xpr, *afs_env; uint8_t floors_all; } VariantDef;
 static const VariantDef k_var[] = {
-    { D2S_MIYAMA, 1, 0x3F, "stage_MISM.xpr", "env_MISM.wva", 0 },   /* spring */
-    { D2S_MIYAMA, 2, 0x40, "stage_MIAU.xpr", "env_MIAU.wva", 0 },   /* fall */
-    { D2S_MIYAMA, 3, 0x41, "stage_MIWI.xpr", "env_MIWI.wva", 1 },   /* winter: floors 0..14 -> 6 (slippery), 15 -> 8 */
+    { D2S_MIYAMA, 1, 0x3F, "stage_MISM.xpr", "env_MISM.wva", 0 },   /* spring / summer (UP from Autumn) */
+    { D2S_MIYAMA, 2, 0x40, "stage_MIAU.xpr", "env_MIAU.wva", 0 },   /* fall (default, UP + DOWN) */
+    { D2S_MIYAMA, 3, 0x41, "stage_MIWI.xpr", "env_MIWI.wva", 1 },   /* winter (DOWN from Autumn): floors 0..14 -> 6 (slippery), 15 -> 8 */
 };
 #define N_VAR ((int)(sizeof k_var / sizeof k_var[0]))
 #define F_VAR ((F_SE + F_PER) / F_PER * F_PER)   /* a multiple of F_PER: a slot's kind is k % F_PER */

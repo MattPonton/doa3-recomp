@@ -12,11 +12,15 @@
 #include <stdint.h>
 #include <string.h>
 #include "../doa2u_stage.h"
+#include "d2s_guest.h"
 
 /* ── the hooks (recomp_manual.c) ───────────────────────────────────────── */
 /* Names every ready stage's files in the T: name table from index `next`
  * and points their file table rows at them, when datahdd.afs is imported
  * and the game is offline; returns the next free index. */
+/* Initialize relocated stage/TDATA table globals for the active XBE region
+ * (JAPAN vs EUROPE) right after doa3_xbe_layout_select() and before boot. */
+void d2s_init_region_defaults(void);
 uint32_t d2s_names_init(uint32_t next, uint32_t max);
 int  d2s_ready(int s);           /* 1 once stage s can be loaded */
 void d2s_stage_list(void);       /* after the list builder (0xCD620) */
@@ -289,7 +293,7 @@ int  d2s_sphere_visible(const float *w, float r);   /* TestSphereVisibility (2U 
 int  d2s_occluder_clear(uint32_t occ, const D2SMat *m, const float fp[2][3], const int *use);
 
 /* The fighters. */
-#define D2S_PLAYERS 0x59CF58u   /* DOA3's Player records, 0x68 bytes, position at +4 */
+#define D2S_PLAYERS D2S_VA(0x59CF58u)   /* DOA3's Player records, 0x68 bytes, position at +4 */
 int  d2s_fighter_shown(int f);
 void d2s_bone_pos(int f, int b, float *o);
 float d2s_ground_height(float x, float z);   /* Ground::SampleHeight: DOA3's 0xDBE20 */

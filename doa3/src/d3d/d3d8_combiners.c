@@ -529,9 +529,11 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
     EMIT("    uint   alpha_test_enable;\n");
     EMIT("    uint   fog_enable;\n");
     EMIT("    float4 bumpmat[4];\n");   /* 2026-12-20: BUMPENV stages */
+    EMIT("    float  fighter_mask;\n");
+    EMIT("    float3 _fpad;\n");
     EMIT("};\n\n");
 
-    /* ---- Input structure ---- */
+    /* ---- Input / output structures ---- */
     EMIT("struct PS_IN {\n");
     EMIT("    float4 pos     : SV_POSITION;\n");
     EMIT("    float4 color0  : COLOR0;\n");
@@ -543,8 +545,13 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
     EMIT("    float  fog     : TEXCOORD4;\n");
     EMIT("};\n\n");
 
+    EMIT("struct PS_OUT {\n");
+    EMIT("    float4 color : SV_Target0;\n");
+    EMIT("    float4 mask  : SV_Target1;\n");
+    EMIT("};\n\n");
+
     /* ---- Main function ---- */
-    EMIT("float4 main(PS_IN input) : SV_TARGET {\n");
+    EMIT("PS_OUT main(PS_IN input) {\n");
 
     /* Initialize register file */
     EMIT("    /* Register file initialization */\n");
@@ -827,7 +834,10 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
     else if (state->debug_out == 4) EMIT("    result = float4(r_r0.rgb, 1);\n");
     else if (state->debug_out == 5) EMIT("    result = float4(r_t0.rg * 0.5 + 0.5, 0, 1);\n");
     else if (state->debug_out == 6) EMIT("    result = float4(r_t1.aaa, 1);\n");
-    EMIT("    return result;\n");
+    EMIT("    PS_OUT ps_out;\n");
+    EMIT("    ps_out.color = result;\n");
+    EMIT("    ps_out.mask  = float4(fighter_mask, 0.0, 0.0, result.a);\n");
+    EMIT("    return ps_out;\n");
     EMIT("}\n");
 
     return off;
@@ -1150,6 +1160,7 @@ BOOL d3d8_combiners_prepare_draw(void)
     consts.alpha_test_enable = rs[D3DRS_ALPHATESTENABLE] ? 1 : 0;
     consts.fog_enable = (!g_direct_on && rs[D3DRS_FOGENABLE]) ? 1 : 0;
     memcpy(consts.bumpmat, g_bumpmat, sizeof consts.bumpmat);
+    consts.fighter_mask = d3d8_GetFighterMaskValue();
 
     if (!g_last_consts_valid || memcmp(&consts, &g_last_consts, sizeof consts)) {
         g_last_consts_valid = 0;

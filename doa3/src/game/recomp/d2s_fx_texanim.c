@@ -65,9 +65,9 @@ void d2s_fx_set_tex_type(uint32_t obj, uint32_t mask, uint32_t type)
  * ops, darker and more transparent than DOA2U's. */
 #define X_TEX_TYPES 0x7AFFC8u
 #define X_TEX_ROWS  0x7B0078u
-#define A_TSS       0x1EADA0u
-#define A_TSS_DIRTY 0x1EAD68u
-#define A_TYPE_SET  0xA494B8u
+#define A_TSS       D2S_VA(0x1EADA0u)
+#define A_TSS_DIRTY D2S_VA(0x1EAD68u)
+#define A_TYPE_SET  D2S_VA(0xA494B8u)
 void d2s_tex_type_2u(uint32_t stage, uint32_t rec)
 {
     uint32_t t = MEM32(rec + 8u), row[2], c[3], a[3], s;

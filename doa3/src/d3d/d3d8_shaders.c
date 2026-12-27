@@ -238,7 +238,7 @@ static const char g_ps_source[] =
     "    float  AlphaRef;\n"
     "    uint   AlphaFunc;\n"
     "    uint   PSFlags;\n"      /* bit 0: alpha test, bit 1: fog, bit 2: specular add */
-    "    uint   _pad0;\n"
+    "    float  FighterMask;\n"  /* 1.0 when drawing a fighter (SV_Target1 bloom mask), 0.0 otherwise */
     "    // Per-stage: x=colorop, y=colorarg1, z=colorarg2, w=alphaop\n"
     "    uint4  StageColor[4];\n"
     "    // Per-stage: x=alphaarg1, y=alphaarg2, z=0, w=0\n"
@@ -303,7 +303,12 @@ static const char g_ps_source[] =
     "    return a1 * a2;\n"  /* fallback = MODULATE */
     "}\n"
     "\n"
-    "float4 main(PS_IN input) : SV_TARGET {\n"
+    "struct PS_OUT {\n"
+    "    float4 color : SV_Target0;\n"
+    "    float4 mask  : SV_Target1;\n"
+    "};\n"
+    "\n"
+    "PS_OUT main(PS_IN input) {\n"
     "    float4 current = input.diffuse;\n"
     "    float4 texels[4];\n"
     "\n"
@@ -385,7 +390,10 @@ static const char g_ps_source[] =
     "        if (!alphaOk) discard;\n"
     "    }\n"
     "\n"
-    "    return current;\n"
+    "    PS_OUT ps_out;\n"
+    "    ps_out.color = current;\n"
+    "    ps_out.mask  = float4(FighterMask, 0.0, 0.0, current.a);\n"
+    "    return ps_out;\n"
     "}\n";
 
 /* ================================================================
@@ -439,7 +447,7 @@ typedef struct {
     float alpha_ref;
     UINT  alpha_func;
     UINT  ps_flags;              /* bit 0: alpha test, bit 1: fog, bit 2: specular add */
-    UINT  _pad0;
+    float fighter_mask;
     UINT  stage_color[4][4];     /* [stage][x=colorop, y=arg1, z=arg2, w=alphaop] */
     UINT  stage_alpha[4][4];     /* [stage][x=alphaarg1, y=alphaarg2, z=0, w=0] */
 } PSConstants;
@@ -948,6 +956,7 @@ void d3d8_shaders_prepare_pixel(void)
         /* Specular add */
         if (rs && rs[D3DRS_SPECULARENABLE])
             pc->ps_flags |= 4;
+        pc->fighter_mask = d3d8_GetFighterMaskValue();
 
         /* Per-stage texture state */
         for (stage = 0; stage < 4; stage++) {

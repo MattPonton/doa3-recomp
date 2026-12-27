@@ -43,14 +43,14 @@
 #include "d2s_fx.h"
 #include "kokuan.h"
 
-#define A_STAGE_BANK_INDEX   0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES         0x5A0D70u   /* per slot {xpr, dat, ?} buffers */
-#define A_SLOT_DAT          (0x5A0D70u + 4u)   /* rollback.491: the slot's dat, {xpr, dat, ?} a slot (12 bytes), set at its load (0xC590DC, SetupFloorAndWalls' copy, is 0 or stale before a fight's floor setup: the Stage Select reel) */
-#define A_WORLD_MATRIX       0x5964B0u
-#define A_PAUSED             0x5A27A0u   /* 1 in the pause */
-#define A_TGT_X   0x5A26C4u
-#define A_TGT_Y   0x591F58u
-#define A_TGT_Z   0x5964F4u
+#define A_STAGE_BANK_INDEX   D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES         D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} buffers */
+#define A_SLOT_DAT          (D2S_VA(0x5A0D70u) + 4u)   /* rollback.491: the slot's dat, {xpr, dat, ?} a slot (12 bytes), set at its load (0xC590DC, SetupFloorAndWalls' copy, is 0 or stale before a fight's floor setup: the Stage Select reel) */
+#define A_WORLD_MATRIX       D2S_VA(0x5964B0u)
+#define A_PAUSED             D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_TGT_X   D2S_VA(0x5A26C4u)
+#define A_TGT_Y   D2S_VA(0x591F58u)
+#define A_TGT_Z   D2S_VA(0x5964F4u)
 
 #define TAG "[KOKUAN]"
 #define X_DEFORM 0x752560u   /* the courtyard's deformable snow (objects 185, 420) */
@@ -667,7 +667,7 @@ static void breath_emit(void)
     int f, i;
     if (!e) return;
     for (f = 0; f < 2; f++) {
-        uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u, m = 0x590850u + (uint32_t)f * 0x5C0u + 0x40u;
+        uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u, m = D2S_VA(0x590850u) + (uint32_t)f * 0x5C0u + 0x40u;
         float o[4], d[2][3], M[16];
         int k;
         if (!d2s_fighter_shown(f)) continue;
@@ -1831,7 +1831,7 @@ static uint32_t spray_light(const float *pw, float a)
 static void spray_draw(void)
 {
     static const uint32_t k_tex[3] = { 0x23, 0x24, 0x1D };   /* type 3, type 4, puffs */
-    float fov = MEMF(0x598B1Cu), per;
+    float fov = MEMF(D2S_VA(0x598B1Cu)), per;
     D2SPoints pt;
     int pass, gi, i, n = 0;
     if (!s_spray_buf || s_area == 0) return;
@@ -1916,13 +1916,12 @@ static void spray_setup(void)
  * d2s_mirror_floor_begin) has it draw these screen-linear. */
 #define X_FLOOR_DECL   0x7AF4D0u   /* DOA2U's floor shader (StageSlot_CreateVertexShader 0x279B30): declaration */
 #define X_FLOOR_PROG   0x7AF4E0u   /* and program, 14 instructions */
-#define A_LIST_END     0xB58A78u   /* the frame's last render list's end */
+#define A_LIST_END     D2S_VA(0xB58A78u)   /* the frame's last render list's end */
 #define REFL_LIST_SIZE 0x40000u
 #define REFL_OBJ_ROOM  0x400u
 #define DBG_NOREFL     0x8000u      /* as yozakura.c's */
 #define X_REFL_5       0x74FF50u    /* 5 u16 */
 #define X_REFL_16      0x74FEF0u    /* 16 {u16 object, fade} */
-void sub_00180730_gen(void);
 static const uint16_t k_floor[13] = { 0x96, 0x99, 0x9C, 0x9F, 0xA6, 0xA7, 0xA8, 0xA9, 0x98, 0x9B, 0x9E, 0xA0, 0xA1 };
 static D2SMirror s_mir;
 static uint32_t s_refl_list, s_refl_vsh;
@@ -2098,8 +2097,8 @@ static void nk_fx3(void)
  * rounds stay in the courtyard (DOA3 keeps its tier). */
 #define X_PANEL_PIECES 0x750380u   /* 14 {x, y, z, ?, x / y / z angles}, 0x1C each */
 #define X_PANEL_OBJS   0x750508u   /* 14 u16 */
-#define A_WALL_POINT   0x9B2694u   /* DOA3: a fighter's wall point {x, ?, z} 0x10 apart (ClassifyWallSplatOnWallHit) */
-#define A_TIER_DONE    0xC59862u
+#define A_WALL_POINT   D2S_VA(0x9B2694u)   /* DOA3: a fighter's wall point {x, ?, z} 0x10 apart (ClassifyWallSplatOnWallHit) */
+#define A_TIER_DONE    D2S_VA(0xC59862u)
 typedef struct { float p[3], v[3]; int32_t r[3]; float spin[3]; uint32_t obj; int life, on; } Debris;
 static Debris s_deb[2][14];
 static int s_pend_f = 2, s_pend_k;   /* 0xE37D04 bytes 2 / 3 */
@@ -2115,7 +2114,7 @@ static void rumble_start(void)
 {
     int f;
     for (f = 0; f < 2; f++) d2s_fx_rumble_start(f, 0x2B6, NULL, 6, 0, 0);
-    if (d2s_test()) { fprintf(stderr, TAG " rumble 0x2B6 started, pad 0 option %u\n", MEM8(0x59D0D6u)); fflush(stderr); }
+    if (d2s_test()) { fprintf(stderr, TAG " rumble 0x2B6 started, pad 0 option %u\n", MEM8(D2S_VA(0x59D0D6u))); fflush(stderr); }
 }
 
 static void panels_reset(void)
@@ -2159,7 +2158,7 @@ static void panel_debris(Debris *d, int k, const float *push)
  * as the spaces between the doors; it was 8, a solid wall with no splat) */
 static void panel_wall(const float *pp)
 {
-    uint32_t n = MEM32(0x9B810Cu), defs = MEM32(0x9B8104u), verts = MEM32(0x9B80F8u), i, best = 0;
+    uint32_t n = MEM32(D2S_VA(0x9B810Cu)), defs = MEM32(D2S_VA(0x9B8104u)), verts = MEM32(D2S_VA(0x9B80F8u)), i, best = 0;
     float lo = 1.0f;
     for (i = 0; i < n; i++) {
         uint32_t d = defs + i * 8u, a = MEM16(d), b = MEM16(d + 2);
@@ -2272,8 +2271,8 @@ static void draw_debris(void)
  * the part of its air velocity into the edge is reflected at half speed, as
  * DOA2U does (DOA3's air velocity is DOA2U's, at 0x5CE7D8 / 0x5CE764). */
 #define X_FALL_EDGES 0x440E28u
-#define A_AIR_VX 0x5CE7D8u   /* float a fighter: the air velocity x (DOA2U AirVelocityX 0x8A97E8) */
-#define A_AIR_VZ 0x5CE764u   /* ... z (DOA2U AirVelocityZ 0x8A9774) */
+#define A_AIR_VX D2S_VA(0x5CE7D8u)   /* float a fighter: the air velocity x (DOA2U AirVelocityX 0x8A97E8) */
+#define A_AIR_VZ D2S_VA(0x5CE764u)   /* ... z (DOA2U AirVelocityZ 0x8A9774) */
 static void fall_edges(int live)
 {
     const float *e = (const float *)xb(X_FALL_EDGES, 32);
@@ -2281,7 +2280,7 @@ static void fall_edges(int live)
     int i;
     if (s_edge_f < 0 || !live || MEM8(A_PAUSED) == 1 || !e) return;
     p = D2S_PLAYERS + (uint32_t)s_edge_f * 0x68u;
-    if (MEM8(0x9B26BCu + (uint32_t)s_edge_f) != 1) { s_edge_f = -1; return; }   /* FALLING */
+    if (MEM8(D2S_VA(0x9B26BCu) + (uint32_t)s_edge_f) != 1) { s_edge_f = -1; return; }   /* FALLING */
     for (i = 0; i < 2; i++) {
         const float *s = e + i * 4;
         float dx = s[2] - s[0], dz = s[3] - s[1], len = sqrtf(dx * dx + dz * dz), sn, cs, px, pz, along, pen;
@@ -2331,7 +2330,7 @@ static void fall_frame(int live)
     fall_edges(live);
     if (!live || MEM8(A_PAUSED) == 1 || s_area != 0 || MEM8(A_TIER_DONE)) return;
     for (f = 0; f < 2 && s_edge_f < 0; f++)
-        if (MEM8(0x9B26BCu + (uint32_t)f) == 1) s_edge_f = f;
+        if (MEM8(D2S_VA(0x9B26BCu) + (uint32_t)f) == 1) s_edge_f = f;
 }
 /* ApplyStageTierSwitch (0xA8510) on Koku An's walkway: DOA2U's FUN_00102DC0
  * for Koku An (type 2: the same space, SubStageID 1). The fall itself is
@@ -2355,12 +2354,12 @@ int nk_tier_switch(void)
     uint32_t f, p;
     float x, z;
     if (d2s_current() != D2S_KOKUAN || d2s_area(D2S_KOKUAN) != 0) return 0;
-    f = MEM8(0x59301Cu) & 1u;
+    f = MEM8(D2S_VA(0x59301Cu)) & 1u;
     p = D2S_PLAYERS + f * 0x68u;
     x = MEMF(p + 4); z = MEMF(p + 0xC);
     s_trans_id = trans_side(x, z);   /* GetNextTransitionID 0x1441B0 */
     d2s_tiers_switched();
-    MEM8(0x9B273Au) = 0; MEM32(0x9B25ACu) = 0;   /* as 0xA8510 */
+    MEM8(D2S_VA(0x9B273Au)) = 0; MEM32(D2S_VA(0x9B25ACu)) = 0;   /* as 0xA8510 */
     d2s_set_area(D2S_KOKUAN, 1);
     s_area = 1;
     if (d2s_test()) {
@@ -2388,14 +2387,14 @@ void nk_jump_anchor(uint32_t j)
     float x, z, best = 1e6f;
     int t = s_trans_id - 1, i, k = 0;
     if (t < 0 || t > 2 || (a = (const float *)xb(tab[t], (uint32_t)cnt[t] * 16u)) == NULL) return;
-    if (MEM8(0x9B2832u) != 0xFFu) { x = MEMF(0x9B26C4u); z = MEMF(0x9B26CCu); }
-    else { uint32_t p = D2S_PLAYERS + (uint32_t)MEM8(0x59301Cu) % 2u * 0x68u; x = MEMF(p + 4); z = MEMF(p + 0xC); }
+    if (MEM8(D2S_VA(0x9B2832u)) != 0xFFu) { x = MEMF(D2S_VA(0x9B26C4u)); z = MEMF(D2S_VA(0x9B26CCu)); }
+    else { uint32_t p = D2S_PLAYERS + (uint32_t)MEM8(D2S_VA(0x59301Cu)) % 2u * 0x68u; x = MEMF(p + 4); z = MEMF(p + 0xC); }
     for (i = 0; i < cnt[t]; i++) {
         float dx = a[i * 4] - x, dz = a[i * 4 + 2] - z, d = sqrtf(dx * dx + dz * dz);
         if (d < best) { best = d; k = i; }
     }
-    for (i = 0; i < 4; i++) MEMF(0x9B26C4u + (uint32_t)i * 4u) = a[k * 4 + i];
-    MEM8(0x9B2832u) = (uint8_t)j;
+    for (i = 0; i < 4; i++) MEMF(D2S_VA(0x9B26C4u) + (uint32_t)i * 4u) = a[k * 4 + i];
+    MEM8(D2S_VA(0x9B2832u)) = (uint8_t)j;
 }
 /* The fall's camera. At the tier switch DOA2U asks for camera state 0x1B
  * (SelectCameraStateForBattlePhase 0x3C8D0, when StageTransitionPhase turns 1,
@@ -2435,8 +2434,8 @@ int nk_fall_allowed(void)
  * 0x5CC720) the open spaces' (DOA2U 0x16, DOA3 0xE), so landing there is not
  * a cancelled fall but DOA2U's ledge fall (0x1041B0, DOA3 0xA9420, which reads
  * both). Past the band the fall starts as before. */
-#define A_FACING    0x5CB738u   /* int a fighter: the facing (DOA2U Fighter +0x70) */
-#define A_WALL_TYPE 0x5CC720u   /* int a fighter: the wall it hit (DOA2U Fighter +0x6C) */
+#define A_FACING    D2S_VA(0x5CB738u)   /* int a fighter: the facing (DOA2U Fighter +0x70) */
+#define A_WALL_TYPE D2S_VA(0x5CC720u)   /* int a fighter: the wall it hit (DOA2U Fighter +0x6C) */
 int nk_fall_band(uint32_t f)
 {
     uint32_t p;
@@ -2475,15 +2474,15 @@ int nk_fall_kept(uint32_t f)
     int keep;
     if (f > 1 || !nk_fall_allowed()) return -1;
     o = f ^ 1u;
-    st = MEM8(0x9B25BCu + f);
-    side = MEM8(0x9B2890u + f);
-    keep = (st == 2 || st == 4) && MEM8(0x9B2568u + f) == 1
-        && (MEMF(0x9B2744u + f * 4u) <= 3.0f || side != 0)
-        && !(MEM8(0x596A37u) == 4 && f == MEM8(0x5A25FEu))
-        && MEM8(D2S_PLAYERS + o * 0x68u + 0x40u) != 4 && MEM8(0x9B26BCu + o) == 0;
+    st = MEM8(D2S_VA(0x9B25BCu) + f);
+    side = MEM8(D2S_VA(0x9B2890u) + f);
+    keep = (st == 2 || st == 4) && MEM8(D2S_VA(0x9B2568u) + f) == 1
+        && (MEMF(D2S_VA(0x9B2744u) + f * 4u) <= 3.0f || side != 0)
+        && !(MEM8(D2S_VA(0x596A37u)) == 4 && f == MEM8(D2S_VA(0x5A25FEu)))
+        && MEM8(D2S_PLAYERS + o * 0x68u + 0x40u) != 4 && MEM8(D2S_VA(0x9B26BCu) + o) == 0;
     if (d2s_test()) {
         static unsigned s_n;
-        if (s_n++ < 24) { fprintf(stderr, TAG " over-the-wall: fighter %u %s (distance %.2f, side %u)\n", f, keep ? "kept" : "a splat", MEMF(0x9B2744u + f * 4u), side); fflush(stderr); }
+        if (s_n++ < 24) { fprintf(stderr, TAG " over-the-wall: fighter %u %s (distance %.2f, side %u)\n", f, keep ? "kept" : "a splat", MEMF(D2S_VA(0x9B2744u) + f * 4u), side); fflush(stderr); }
     }
     return keep;
 }
@@ -2569,8 +2568,8 @@ static void fall_probe(void)
             for (f = 0; f < 2; f++) {
                 uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
                 fprintf(stderr, TAG " probe %4d: break: P%d st%02X mv%04X sp%u prop %d imp%u sub%u wt%u wtype %u\n", s_t, f + 1,
-                        MEM8(p + 0x33), MEM16(p + 0x2E), MEM8(p + 0x40), (int)MEM32(0x9B2458u + f * 4u), MEM8(0x9B2568u + f),
-                        MEM8(0x9B25BCu + f), MEM8(0x9B2898u + f), MEM32(0x5CC720u + f * 4u));
+                        MEM8(p + 0x33), MEM16(p + 0x2E), MEM8(p + 0x40), (int)MEM32(D2S_VA(0x9B2458u) + f * 4u), MEM8(D2S_VA(0x9B2568u) + f),
+                        MEM8(D2S_VA(0x9B25BCu) + f), MEM8(D2S_VA(0x9B2898u) + f), MEM32(D2S_VA(0x5CC720u) + f * 4u));
             }
         } else if (s_t >= s_mend) { prop_reset(); s_mend = -1; }
     }
@@ -2580,7 +2579,7 @@ static void fall_probe(void)
     else if (s_fell < 0) {
         for (f = 0; f < 2; f++)
             if (MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x40u) == 4 || MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x40u) == 3 ||
-                MEM8(0x9B26BCu + f) || s_area != s_yard || (s_yard && s_broken && !s_repair)) s_fell = s_t;
+                MEM8(D2S_VA(0x9B26BCu) + f) || s_area != s_yard || (s_yard && s_broken && !s_repair)) s_fell = s_t;
     }
     if (s_fell < 0 && s_t % 150 < 30 && (s_t % 150 < 3 || (MEM8(D2S_PLAYERS + 0x33u) != 4u && MEM8(D2S_PLAYERS + 0x33u) != 0xAu &&
         MEM8(D2S_PLAYERS + 0x68u + 0x33u) != 4u && MEM8(D2S_PLAYERS + 0x68u + 0x33u) != 0xAu))) {
@@ -2599,16 +2598,16 @@ static void fall_probe(void)
     {
         char line[640]; int n = 0;
         n += snprintf(line + n, sizeof line - n, TAG " probe %4d: phase %02X done %u tier %02X area %d faller %u |",
-                      s_t, MEM8(0x9B243Eu), MEM8(0xC59862u), MEM8(0xC59863u), s_area, MEM8(0x59301Cu));
+                      s_t, MEM8(D2S_VA(0x9B243Eu)), MEM8(D2S_VA(0xC59862u)), MEM8(D2S_VA(0xC59863u)), s_area, MEM8(D2S_VA(0x59301Cu)));
         for (f = 0; f < 2; f++) {
             uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
             n += snprintf(line + n, sizeof line - n, " P%d %6.2f %5.2f %6.2f r%04X sp%u st%02X mv%04X an%04X ft%u 50:%u 51:%02X 4B:%u fl%u pt%u tw%u imp%u side%u sub%u j%u wt%u ht%02X |",
                           f + 1, MEMF(p + 4), MEMF(p + 8), MEMF(p + 0xC), MEM32(p + 0x14) & 0xFFFFu, MEM8(p + 0x40), MEM8(p + 0x33),
-                          MEM16(p + 0x2E), MEM16(p + 0x2C), MEM8(0x9B2730u + f), MEM8(p + 0x50), MEM8(p + 0x51), MEM8(p + 0x4B),
-                          MEM8(0x9B26BCu + f), MEM8(0x9B285Cu + f), MEM8(0x9B26F0u + f), MEM8(0x9B2568u + f), MEM8(0x9B2890u + f),
-                          MEM8(0x9B25BCu + f), MEM8(0x9B2730u + f), MEM8(0x9B2898u + f), MEM8(0x9B2894u + f));
-            if (s_yard) n += snprintf(line + n, sizeof line - n, " prop %d wtype %u wd %.2f |", (int)MEM32(0x9B2458u + f * 4u),
-                                      MEM32(0x5CC720u + f * 4u), MEMF(0x9B2744u + f * 4u));
+                          MEM16(p + 0x2E), MEM16(p + 0x2C), MEM8(D2S_VA(0x9B2730u) + f), MEM8(p + 0x50), MEM8(p + 0x51), MEM8(p + 0x4B),
+                          MEM8(D2S_VA(0x9B26BCu) + f), MEM8(D2S_VA(0x9B285Cu) + f), MEM8(D2S_VA(0x9B26F0u) + f), MEM8(D2S_VA(0x9B2568u) + f), MEM8(D2S_VA(0x9B2890u) + f),
+                          MEM8(D2S_VA(0x9B25BCu) + f), MEM8(D2S_VA(0x9B2730u) + f), MEM8(D2S_VA(0x9B2898u) + f), MEM8(D2S_VA(0x9B2894u) + f));
+            if (s_yard) n += snprintf(line + n, sizeof line - n, " prop %d wtype %u wd %.2f |", (int)MEM32(D2S_VA(0x9B2458u) + f * 4u),
+                                      MEM32(D2S_VA(0x5CC720u) + f * 4u), MEMF(D2S_VA(0x9B2744u) + f * 4u));
         }
         if (s_yard) n += snprintf(line + n, sizeof line - n, " snowman %s hit %d", s_broken ? "broken" : "whole", s_hit);
         {   /* camera 0 (Cameras 0x4DAE90): state, position > target, field of view */
@@ -2889,7 +2888,7 @@ void nk_draw(int live)
         static unsigned s_live;
         const uint8_t *e = xb(X_PANELS, 0x1C);
         if (s_at < 0) { const char *v = getenv("DOA3_NK_FALL"); s_at = v && *v ? atoi(v) : 0; }
-        if (s_at > 0 && ++s_live == (unsigned)s_at + 45u) { MEM8(0x59301Cu) = 1; nk_tier_switch(); }
+        if (s_at > 0 && ++s_live == (unsigned)s_at + 45u) { MEM8(D2S_VA(0x59301Cu)) = 1; nk_tier_switch(); }
         if (s_at > 0 && s_live >= (unsigned)s_at && s_live < (unsigned)s_at + 4u && e) {   /* held 4 frames */
             uint32_t p = D2S_PLAYERS + 0x68u;
             float q[3];

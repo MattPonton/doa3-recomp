@@ -365,14 +365,18 @@ static void bridge_NtWaitForSingleObject(void)
     uint32_t h = STACK_ARG(0);
     uint32_t timeout_va = STACK_ARG(2);
     if ((h & 0xFFFF0000u) == 0xBEEF0000u) {
-#if defined(DOA3_XBE_ID_USA) || defined(DOA3_XBE_ID_JAPAN)
+#if defined(DOA3_XBE_ID_USA) || defined(DOA3_XBE_ID_JAPAN) || defined(DOA3_XBE_ID_EUROPE)
         /* The installer thread's start routine (the XAPI start context the
-         * fiber was spawned with): 3.0 0x9D440; 3.1 0x1C67C0, which opens each
-         * AFS through ADXF and CreateFile()s its z:\ copy. While it is copying,
-         * pulse the vblank event the CRI workers wait on, so streaming keeps
-         * moving, and yield to it. */
+         * fiber was spawned with): 3.0 0x9D440; 3.1 0x1C67C0; 3.2 0x1C7130,
+         * which opens each AFS through ADXF and CreateFile()s its z:\ copy.
+         * While it is copying, pulse the vblank event the CRI workers wait on,
+         * so streaming keeps moving, and yield to it. */
 #if defined(DOA3_XBE_ID_USA)
         const uint32_t install_ctx = 0x0009D440u;
+#elif defined(DOA3_XBE_ID_MULTI)
+        const uint32_t install_ctx = DOA3_IS_PAL() ? 0x001C7130u : 0x001C67C0u;
+#elif defined(DOA3_XBE_ID_EUROPE)
+        const uint32_t install_ctx = 0x001C7130u;
 #else
         const uint32_t install_ctx = 0x001C67C0u;
 #endif
@@ -2997,14 +3001,14 @@ static void bridge_NtQueryDirectoryFile(void)
                 g_eax = 0xC000000Fu;
                 return;
             }
-            /* rollback.97: in netplay the disc root lists only the disc's own
-             * files, in one fixed order (a FAT/exFAT drive lists in creation
-             * order, NTFS sorted), so both players open the same files with
-             * the same guest handles. The find handle stays open as the
-             * enumeration's marker. */
+            /* Virtual disc root (HDD\D + active version overlay HDD\D\{JP,EU,PP}):
+             * always list the 25 canonical disc files in fixed order, keeping
+             * subdirectories (JP, EU, PP, 2U) and any stray host files invisible
+             * to the game both offline and in netplay. */
+            int is_disc = xbox_path_disc_is_root(clean_path);
             int disc_root = xbox_path_netplay_disc_root(clean_path);
             int disc_next = 0;
-            if (disc_root && list_all) {
+            if (is_disc && list_all) {
                 if (!xbox_path_disc_list_next(&disc_next, &fd)) {
                     FindClose(fh);
                     bridge_write_iostatus(ios_va, 0x80000006u, 0); /* NO_MORE_FILES */
@@ -3013,7 +3017,8 @@ static void bridge_NtQueryDirectoryFile(void)
                 }
             }
             else while (qdir_is_dot_entry(fd.cFileName) ||
-                   (disc_root && xbox_path_disc_name_hidden(fd.cFileName))) {
+                   (is_disc && ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                                xbox_path_disc_name_hidden(fd.cFileName)))) {
                 if (!FindNextFileW(fh, &fd)) {
                     FindClose(fh);
                     bridge_write_iostatus(ios_va, 0x80000006u, 0); /* NO_MORE_FILES */
@@ -3027,9 +3032,9 @@ static void bridge_NtQueryDirectoryFile(void)
                     if (!s_qdir_enum[i].find) { slot = i; break; }
             if (slot >= 0) { s_qdir_enum[slot].dir = handle; s_qdir_enum[slot].find = fh;
                              s_qdir_enum[slot].disc_next = disc_next;
-                             s_qdir_enum[slot].disc = xbox_path_disc_is_root(clean_path); }
-            if (xbox_path_disc_is_root(clean_path)) xbox_path_disc_overlay_find(&fd);   /* rollback.441 */
-            if (disc_root) xbox_path_disc_canonical_name(fd.cFileName, MAX_PATH);
+                             s_qdir_enum[slot].disc = is_disc; }
+            if (is_disc) xbox_path_disc_overlay_find(&fd);
+            if (is_disc || disc_root) xbox_path_disc_canonical_name(fd.cFileName, MAX_PATH);
             have_entry = 1;
         }
     } else {
@@ -3870,7 +3875,9 @@ static void kx_ExQueryNonVolatileSetting(void)
     case 8:     v = video_xc_video_value(); break;      /* XC_VIDEO */
     case 9:     v = 0; break;                           /* XC_AUDIO: stereo */
     case 0x103:                                         /* XC_FACTORY_AV_REGION */
-#if defined(DOA3_XBE_ID_EUROPE)
+#if defined(DOA3_XBE_ID_MULTI)
+        v = DOA3_IS_PAL() ? 0x00800300u : 0x00400200u; break;  /* PAL-I vs NTSC-J */
+#elif defined(DOA3_XBE_ID_EUROPE)
         v = 0x00800300u; break;                         /* PAL-I, 50 Hz */
 #elif defined(DOA3_XBE_ID_USA)
         v = 0x00400100u; break;                         /* NTSC-M, 60 Hz */
@@ -3878,7 +3885,9 @@ static void kx_ExQueryNonVolatileSetting(void)
         v = 0x00400200u; break;                         /* NTSC-J, 60 Hz */
 #endif
     case 0x104:                                         /* XC_FACTORY_GAME_REGION */
-#if defined(DOA3_XBE_ID_EUROPE)
+#if defined(DOA3_XBE_ID_MULTI)
+        v = DOA3_IS_PAL() ? 4u : 2u; break;             /* rest of world vs Japan */
+#elif defined(DOA3_XBE_ID_EUROPE)
         v = 4; break;                                   /* rest of world */
 #else
         v = 2; break;                                   /* Japan */

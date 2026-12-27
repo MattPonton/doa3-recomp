@@ -26,7 +26,7 @@
 #include "../audio/dsound_hle.h"
 #include "debug_capture.h"
 #include "video_settings.h"
-#include "recomp/gen/xbe_layout.h"   /* DOA3_XBE_ID_* */
+#include "xbe_layout.h"   /* DOA3_XBE_ID_* */
 
 #define PL_MPEG_IMPLEMENTATION
 #include "pl_mpeg.h"
@@ -733,9 +733,16 @@ void doa3_present_movie_guest(const void *src, int w, int h, int pitch)
  * the top and bottom. */
 static int movie_wants_16_9(void)
 {
-#if defined(DOA3_XBE_ID_JAPAN)
+#if defined(DOA3_XBE_ID_MULTI)
+    extern uint32_t doa3_dbg_read8(uint32_t va);
+    return video_get_aspect() != VIDEO_ASPECT_4_3_FULL &&
+           doa3_dbg_read8(DOA3_IS_PAL() ? 0x005A058Cu : 0x0059FB4Cu) == 1;
+#elif defined(DOA3_XBE_ID_JAPAN)
     extern uint32_t doa3_dbg_read8(uint32_t va);
     return video_get_aspect() != VIDEO_ASPECT_4_3_FULL && doa3_dbg_read8(0x0059FB4Cu) == 1;
+#elif defined(DOA3_XBE_ID_EUROPE)
+    extern uint32_t doa3_dbg_read8(uint32_t va);
+    return video_get_aspect() != VIDEO_ASPECT_4_3_FULL && doa3_dbg_read8(0x005A058Cu) == 1;
 #else
     return 0;
 #endif
@@ -986,8 +993,16 @@ void doa3_present_movie_surface(const void *src, int w, int h, int pitch)
  * caught up; the screen keeps the previous picture for those. None of this
  * touches the guest, so the controlled clock stays the same on every PC.
  * DOA3_GUEST_MOVIE_DECODE=1 brings back the guest's own decode. */
+#if defined(DOA3_XBE_ID_MULTI)
+#define GA_MOVIE_TABLE  (DOA3_IS_PAL() ? 0x2D57D8u : 0x2D4DD8u)
+#define GA_MOVIE_PLAYER (DOA3_IS_PAL() ? 0x6F7368u : 0x73C308u)
+#elif defined(DOA3_XBE_ID_EUROPE)
+#define GA_MOVIE_TABLE  0x2D57D8u   /* movie number -> "d:\\xxx.sfd" */
+#define GA_MOVIE_PLAYER 0x6F7368u   /* Sofdec player of the running movie; 0 once torn down */
+#else
 #define GA_MOVIE_TABLE  0x2D4DD8u   /* movie number -> "d:\\xxx.sfd" */
 #define GA_MOVIE_PLAYER 0x73C308u   /* Sofdec player of the running movie; 0 once torn down */
+#endif
 extern ptrdiff_t g_xbox_mem_offset;
 #define HY_MEM32(a) (*(volatile uint32_t *)((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset))
 #define HY_MEM8(a)  (*(volatile uint8_t *)((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset))
@@ -1228,11 +1243,11 @@ static void hy_stop(const char *why)
 static int hy_enabled(void)
 {
     if (g_doa3_movie_hybrid < 0) {
-#if defined(DOA3_XBE_ID_JAPAN)
+#if defined(DOA3_XBE_ID_JAPAN) || defined(DOA3_XBE_ID_EUROPE)
         const char *v = getenv("DOA3_GUEST_MOVIE_DECODE");
         g_doa3_movie_hybrid = !(v && *v == '1');
 #else
-        g_doa3_movie_hybrid = 0;   /* the movie table and player addresses are 3.1's */
+        g_doa3_movie_hybrid = 0;   /* the movie table and player addresses are 3.1/3.2's */
 #endif
         fprintf(stderr, "[HYBRIDFMV] movie pictures decoded by %s\n",
                 g_doa3_movie_hybrid ? "the host (pl_mpeg thread); guest picture decode skipped" : "the game (DOA3_GUEST_MOVIE_DECODE)");

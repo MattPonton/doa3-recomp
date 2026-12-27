@@ -175,6 +175,7 @@ static void update_blend_state(const DWORD *rs)
     unsigned i;
 
     memset(&bd, 0, sizeof(bd));
+    bd.IndependentBlendEnable = TRUE;
     bd.RenderTarget[0].BlendEnable = rs[D3DRS_ALPHABLENDENABLE] ? TRUE : FALSE;
     bd.RenderTarget[0].SrcBlend = d3d8_to_d3d11_blend(rs[D3DRS_SRCBLEND]);
     bd.RenderTarget[0].DestBlend = d3d8_to_d3d11_blend(rs[D3DRS_DESTBLEND]);
@@ -189,6 +190,37 @@ static void update_blend_state(const DWORD *rs)
     bd.RenderTarget[0].DestBlendAlpha = d3d11_blend_alpha_equiv(bd.RenderTarget[0].DestBlend);
     bd.RenderTarget[0].BlendOpAlpha = bd.RenderTarget[0].BlendOp;
     bd.RenderTarget[0].RenderTargetWriteMask = (UINT8)(rs[D3DRS_COLORWRITEENABLE] & 0x0F);
+
+    /* RenderTarget[1]: R8_UNORM fighter bloom mask (ignored by D3D11 when unbound).
+     * Valid default factors keep D3D11 validation clean even when BlendEnable is FALSE. */
+    bd.RenderTarget[1].SrcBlend = D3D11_BLEND_ONE;
+    bd.RenderTarget[1].DestBlend = D3D11_BLEND_ZERO;
+    bd.RenderTarget[1].BlendOp = D3D11_BLEND_OP_ADD;
+    bd.RenderTarget[1].SrcBlendAlpha = D3D11_BLEND_ONE;
+    bd.RenderTarget[1].DestBlendAlpha = D3D11_BLEND_ZERO;
+    bd.RenderTarget[1].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    if ((rs[D3DRS_COLORWRITEENABLE] & 0x07) == 0) {
+        /* Depth/stencil-only pass: leave fighter mask untouched */
+        bd.RenderTarget[1].BlendEnable = FALSE;
+        bd.RenderTarget[1].RenderTargetWriteMask = 0;
+    } else if (!rs[D3DRS_ALPHABLENDENABLE]) {
+        /* Opaque draw: overwrite mask (1 = fighter, 0 = stage occluder) */
+        bd.RenderTarget[1].BlendEnable = FALSE;
+        bd.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED;
+    } else if (rs[D3DRS_STENCILENABLE] &&
+               bd.RenderTarget[0].SrcBlend == D3D11_BLEND_SRC_ALPHA &&
+               bd.RenderTarget[0].DestBlend == D3D11_BLEND_INV_SRC_ALPHA) {
+        /* Stencil shadow overlay: darken color without unmasking fighters */
+        bd.RenderTarget[1].BlendEnable = FALSE;
+        bd.RenderTarget[1].RenderTargetWriteMask = 0;
+    } else {
+        /* Blended draw (fighter hair/clothes or stage glows/petals):
+         * blend mask by pixel shader alpha (1 for fighter, 0 for stage). */
+        bd.RenderTarget[1].BlendEnable = TRUE;
+        bd.RenderTarget[1].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+        bd.RenderTarget[1].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED;
+    }
 
     if (g_blend_state && !memcmp(&bd, &g_last_blend_desc, sizeof bd)) return;
     for (i = 0; i < g_blendcache_n; i++)
@@ -499,6 +531,7 @@ void d3d8_states_apply(void)
 
     if (!rs || !ctx) return;
 
+    d3d8_SyncFighterMaskTarget();
     update_blend_state(rs);
     update_depth_stencil_state(rs);
     update_rasterizer_state(rs);

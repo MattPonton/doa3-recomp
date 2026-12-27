@@ -1,7 +1,6 @@
 #include "doa3_setup.h"
 #include "../game/doa3_title.h"   /* rollback.482: DOA3_GAME_TITLE */
 
-#include "xbe_layout.h"   /* DOA3_XBE_REGION */
 #include "imgui.h"
 #ifdef _WIN32
 #include "backends/imgui_impl_win32.h"
@@ -300,7 +299,7 @@ void Draw(bool *quit)
     if (g_state == ST_PICK) {
         ImGui::TextWrapped("The " DOA3_GAME_TITLE " game files are not installed yet.");
         ImGui::Spacing();
-        ImGui::TextWrapped("Select your " DOA3_GAME_TITLE " (" DOA3_XBE_REGION " release) Xbox disc image in .xiso "
+        ImGui::TextWrapped("Select your " DOA3_GAME_TITLE " (JAPAN or EUROPE release) Xbox disc image in .xiso "
                            "or .iso format and then click Add. "
                            "This only happens once and needs about 4 GB of free space.");
         ImGui::Spacing();

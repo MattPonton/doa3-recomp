@@ -1,4 +1,5 @@
 #include "rollback_native_frame.h"
+#include "xbe_layout.h"
 #include "kernel/kernel_replay.h"
 #include "kernel/xbox_fiber.h"
 #include "kernel/xbox_ram_delta.h"
@@ -11,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#if defined(DOA3_XBE_ID_JAPAN)
 /* Exact helper list from the source-pinned A6450 continuation. No address
  * lookup, external command, or peer-provided target is admitted here. */
 #define HELPERS(X) X(000A65B0) X(000A4DD0) X(000A4E70) X(000A50A0) X(001F1F01) \
@@ -20,6 +22,7 @@
 #define DECLARE(x) void sub_##x(void);
 HELPERS(DECLARE)
 #undef DECLARE
+#endif
 static LONGLONG ticks(void){LARGE_INTEGER t;QueryPerformanceCounter(&t);return t.QuadPart;}
 extern unsigned g_doa3_frames_presented;
 static int active;
@@ -63,6 +66,11 @@ int doa3_native_frame_skip_guest_render(unsigned routine){
 void doa3_native_frame_flip(void){if(active)++flips;}
 int g_doa3_replay_step_at_present;
 int doa3_native_frame_run(void *context){
+#if !defined(DOA3_XBE_ID_JAPAN)
+    (void)context;
+    return 0;
+#else
+    if (DOA3_IS_PAL()) return 0;
     Doa3NativeFrame *f=context;
     unsigned count=f && f->frames ? f->frames:1;
     if(active || !f || !doa3_loop_at_boundary(f->loop) ||
@@ -187,4 +195,5 @@ done:
     /* Leave a failed tape gated through checkpoint recovery; caller aborts it
      * only after the original endpoint has been restored and verified. */
     return result;
+#endif
 }

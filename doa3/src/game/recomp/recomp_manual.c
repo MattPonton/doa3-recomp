@@ -15,7 +15,7 @@
  */
 
 #define RECOMP_GENERATED_CODE
-#include "gen/recomp_funcs.h"
+#include "recomp_funcs.h"
 #include "xbe_layout.h"
 #include <stddef.h>
 #include <stdio.h>
@@ -40,9 +40,14 @@
 #include "../doa2u_convert.h"    /* rb305: doa2u_limb_frame */
 #include "../doa3pp.h"            /* rollback.474: doa3_version_running */
 #include "../doa3pp_costumes.h"   /* rollback.474 */
+#define DOA3_RECOMP_MANUAL 1
 #include "d2s.h"                   /* rollback.480 */
 #include "yozakura.h"              /* rollback.480 */
 #include "kokuan.h"
+
+/* Runtime JAPAN/EUROPE dispatch helpers for shared hooks in this file */
+#define CALL_GEN(jp, eu) do { if (DOA3_IS_PAL()) { extern void eu_sub_##eu##_gen(void); eu_sub_##eu##_gen(); } else sub_##jp##_gen(); } while (0)
+#define CALL_SUB(jp, eu) do { if (DOA3_IS_PAL()) { extern void eu_sub_##eu(void); eu_sub_##eu(); } else sub_##jp(); } while (0)
 #include "../game_audio.h"
 #include "audio/dsound_hle.h"
 
@@ -75,6 +80,7 @@ void doa3_costume_watch(void);
  * two layouts, so another release's table is left alone. */
 void doa3_world_map_apply(void)
 {
+    if (DOA3_IS_PAL()) return;
     /* rollback.480: the table can be relocated (g_stage_rows, yozakura.c) */
     uint32_t b_at = g_stage_rows + 0x28u, a_at = g_stage_rows + 0xC8u;
     uint16_t beach = MEM16(b_at), aqua = MEM16(a_at);
@@ -83,18 +89,23 @@ void doa3_world_map_apply(void)
     if (on && beach != 0xB0) { MEM16(b_at) = 0xB0; MEM16(a_at) = 0x48; }
     else if (!on && beach != 0x48) { MEM16(b_at) = 0x48; MEM16(a_at) = 0xB0; }
 }
-void sub_00011980(void) { sub_00011980_gen(); doa3_costume_watch(); training_input_begin(); }
+void sub_00011980(void)
+{
+    CALL_GEN(00011980, 00011980);
+    doa3_costume_watch();
+    training_input_begin();
+}
 /* CPU stun handler: Stagger Escape hold for a CPU fighter (0.1.14). */
 void sub_00016840_gen(void);
 void sub_00016840(void)
 {
     training_stagger_cpu_before();
-    sub_00016840_gen();
+    CALL_GEN(00016840, 00016860);
     training_stagger_cpu_after();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
-void sub_00012B60(void) { sub_00012B60_gen(); training_input_end(); }
-void sub_001894B0(void) { training_reset(); sub_001894B0_gen(); }
+void sub_00012B60(void) { CALL_GEN(00012B60, 00012B60); training_input_end(); }
+void sub_001894B0(void) { training_reset(); CALL_GEN(001894B0, 00189E10); }
 
 /* The shared XAPI fiber entry calls these bodies indirectly. Enter explicit
  * continuations here so the original wrapper and guest call frame are retained. */
@@ -409,6 +420,7 @@ void sub_00053E60(void)
  * window closes when it ends, so later movies are never touched. */
 int doa3_boot_skip_press(void)
 {
+    if (DOA3_IS_PAL()) return 0;
     int on = 0;
     if (s_boot_splash_seen && s_boot_ninja < 2) {
         int playing = MEM8(0x5C93D4u) == 1;
@@ -932,10 +944,10 @@ void sub_000D7660(void)
     /* rollback.187: Co-Op Tag Sparring too (Matt: Player 1 picked the
      * stage whoever chose; with the dummy's side not human 0xD7660 takes
      * the first claimed controller) */
-    int tag = coop_select_on() && coop_session() && MEM8(0xC59866u) &&
-              (MEM8(0x596A33u) == 7 || MEM8(0x596A33u) == 11);
+    int tag = coop_select_on() && coop_session() && MEM8(DOA3_VA(0xC59866u)) &&
+              (MEM8(DOA3_VA(0x596A33u)) == 7 || MEM8(DOA3_VA(0x596A33u)) == 11);
     d2s_stage_list_refresh();   /* 2026-12-23: the DOA2U stage switch, changed since the mode was entered */
-    sub_000D7660_gen();
+    CALL_GEN(000D7660, 000D7720);
     if ((coop_singles_sparring() || tag) && s_coop_chooser_rec >= list + 0x10u &&
         s_coop_chooser_rec < list + 0x10u + 4u * 0x38u) {
         uint8_t c = (uint8_t)((s_coop_chooser_rec - list - 0x10u) / 0x38u);
@@ -998,7 +1010,7 @@ void sub_000851A0(void) { if (!xbox_fiber_run_restorable_task(0x851A0)) sub_0008
 void sub_0007F1A0_gen(void);
 void sub_0007F1A0(void)
 {
-    sub_0007F1A0_gen();
+    CALL_GEN(0007F1A0, 0007F060);
     combat_debug_capture();
 }
 
@@ -1007,12 +1019,12 @@ void sub_000B9980_gen(void);
 void sub_000B7180(void)
 {
     CombatContact contact = combat_debug_contact_begin();
-    sub_000B7180_gen();
+    CALL_GEN(000B7180, 000B73C0);
     combat_debug_contact_end(contact);
 }
 void sub_000B9980(void)
 {
-    sub_000B9980_gen();
+    CALL_GEN(000B9980, 000B9BC0);
     { extern void doa3_perf_logic_sample(void); doa3_perf_logic_sample(); }
     combat_debug_logic_tick();
     { extern void training_fight_tick(void); training_fight_tick(); }   /* rollback.430 */
@@ -1030,7 +1042,7 @@ void sub_000DCCA0(void)          /* (angle *, distance *, x, z, ...): 2026-12-24
     s_prop_aim[0] = MEMF(esp + 0xCu);
     s_prop_aim[1] = MEMF(esp + 0x10u);
     s_prop_aiming = 1;
-    sub_000DCCA0_gen();
+    CALL_GEN(000DCCA0, 000DCD30);
     s_prop_aiming = 0;
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -1048,7 +1060,7 @@ void sub_000E8E60(void)
             }
         }
         esp += 4;
-    } else sub_000E8E60_gen();
+    } else CALL_GEN(000E8E60, 000E8DF0);
     combat_debug_hazard_object(index, output, eax != 0);
 }
 /* rollback.480: DOA3's stage props for the imported stages (d2s.c, each
@@ -1065,13 +1077,13 @@ void sub_000E8DC0(void)
 {
     int n = d2s_prop_count();
     if (n >= 0) { eax = (uint32_t)n; esp += 4; return; }
-    sub_000E8DC0_gen();
+    CALL_GEN(000E8DC0, 000E8D50);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000E8FD0(void)
 {
     if (d2s_prop_impact(eax, ecx)) { eax = 0; esp += 4; return; }
-    sub_000E8FD0_gen();
+    CALL_GEN(000E8FD0, 000E8F60);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* 2026-12-24: a turned prop (D2SProps.yaw; DOA2U's collider has a Y turn,
@@ -1098,18 +1110,18 @@ void sub_000DCED0(void)
             MEMF(p + 8u) = x * s + z * c + cz;
         }
         esi = from; edi = to; ebx = prop;
-        sub_000DCED0_gen();
+        CALL_GEN(000DCED0, 000DCF60);
         r = eax;
         MEM32(from) = keep[0]; MEM32(from + 8u) = keep[1]; MEM32(to) = keep[2]; MEM32(to + 8u) = keep[3];
         if (r) MEM32(ang) += yaw;
         eax = r;
-    } else sub_000DCED0_gen();
+    } else CALL_GEN(000DCED0, 000DCF60);
     if (eax == 0xBu && d2s_props_on()) eax = 0x18u;
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000DDDF0(void)
 {
-    sub_000DDDF0_gen();
+    CALL_GEN(000DDDF0, 000DDE80);
     if (eax == 0xBu && d2s_props_on()) eax = 0x18u;
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -1124,12 +1136,12 @@ void sub_00051790(void)
 {
     float y;
     if (d2s_deform_surface(MEMF(edi + 0xB0u), MEMF(edi + 0xB8u), &y)) {
-        uint32_t p = MEM32(0x587E8Cu), q = MEM32(0x587E64u);
-        MEMF(0x587E8Cu) = y + 0.2f;
-        MEMF(0x587E64u) = y + 0.2f - 0.01f;
-        sub_00051790_gen();
-        MEM32(0x587E8Cu) = p; MEM32(0x587E64u) = q;
-    } else sub_00051790_gen();
+        uint32_t p = MEM32(DOA3_VA(0x587E8Cu)), q = MEM32(DOA3_VA(0x587E64u));
+        MEMF(DOA3_VA(0x587E8Cu)) = y + 0.2f;
+        MEMF(DOA3_VA(0x587E64u)) = y + 0.2f - 0.01f;
+        CALL_GEN(00051790, 00051770);
+        MEM32(DOA3_VA(0x587E8Cu)) = p; MEM32(DOA3_VA(0x587E64u)) = q;
+    } else CALL_GEN(00051790, 00051770);
 }
 /* Koku An's fall from the walkway (kokuan.c nk_fall_*): the walkway's
  * paper panels are DOA3 wall type 0x18, which DOA3 turns into the
@@ -1162,7 +1174,7 @@ void sub_000ABAE0(void)
      * danger-wall hit: the splat and 0x2D3B60's extra damage, no fall. The
      * stages' wall events (Cyclotron's, Danger Zone's explosions) poll it. */
     if (d2s_danger_stage_id(LO8(eax))) { SET_LO8(eax, 1); esp += 4; return; }
-    sub_000ABAE0_gen();
+    CALL_GEN(000ABAE0, 000ABC20);
 }
 /* 2026-12-12, the imported stages' camera walls. QueryNearestWallForBoundary
  * (0xDC7D0, EAX the query, +0xC its type) is DOA2U's QueryNearestWall
@@ -1194,9 +1206,9 @@ void sub_000DC7D0(void)
     static uint32_t s_at[MAX_SWAP];
     static uint8_t s_was[MAX_SWAP];
     uint32_t defs, n, i, k = 0;
-    if (MEM32(eax + 0xCu) != 2u || d2s_current() < 0) { sub_000DC7D0_gen(); return; }
-    defs = MEM32(0x9B8104u); n = MEM32(0x9B810Cu);
-    if (!defs || (int32_t)n <= 0) { sub_000DC7D0_gen(); return; }
+    if (MEM32(eax + 0xCu) != 2u || d2s_current() < 0) { CALL_GEN(000DC7D0, 000DC860); return; }
+    defs = MEM32(DOA3_VA(0x9B8104u)); n = MEM32(DOA3_VA(0x9B810Cu));
+    if (!defs || (int32_t)n <= 0) { CALL_GEN(000DC7D0, 000DC860); return; }
     for (i = 0; i < n && k < MAX_SWAP; i++) {
         uint32_t w = defs + i * 8u;
         uint8_t t3 = MEM8(w + 6u);
@@ -1205,7 +1217,7 @@ void sub_000DC7D0(void)
         s_at[k] = w; s_was[k] = t3; k++;
         MEM8(w + 6u) = want ? 9u : 8u;
     }
-    sub_000DC7D0_gen();
+    CALL_GEN(000DC7D0, 000DC860);
     while (k--) MEM8(s_at[k] + 6u) = s_was[k];
 }
 /* rollback.486, the imported stages' shared hooks (d2s.c):
@@ -1222,13 +1234,13 @@ void sub_000D83B0(void)
      * seasons), whatever its list position; DOA3's rows as before */
     int pos = (int8_t)MEM8(MEM32(esp + 4) + 0x1EA), s = d2s_select_stage_at(pos);
     if (s != -2) {
-        int moved = d2s_select_variant_arrows(s, MEM8(eax * 8u + 0x9B7C10u));
-        if (moved) { MEM8(0x9B78F0u) = 1; MEM32(0x9B78D8u) = 0; }
+        int moved = d2s_select_variant_arrows(s, MEM8(eax * 8u + DOA3_VA(0x9B7C10u)));
+        if (moved) { MEM8(DOA3_VA(0x9B78F0u)) = 1; MEM32(DOA3_VA(0x9B78D8u)) = 0; }
         eax = (uint32_t)moved; esp += 4; return;
     }
     d2s_select_row_seen(pos);
     if (pos >= 0x10) { eax = 0; esp += 4; return; }
-    sub_000D83B0_gen();
+    CALL_GEN(000D83B0, 000D8470);
 }
 /* rollback.491: 0xD3590, Stage Select's preview switch, runs once the
  * requested id (0x9B78A6) is loaded in a slot and switches to it only when
@@ -1238,8 +1250,8 @@ void sub_000D83B0(void)
 void sub_000D3590_gen(void);
 void sub_000D3590(void)
 {
-    if (d2s_select_variant_take_pending(MEM8(0x9B78A6u))) MEM8(0x5A2608u) = 0xFFu;
-    sub_000D3590_gen();
+    if (d2s_select_variant_take_pending(MEM8(DOA3_VA(0x9B78A6u)))) MEM8(DOA3_VA(0x5A2608u)) = 0xFFu;
+    CALL_GEN(000D3590, 000D3650);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* rollback.495: 0x51150 (cdecl, the light vector 0x587E7C), the shadow
@@ -1250,7 +1262,7 @@ void sub_00051150_gen(void);
 void sub_00051150(void)
 {
     int a;
-    sub_00051150_gen();
+    CALL_GEN(00051150, 00051130);
     if ((a = d2s_shadow()) >= 0) eax = (uint32_t)a;
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -1262,7 +1274,7 @@ void sub_00051150(void)
 void sub_000E8290_gen(void);
 void sub_000E8290(void)
 {
-    sub_000E8290_gen();
+    CALL_GEN(000E8290, 000E8220);
     d2s_stage_work_reset();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -1274,7 +1286,7 @@ void sub_000CD760(void)
 {
     int s = d2s_select_stage_at(LO8(eax));
     if (s != -2) { eax = s >= 0 && d2s_variant_can_step(s, -1); esp += 4; }
-    else sub_000CD760_gen();
+    else CALL_GEN(000CD760, 000CD800);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000CD790_gen(void);
@@ -1282,7 +1294,7 @@ void sub_000CD790(void)
 {
     int s = d2s_select_stage_at(LO8(eax));
     if (s != -2) { eax = s >= 0 && d2s_variant_can_step(s, 1); esp += 4; }
-    else sub_000CD790_gen();
+    else CALL_GEN(000CD790, 000CD830);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 
@@ -1299,7 +1311,7 @@ void sub_00104090(void)
 void sub_00099D00_gen(void);
 void sub_00099D00(void)
 {
-    sub_00099D00_gen();
+    CALL_GEN(00099D00, 00099E50);
     d2s_replay_load();
 }
 /* Ground::SampleHeight 0xDBE20 (cdecl x, z; ST0): the stage's own when it
@@ -1313,7 +1325,7 @@ void sub_000DBE20(void)
         esp += 4;
         return;
     }
-    sub_000DBE20_gen();
+    CALL_GEN(000DBE20, 000DBEB0);
 }
 /* 0xABB40 (AL the stage id), from FUN_000AAF10: a wall throw into a 0xC /
  * 0xD / 0x18 wall (the wall-throw table 0x21E3F8, FUN_000AD790) gets the
@@ -1330,7 +1342,7 @@ void sub_000ABB40_gen(void);
 void sub_000ABB40(void)
 {
     if ((LO8(eax) == 0x57u && nk_fall_allowed()) || d2s_secondary() || d2s_fall_over_stage(LO8(eax))) { SET_LO8(eax, 1); esp += 4; return; }
-    sub_000ABB40_gen();
+    CALL_GEN(000ABB40, 000ABC80);
 }
 void sub_000A7990_gen(void);
 /* 2026-12-20, the heavy landing after a fall through a wall. Lorelei's
@@ -1351,11 +1363,11 @@ static void a7990_row(int row)
 {
     uint8_t was[2];
     uint32_t f;
-    was[0] = MEM8(0x9B2730u); was[1] = MEM8(0x9B2731u);
-    sub_000A7990_gen();
+    was[0] = MEM8(DOA3_VA(0x9B2730u)); was[1] = MEM8(DOA3_VA(0x9B2731u));
+    CALL_GEN(000A7990, 000A7AD0);
     if (row != 2) return;
     for (f = 0; f < 2; f++)
-        if (!was[f] && MEM8(0x9B2730u + f) == 1u) MEM8(0x9B2730u + f) = 0;
+        if (!was[f] && MEM8(DOA3_VA(0x9B2730u) + f) == 1u) MEM8(DOA3_VA(0x9B2730u) + f) = 0;
 }
 static void a7990_body(void);
 /* 2026-12-20, DOA2U's vault over a 0x22 wall (splat row 9, d2s_vault.c):
@@ -1365,19 +1377,19 @@ static void a7990_body(void);
 void sub_000A7990(void)
 {
     int v0 = d2s_vault_check(0), v1 = d2s_vault_check(1), stair = d2s_tumble_ready() && d2s_stair_now();
-    uint8_t w0 = MEM8(0x59CF98u), w1 = MEM8(0x59D000u);
+    uint8_t w0 = MEM8(DOA3_VA(0x59CF98u)), w1 = MEM8(DOA3_VA(0x59D000u));
     if (stair) {   /* 2026-12-24, DOA2U 0x107550: no splat (states 1 / 4) in a stair area (d2s_tumble.c) */
-        if (w0 == 1u || w0 == 4u) MEM8(0x59CF98u) = 0;
-        if (w1 == 1u || w1 == 4u) MEM8(0x59D000u) = 0;
+        if (w0 == 1u || w0 == 4u) MEM8(DOA3_VA(0x59CF98u)) = 0;
+        if (w1 == 1u || w1 == 4u) MEM8(DOA3_VA(0x59D000u)) = 0;
     }
     a7990_body();
     if (v0) d2s_vault_start(0);
     if (v1) d2s_vault_start(1);
-    if (stair) { MEM8(0x59CF98u) = w0; MEM8(0x59D000u) = w1; }
+    if (stair) { MEM8(DOA3_VA(0x59CF98u)) = w0; MEM8(DOA3_VA(0x59D000u)) = w1; }
 }
 static void a7990_body(void)
 {
-    uint32_t bank = 0x59D084u + MEM8(0xC59865u), id = MEM8(bank), mode = MEM8(0x591F50u);
+    uint32_t bank = DOA3_VA(0x59D084u) + MEM8(DOA3_VA(0xC59865u)), id = MEM8(bank), mode = MEM8(DOA3_VA(0x591F50u));
     uint32_t row1[2], f;
     int row;
     if (!nk_fall_reactions()) {
@@ -1385,28 +1397,28 @@ static void a7990_body(void)
          * (Aerial Gardens' ring railing, ...): the same Lorelei branch with
          * DOA2U's row for the stage in row 1's place (d2s.c) */
         row = d2s_fall_reaction_row();
-        if (!row) { sub_000A7990_gen(); return; }
-        MEM8(bank) = 0x34u; MEM8(0x591F50u) = 0;
-        row1[0] = MEM32(0x2D3C50u); row1[1] = MEM32(0x2D3C54u);
-        if (row != 1) { MEM32(0x2D3C50u) = MEM32(0x2D3C48u + (uint32_t)row * 8u); MEM32(0x2D3C54u) = MEM32(0x2D3C4Cu + (uint32_t)row * 8u); }
+        if (!row) { CALL_GEN(000A7990, 000A7AD0); return; }
+        MEM8(bank) = 0x34u; MEM8(DOA3_VA(0x591F50u)) = 0;
+        row1[0] = MEM32(DOA3_VA(0x2D3C50u)); row1[1] = MEM32(DOA3_VA(0x2D3C54u));
+        if (row != 1) { MEM32(DOA3_VA(0x2D3C50u)) = MEM32(DOA3_VA(0x2D3C48u) + (uint32_t)row * 8u); MEM32(DOA3_VA(0x2D3C54u)) = MEM32(DOA3_VA(0x2D3C4Cu) + (uint32_t)row * 8u); }
         a7990_row(row);
-        MEM32(0x2D3C50u) = row1[0]; MEM32(0x2D3C54u) = row1[1];
-        MEM8(bank) = (uint8_t)id; MEM8(0x591F50u) = (uint8_t)mode;
+        MEM32(DOA3_VA(0x2D3C50u)) = row1[0]; MEM32(DOA3_VA(0x2D3C54u)) = row1[1];
+        MEM8(bank) = (uint8_t)id; MEM8(DOA3_VA(0x591F50u)) = (uint8_t)mode;
         return;
     }
     for (f = 0; f < 2; f++)
-        if (MEM8(0x59CF98u + f * 0x68u) == 4u && MEM8(0x9B2568u + f) == 1u && MEM8(0x9B2890u + f) != 0u) {
-            MEM8(bank) = 0x13u; MEM8(0x591F50u) = 0;
-            sub_000A7990_gen();
-            MEM8(bank) = (uint8_t)id; MEM8(0x591F50u) = (uint8_t)mode;
+        if (MEM8(DOA3_VA(0x59CF98u) + f * 0x68u) == 4u && MEM8(DOA3_VA(0x9B2568u) + f) == 1u && MEM8(DOA3_VA(0x9B2890u) + f) != 0u) {
+            MEM8(bank) = 0x13u; MEM8(DOA3_VA(0x591F50u)) = 0;
+            CALL_GEN(000A7990, 000A7AD0);
+            MEM8(bank) = (uint8_t)id; MEM8(DOA3_VA(0x591F50u)) = (uint8_t)mode;
             return;
         }
-    MEM8(bank) = 0x34u; MEM8(0x591F50u) = 0;
-    row1[0] = MEM32(0x2D3C50u); row1[1] = MEM32(0x2D3C54u);
-    MEM32(0x2D3C50u) = MEM32(0x2D3C58u); MEM32(0x2D3C54u) = MEM32(0x2D3C5Cu);
+    MEM8(bank) = 0x34u; MEM8(DOA3_VA(0x591F50u)) = 0;
+    row1[0] = MEM32(DOA3_VA(0x2D3C50u)); row1[1] = MEM32(DOA3_VA(0x2D3C54u));
+    MEM32(DOA3_VA(0x2D3C50u)) = MEM32(DOA3_VA(0x2D3C58u)); MEM32(DOA3_VA(0x2D3C54u)) = MEM32(DOA3_VA(0x2D3C5Cu));
     a7990_row(2);
-    MEM32(0x2D3C50u) = row1[0]; MEM32(0x2D3C54u) = row1[1];
-    MEM8(bank) = (uint8_t)id; MEM8(0x591F50u) = (uint8_t)mode;
+    MEM32(DOA3_VA(0x2D3C50u)) = row1[0]; MEM32(DOA3_VA(0x2D3C54u)) = row1[1];
+    MEM8(bank) = (uint8_t)id; MEM8(DOA3_VA(0x591F50u)) = (uint8_t)mode;
 }
 /* The other fighter's jump down. FUN_000A6F80 (DOA2U 0x1027B0, both called
  * each frame once the tier is switched) starts move 0x39 and first puts the
@@ -1428,7 +1440,7 @@ void sub_000A6F80(void)
     if (wait) { esp += 4; return; }   /* 2026-12-24: on a stair, not before the tumbler is near the foot */
     /* 2026-12-25: jump anchors (DOA2U 0x14B010 / 0x1027B0) now run inside
      * sub_000A6F80_gen at loc_000A7180 once j passes all jump-readiness checks */
-    sub_000A6F80_gen();
+    CALL_GEN(000A6F80, 000A70C0);
 }
 /* rollback.487: PredictStageFallLanding (0xA1F00, EAX the faller): then the
  * imported stage's landing point (DOA2U FUN_0014AF60; d2s_tiers.c). DOA2U
@@ -1439,24 +1451,24 @@ void sub_000A1F00(void)
 {
     uint32_t f = eax;
     d2s_landing_pre();
-    sub_000A1F00_gen();
+    CALL_GEN(000A1F00, 000A2050);
     { uint32_t r[3] = { eax, ecx, edx }; d2s_landing(f); if (f < 2) d2s_tumble_landing_point(f); eax = r[0]; ecx = r[1]; edx = r[2]; }
 }
 void sub_000A2AF0_gen(void);
 void sub_000A2AF0(void)
 {
-    uint32_t f = MEM32(esp + 4u) & 1u, bank = 0x59D084u + MEM8(0xC59865u), id = MEM8(bank);
-    if (!nk_transition_active()) { sub_000A2AF0_gen(); return; }
+    uint32_t f = MEM32(esp + 4u) & 1u, bank = DOA3_VA(0x59D084u) + MEM8(DOA3_VA(0xC59865u)), id = MEM8(bank);
+    if (!nk_transition_active()) { CALL_GEN(000A2AF0, 000A2C40); return; }
     float vy_k = d2s_jump_vy_scale(), saved_vy = 0.0f;
-    if (vy_k != 0.0f) { saved_vy = MEMF(0x250EECu); MEMF(0x250EECu) = vy_k; }
+    if (vy_k != 0.0f) { saved_vy = MEMF(DOA3_VA(0x250EECu)); MEMF(DOA3_VA(0x250EECu)) = vy_k; }
     if (!nk_transition_active()) {
-        sub_000A2AF0_gen();
-        if (vy_k != 0.0f) MEMF(0x250EECu) = saved_vy;
+        CALL_GEN(000A2AF0, 000A2C40);
+        if (vy_k != 0.0f) MEMF(DOA3_VA(0x250EECu)) = saved_vy;
         return;
     }
-    if (d2s_test() && MEM8(0x59CF58u + f * 0x68u + 0x33u) == 1u && MEM16(0x59CF58u + f * 0x68u + 0x2Eu) == 0x39u) {
+    if (d2s_test() && MEM8(DOA3_VA(0x59CF58u) + f * 0x68u + 0x33u) == 1u && MEM16(DOA3_VA(0x59CF58u) + f * 0x68u + 0x2Eu) == 0x39u) {
         static uint32_t s_logged_for;   /* once a jump */
-        uint32_t t = 0x5CE8CCu + (f ^ 1u) * 0x10u, key = MEM32(t) ^ MEM32(t + 8u);
+        uint32_t t = DOA3_VA(0x5CE8CCu) + (f ^ 1u) * 0x10u, key = MEM32(t) ^ MEM32(t + 8u);
         if (key != s_logged_for) {
             s_logged_for = key;
             fprintf(stderr, "[KOKUAN] jump: fighter %u aims at fighter %u's landing %.2f %.2f %.2f (0x5CE8CC)\n",
@@ -1465,9 +1477,9 @@ void sub_000A2AF0(void)
         }
     }
     MEM8(bank) = 0x13u;
-    sub_000A2AF0_gen();
+    CALL_GEN(000A2AF0, 000A2C40);
     MEM8(bank) = (uint8_t)id;
-    if (vy_k != 0.0f) MEMF(0x250EECu) = saved_vy;
+    if (vy_k != 0.0f) MEMF(DOA3_VA(0x250EECu)) = saved_vy;
 }
 /* ApplyStageTierSwitch (0xA8510, from ProcessStageTransition 0xA72A0 once the
  * faller found by DetectStageFall 0xA77B0 is down to its ground: DOA2U's
@@ -1480,12 +1492,12 @@ void sub_000A8510(void)
     uint32_t f = eax;
     if (nk_tier_switch()) { esp += 4; return; }
     d2s_landing_rebase(0);
-    sub_000A8510_gen();
+    CALL_GEN(000A8510, 000A8650);
     d2s_landing_rebase(1);
     if (d2s_stair_throw()) {   /* 2026-12-24, DOA2U 0x108200: a stage-fall throw does not stop on a stair */
         eax = f;
         d2s_landing_rebase(0);
-        PUSH32(esp, 0); sub_000A8510_gen();
+        PUSH32(esp, 0); CALL_GEN(000A8510, 000A8650);
         d2s_landing_rebase(1);
     }
     if (stair) { uint32_t r[3] = { eax, ecx, edx }; d2s_tumble_switched(); eax = r[0]; ecx = r[1]; edx = r[2]; }   /* 2026-12-24: out of a stair area (d2s_tumble.c) */
@@ -1496,14 +1508,14 @@ void sub_000A8510(void)
 void sub_000A77B0_gen(void);
 void sub_000A77B0(void)
 {
-    sub_000A77B0_gen();
+    CALL_GEN(000A77B0, 000A78F0);
     if (d2s_pass_through()) {
-        uint32_t r[3] = { eax, ecx, edx }, f = MEM8(0x59301Cu) & 1u, o = f ^ 1u;
+        uint32_t r[3] = { eax, ecx, edx }, f = MEM8(DOA3_VA(0x59301Cu)) & 1u, o = f ^ 1u;
         eax = f;
         PUSH32(esp, 0); sub_000A8510();
-        MEMF(0x5CE7D8u + f * 4u) = 0.0f; MEMF(0x5CE764u + f * 4u) = 0.0f;   /* the air velocity x, z */
-        MEM8(0xC59862u) = 1;
-        if (MEM8(0x59CF58u + o * 0x68u + 0x50u) == 1u) { MEMF(0x5CE7D8u + o * 4u) = 0.0f; MEMF(0x5CE764u + o * 4u) = 0.0f; }
+        MEMF(DOA3_VA(0x5CE7D8u) + f * 4u) = 0.0f; MEMF(DOA3_VA(0x5CE764u) + f * 4u) = 0.0f;   /* the air velocity x, z */
+        MEM8(DOA3_VA(0xC59862u)) = 1;
+        if (MEM8(DOA3_VA(0x59CF58u) + o * 0x68u + 0x50u) == 1u) { MEMF(DOA3_VA(0x5CE7D8u) + o * 4u) = 0.0f; MEMF(DOA3_VA(0x5CE764u) + o * 4u) = 0.0f; }
         eax = r[0]; ecx = r[1]; edx = r[2];
     }
 }
@@ -1515,14 +1527,14 @@ void sub_00021DD0_gen(void);
 void sub_00021DD0(void)
 {
     if (d2s_fall_camera(eax) /* rollback.487 */) { esp += 4; return; }
-    sub_00021DD0_gen();
+    CALL_GEN(00021DD0, 00021D00);
 }
 void sub_000E8F60(void)
 {
     unsigned index = eax;
     uint32_t r;
     if (d2s_prop_disabled(index, &r)) { eax = r; esp += 4; }
-    else sub_000E8F60_gen();
+    else CALL_GEN(000E8F60, 000E8EF0);
     combat_debug_hazard_disabled(index, eax != 0);
 }
 
@@ -2108,6 +2120,11 @@ static uint32_t s_fc_camera;
 static unsigned char s_fc_backup[0x210 - 0xA8];
 void free_camera_frame_restore(void)
 {
+    if (DOA3_IS_PAL()) {
+        extern void eu_free_camera_frame_restore(void);
+        eu_free_camera_frame_restore();
+        return;
+    }
     if (!s_fc_pending) return;
     memcpy((void *)XBOX_PTR(s_fc_camera + 0xA8), s_fc_backup, sizeof(s_fc_backup));
     s_fc_pending = 0;
@@ -2414,7 +2431,7 @@ static void doa3_port_todo_once(const char *what)
  * +0x2080/+0x2084 the display buffers. Surface: +4 Data, +0xC Format,
  * +0x10 Size (width-1 bits 0-11, height-1 bits 12-23). Device flag +8 bit
  * 0x4000 = multisampled back buffer, resolved at Swap (sub_001E11A0). */
-#define D3D31_DEV() MEM32(0x001EDE80u)
+#define D3D31_DEV() MEM32(DOA3_D3D_PDEVICE_VA)
 
 /* Guest display size: the display buffer's own surface size. On character
  * select the game turns on 2x2 supersampling and the back buffer becomes
@@ -2461,7 +2478,8 @@ static uint32_t targets_read(void *opaque,uint32_t address)
 void sub_001DC8E0(void)
 {
     uint32_t arg=MEM32(esp+4), dev=D3D31_DEV();
-    sub_001DC8E0_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_001DD220_gen(void); eu_sub_001DD220_gen(); }
+    else sub_001DC8E0_gen();
     {   /* 1.0.4: count offscreen render-target sets for sub_001C1D0F */
         uint32_t t = (!arg && dev) ? MEM32(dev + 0x2070) : arg;
         if (dev && t >= 0x1000 && t < 0x08000000u && t != MEM32(dev + 0x207C) &&
@@ -2762,13 +2780,13 @@ int doa3_workers_may_run(void)
  * written. Before this, no input reached 3.1 at all (START could not skip
  * mv_op.sfd). */
 extern unsigned g_doa3_frames_presented;
-#define XPP_PAD_BASE   0x0073C6C8u
+#define XPP_PAD_BASE   (DOA3_IS_PAL() ? 0x006F7728u : 0x0073C6C8u)
 #define XPP_PAD_STRIDE 0x80u
-#define XPP_INSERTED   0x0073C6BCu
-#define XPP_REMOVED    0x0073C6C0u
-#define XPP_OPEN_MASK  0x0073C8C8u
-#define XPP_AGG_LO     0x0073C8D0u
-#define XPP_AGG_HI     0x0073C99Cu
+#define XPP_INSERTED   (DOA3_IS_PAL() ? 0x006F771Cu : 0x0073C6BCu)
+#define XPP_REMOVED    (DOA3_IS_PAL() ? 0x006F7720u : 0x0073C6C0u)
+#define XPP_OPEN_MASK  (DOA3_IS_PAL() ? 0x006F7928u : 0x0073C8C8u)
+#define XPP_AGG_LO     (DOA3_IS_PAL() ? 0x006F7930u : 0x0073C8D0u)
+#define XPP_AGG_HI     (DOA3_IS_PAL() ? 0x006F79FCu : 0x0073C99Cu)
 
 #include "../rollback_input.h"
 #include "../rollback_input_tape.h"
@@ -2910,12 +2928,61 @@ void sub_0001EF20(void)   /* fight stick reader (player in [esp+4]) */
  * game's own random pool (0x404998, the one the picker uses for the slot) so
  * the choice stays deterministic. Scripted opponents (0xCC760) never pass
  * through here. */
+/* Runtime-switched guest addresses for the shared costume, Character Select,
+ * Story, win-pose, and DOA2U cloth/CAT subsystems (JAPAN 3.1 vs EUROPE 3.2). */
+#define C_CHAR_GROUP      (DOA3_IS_PAL() ? 0x300268u : 0x2FF868u)
+#define C_UNLOCK_COSTUMES (DOA3_IS_PAL() ? 0x5A0556u : 0x59FB16u)
+#define C_DISC_MAX_SLOTS  (DOA3_IS_PAL() ? 0x29D11Cu : 0x29C70Cu)
+#define C_DISC_TOTAL      (DOA3_IS_PAL() ? 0x29D070u : 0x29C660u)
+#define C_DISC_VARIANTS   (DOA3_IS_PAL() ? 0x29D1A0u : 0x29C790u)
+#define C_DISC_IDS        (DOA3_IS_PAL() ? 0x29D138u : 0x29C728u)
+#define C_PREFIX_TABLE    (DOA3_IS_PAL() ? 0x303658u : 0x302C58u)
+#define C_SKEL_TABLE      (DOA3_IS_PAL() ? 0x2DB948u : 0x2DAF48u)
+#define C_COSTUME_AFS_TBL (DOA3_IS_PAL() ? 0x302040u : 0x301640u)
+#define C_TDATA_COUNT     (DOA3_IS_PAL() ? 0x5B3BC4u : 0x5B3174u)
+#define C_RAND_POOL       (DOA3_IS_PAL() ? 0x4053F8u : 0x404998u)
+#define C_RAND_IDX        (DOA3_IS_PAL() ? 0x4053FDu : 0x40499Du)
+#define C_GAME_MODE       (DOA3_IS_PAL() ? 0x5A3298u : 0x5A2858u)
+#define C_SUB_MODE        (DOA3_IS_PAL() ? 0x597473u : 0x596A33u)
+#define C_FIGHT_REC       (DOA3_IS_PAL() ? 0x59D998u : 0x59CF58u)
+#define C_TAG_FLAG        (DOA3_IS_PAL() ? 0xC148DEu : 0xC59866u)
+#define C_TEAM_CHARS      (DOA3_IS_PAL() ? 0x59D984u : 0x59CF44u)
+#define C_TEAM_COSTUMES   (DOA3_IS_PAL() ? 0x5A3060u : 0x5A2620u)
+#define C_SEL_GRID_TBL    (DOA3_IS_PAL() ? 0x29D470u : 0x29CA60u)
+#define C_SEL_GRID_ORDER  (DOA3_IS_PAL() ? 0x972710u : 0x9B76B0u)
+#define C_COS_LABEL_DESC  (DOA3_IS_PAL() ? 0x29C614u : 0x29BC04u)
+#define C_COS_DIGIT_DESC  (DOA3_IS_PAL() ? 0x29C61Cu : 0x29BC0Cu)
+#define C_SEL_BTNS        (DOA3_IS_PAL() ? 0x972C6Eu : 0x9B7C0Eu)
+#define C_PAD_AGG         (DOA3_IS_PAL() ? 0x6F7930u : 0x73C8D0u)
+#define C_CONF_SLOTS      (DOA3_IS_PAL() ? 0x972C60u : 0x9B7C00u)
+#define C_CONF_CHARS      (DOA3_IS_PAL() ? 0x589278u : 0x588838u)
+#define C_CONF_COS        (DOA3_IS_PAL() ? 0x5A3138u : 0x5A26F8u)
+#define C_POSE_SIDE       (DOA3_IS_PAL() ? 0x5A303Eu : 0x5A25FEu)
+#define C_POSE_LAST       (DOA3_IS_PAL() ? 0x96D608u : 0x9B25A8u)
+#define C_POSE_MOVE       (DOA3_IS_PAL() ? 0x96D734u : 0x9B26D4u)
+#define C_KAS_POSE_TBL    (DOA3_IS_PAL() ? 0x2CCDA8u : 0x2CC3A0u)
+#define C_CLOTH_BLKS      (DOA3_IS_PAL() ? 0x4E1198u : 0x4E0758u)
+#define C_CLOTH_OBJ_PTR   (DOA3_IS_PAL() ? 0x4E1194u : 0x4E0754u)
+#define C_CLOTH_MAT_PTR   (DOA3_IS_PAL() ? 0x56D7DCu : 0x56CD9Cu)
+#define C_CLOTH_GRID_TMP  (DOA3_IS_PAL() ? 0x569628u : 0x568BE8u)
+#define C_FX_SEL          (DOA3_IS_PAL() ? 0x593A60u : 0x593020u)
+#define C_FX_PAUSED       (DOA3_IS_PAL() ? 0x5974E5u : 0x596AA5u)
+#define C_FX_OBJS         (DOA3_IS_PAL() ? 0x59D0B0u : 0x59C670u)
+#define C_CAM_YAW         (DOA3_IS_PAL() ? 0x596EECu : 0x5964ACu)
+#define C_CAM_PITCH       (DOA3_IS_PAL() ? 0x5A1700u : 0x5A0CC0u)
+#define C_RAD_SCALE       (DOA3_IS_PAL() ? 0x2518FCu : 0x250F1Cu)
+#define C_WORK_MAT        (DOA3_IS_PAL() ? 0xA04290u : 0xA49220u)
+#define C_BLEND_SRC       (DOA3_IS_PAL() ? 0x1EB9A8u : 0x1EB068u)
+#define C_BLEND_DST       (DOA3_IS_PAL() ? 0x1EB9ACu : 0x1EB06Cu)
+#define C_ZACK_INFO       (DOA3_IS_PAL() ? 0x584DCCu : 0x58438Cu)
+
 static int s_random_pick_depth;
 void sub_000CC980_gen(void);
 void sub_000CC980(void)
 {
     s_random_pick_depth++;
-    sub_000CC980_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_000CCA20_gen(void); eu_sub_000CCA20_gen(); }
+    else sub_000CC980_gen();
     s_random_pick_depth--;
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -2942,11 +3009,11 @@ static uint32_t disc_variants(uint32_t ch, uint32_t slot)
 {
     uint32_t grp, have, max, count, tab;
     if (ch > 0x18) return 0;
-    grp = MEM8(0x2FF868 + ch);
-    have = doa3_debug_unlock_read8(0x59FB16 + grp, MEM8(0x59FB16 + grp));
-    max = MEM8(0x29C70C + ch);
+    grp = MEM8(C_CHAR_GROUP + ch);
+    have = doa3_debug_unlock_read8(C_UNLOCK_COSTUMES + grp, MEM8(C_UNLOCK_COSTUMES + grp));
+    max = MEM8(C_DISC_MAX_SLOTS + ch);
     count = have < max ? have : max;
-    tab = MEM32(0x29C790 + ch * 4);
+    tab = MEM32(C_DISC_VARIANTS + ch * 4);
     return (slot < count && tab) ? MEM8(tab + slot) : 0;
 }
 /* 1.0.4: slots whose alternates are the same outfit with another hairstyle,
@@ -2966,7 +3033,7 @@ static int slot_alts_are_hairstyles(uint32_t ch, uint32_t slot)
     uint32_t grp;
     if (ch > 0x18) return 0;
     d = d2_of_slot(ch, slot);
-    grp = MEM8(0x2FF868 + ch);
+    grp = MEM8(C_CHAR_GROUP + ch);
     /* rollback.418/419: the order file's doa2 / doa3 lines say, per slot
      * (Matt: '*' = colours, none = hairstyles; Hitomi's 02 with DOA2U 02) */
     if (d >= 0 && pp_row(grp, d) >= 0)   /* rollback.474: 3++ (Kasumi's: hair, as her disc slots); rollback.479: Matt's marks */
@@ -2984,8 +3051,8 @@ static int disc_slot_of(uint32_t ch, uint32_t costume)
 {
     uint32_t max, total, vt, ct, sl, a, base = 0;
     if (ch > 0x18 || costume >= 0x40) return -1;
-    max = MEM8(0x29C70C + ch); total = MEM8(0x29C660 + ch);
-    vt = MEM32(0x29C790 + ch * 4); ct = MEM32(0x29C728 + ch * 4);
+    max = MEM8(C_DISC_MAX_SLOTS + ch); total = MEM8(C_DISC_TOTAL + ch);
+    vt = MEM32(C_DISC_VARIANTS + ch * 4); ct = MEM32(C_DISC_IDS + ch * 4);
     if (!vt || !ct) return -1;
     for (sl = 0; sl < max; sl++) {
         uint32_t v = MEM8(vt + sl);
@@ -3013,11 +3080,11 @@ static int hairstyle_clash(uint32_t ch, uint32_t slot, int humans_only)
     uint32_t p, m;
     if (!slot_alts_are_hairstyles(ch, slot)) return 0;
     for (p = 0; p < 2; p++) {
-        if (humans_only && MEM8(0x59CF58 + p * 0x68) != 1) continue;
-        if (MEM8(0x59CF59 + p * 0x68) == ch && costume_slot_of(ch, MEM8(0x59CF5A + p * 0x68)) == (int)slot) return 1;
-        if (MEM8(0xC59866))
+        if (humans_only && MEM8(C_FIGHT_REC + p * 0x68) != 1) continue;
+        if (MEM8(C_FIGHT_REC + 1 + p * 0x68) == ch && costume_slot_of(ch, MEM8(C_FIGHT_REC + 2 + p * 0x68)) == (int)slot) return 1;
+        if (MEM8(C_TAG_FLAG))
             for (m = 0; m < 2; m++)
-                if (MEM8(0x59CF44 + p * 5 + m) == ch && costume_slot_of(ch, MEM8(0x5A2620 + p * 5 + m)) == (int)slot) return 1;
+                if (MEM8(C_TEAM_CHARS + p * 5 + m) == ch && costume_slot_of(ch, MEM8(C_TEAM_COSTUMES + p * 5 + m)) == (int)slot) return 1;
     }
     return 0;
 }
@@ -3060,14 +3127,14 @@ void sub_000CD870(void)
         random_extra_slots(eax & 0xFF)) {
         uint32_t ch = eax & 0xFF;
         if (ch <= 0x18) {
-            uint32_t grp = MEM8(0x2FF868 + ch);
-            uint32_t have = MEM8(0x59FB16 + grp), max = MEM8(0x29C70C + ch);
+            uint32_t grp = MEM8(C_CHAR_GROUP + ch);
+            uint32_t have = MEM8(C_UNLOCK_COSTUMES + grp), max = MEM8(C_DISC_MAX_SLOTS + ch);
             uint32_t count = have < max ? have : max, extra = random_extra_slots(ch);
             if (count + extra > 99) extra = count < 99 ? 99 - count : 0;   /* the list's 99 */
             if (extra && count + extra < 0xFF) {
                 static uint32_t s_stir2;
-                uint32_t pool = MEM32(0x404998);
-                uint32_t r = (pool ? MEM8(pool + ((MEM8(0x40499D) + 0x55u + s_stir2) & 0xFF)) : 0) + s_stir2 * 53u + ch;
+                uint32_t pool = MEM32(C_RAND_POOL);
+                uint32_t r = (pool ? MEM8(pool + ((MEM8(C_RAND_IDX) + 0x55u + s_stir2) & 0xFF)) : 0) + s_stir2 * 53u + ch;
                 uint32_t pick = r % (count + extra);
                 s_stir2++;
                 edx = (edx & ~0xFFu) | pick;
@@ -3087,17 +3154,17 @@ void sub_000CD870(void)
         MEM8(esp + 4) == 0) {
         uint32_t ch = eax & 0xFF, slot = edx & 0xFF;
         if (ch <= 0x18) {
-            uint32_t grp = MEM8(0x2FF868 + ch);
-            uint32_t have = MEM8(0x59FB16 + grp), max = MEM8(0x29C70C + ch);
+            uint32_t grp = MEM8(C_CHAR_GROUP + ch);
+            uint32_t have = MEM8(C_UNLOCK_COSTUMES + grp), max = MEM8(C_DISC_MAX_SLOTS + ch);
             uint32_t count = have < max ? have : max;
-            uint32_t tab = MEM32(0x29C790 + ch * 4);
+            uint32_t tab = MEM32(C_DISC_VARIANTS + ch * 4);
             uint32_t all = count + random_extra_slots(ch);   /* 1.0.4: + DOA2U (+ storage) */
             if (all > 99) all = 99;   /* the list's 99 */
             if (slot < all && tab && all > 1 && dip_get(DIP_RANDOM_ALT_COSTUMES) && hairstyle_clash(ch, slot, 0)) {
                 /* 1.0.4: the game's slot is another Kasumi's outfit; any of
                  * its alternates would only change the hair: another slot,
                  * from the game's random pool */
-                uint32_t pool = MEM32(0x404998), r = pool ? MEM8(pool + ((MEM8(0x40499D) + 0x33u) & 0xFF)) : 0;
+                uint32_t pool = MEM32(C_RAND_POOL), r = pool ? MEM8(pool + ((MEM8(C_RAND_IDX) + 0x33u) & 0xFF)) : 0;
                 uint32_t from = slot, k;
                 for (k = 0; k < all - 1; k++) {
                     slot = (from + 1u + (r + k) % (all - 1u)) % all;
@@ -3117,7 +3184,7 @@ void sub_000CD870(void)
                 uint8_t alts[8];
                 uint32_t nalts = random_option_set(ch, slot, variants, alts);
                 if (nalts > 1) {
-                    uint32_t pool = MEM32(0x404998), r = pool ? MEM8(pool + MEM8(0x40499D)) : 0;
+                    uint32_t pool = MEM32(C_RAND_POOL), r = pool ? MEM8(pool + MEM8(C_RAND_IDX)) : 0;
                     static int s_log;
                     /* Mix in the slot so a reused pool byte does not tie the
                      * alternate to the slot. */
@@ -3142,7 +3209,7 @@ void sub_000CD870(void)
                 int d = d2_of_slot(ch, slot);
                 uint32_t nalts = d2_random_options(ch, d, alts);
                 if (nalts > 1) {
-                    uint32_t pool = MEM32(0x404998), r = pool ? MEM8(pool + MEM8(0x40499D)) : 0;
+                    uint32_t pool = MEM32(C_RAND_POOL), r = pool ? MEM8(pool + MEM8(C_RAND_IDX)) : 0;
                     uint32_t alt = alts[(r + slot * 7u + ch * 3u) % nalts];
                     static int s_log;
                     if (s_log < 16) {
@@ -3164,12 +3231,13 @@ void sub_000CD870(void)
          * wearing (logged when it changes, from the input hook). */
         static int s_n;
         uint32_t ch = eax & 0xFF, slot = edx & 0xFF, alt = MEM8(esp + 4);
-        sub_000CD870_gen();
+        if (DOA3_IS_PAL()) { extern void eu_sub_000CD910_gen(void); eu_sub_000CD910_gen(); }
+        else sub_000CD870_gen();
         if (s_n < 200) {
             s_n++;
             fprintf(stderr, "[COSTUME] frame %u: map character %02X slot %u alternate %u -> costume %02X (%s, mode %u/%u)\n",
                     g_doa3_frames_presented, ch, slot, alt, eax & 0xFF,
-                    s_random_pick_depth > 0 ? "random pick" : "other", MEM8(0x5A2858u), MEM8(0x596A33u));
+                    s_random_pick_depth > 0 ? "random pick" : "other", MEM8(C_GAME_MODE), MEM8(C_SUB_MODE));
             fflush(stderr);
         }
     }
@@ -3193,19 +3261,12 @@ void sub_000CD870(void)
 void sub_00076B30_gen(void);
 void sub_00076B30(void)
 {
-    uint32_t ch = MEM8(esp + 4), mode = MEM8(0x5A2858u);
+    uint32_t ch = MEM8(esp + 4), mode = MEM8(C_GAME_MODE);
     /* One entry per character: a tag fight asks for two opponents. */
     static uint32_t s_cache_frame[0x19], s_cache_costume[0x19], s_cache_valid[0x19], s_stir;
-    /* rollback.63: Time Attack's CONTINUE? replays the lost fight, and the
-     * game asks again for the opponent's costume: the pick must stay what it
-     * was (as without the switches, whose costume rule gives the same answer
-     * again). The asks of one fight come together; a fight is numbered by
-     * the gaps of more than 120 frames between asks. A character picked in
-     * the fight just before is the same opponent coming back, which in Time
-     * Attack (each character met once per run) only happens on a Continue,
-     * so it keeps its costume. */
     static uint32_t s_fight_no, s_last_ask, s_asked, s_pick_fight[0x19];
-    sub_00076B30_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_000769B0_gen(void); eu_sub_000769B0_gen(); }
+    else sub_00076B30_gen();
     if (mode == 3 && ch <= 0x18) {
         if (!s_asked || g_doa3_frames_presented - s_last_ask >= 120u) s_fight_no++;
         s_asked = 1;
@@ -3225,31 +3286,24 @@ void sub_00076B30(void)
             }
         }
     }
-    /* 0.2.1: either switch alone turns this on: the colour switch picks
-     * among unlocked disc costumes and their colours, the storage switch
-     * among unlocked disc costumes (first colour) and storage costumes and
-     * options; both together, all of them. */
     if ((dip_get(DIP_RANDOM_ALT_COSTUMES) || dip_get(DIP_RANDOM_HDD_COSTUMES)) &&
         (mode == 3 || mode == 5) && ch <= 0x18) {
-        uint32_t grp = MEM8(0x2FF868 + ch), have = MEM8(0x59FB16 + grp), max = MEM8(0x29C70C + ch);
-        uint32_t count = have < max ? have : max, total = MEM8(0x29C660 + ch);
-        uint32_t vt = MEM32(0x29C790 + ch * 4), ct = MEM32(0x29C728 + ch * 4);
+        uint32_t grp = MEM8(C_CHAR_GROUP + ch), have = MEM8(C_UNLOCK_COSTUMES + grp), max = MEM8(C_DISC_MAX_SLOTS + ch);
+        uint32_t count = have < max ? have : max, total = MEM8(C_DISC_TOTAL + ch);
+        uint32_t vt = MEM32(C_DISC_VARIANTS + ch * 4), ct = MEM32(C_DISC_IDS + ch * 4);
         if (s_cache_valid[ch] && g_doa3_frames_presented - s_cache_frame[ch] < 120u) {
             eax = (eax & ~0xFFu) | s_cache_costume[ch];
         } else if (count && vt && ct) {
             int tries;
-            /* Storage costumes (0.1.18): slots past `count` are 0x40 + n.
-             * 1.0.4: the DOA2U costumes come first and count as disc ones. */
             uint32_t extra = random_extra_slots(ch);
             if (count + extra > 99) extra = count < 99 ? 99 - count : 0;   /* the list's 99 */
             for (tries = 0; tries < 4; tries++) {
-                uint32_t pool = MEM32(0x404998), base = 0, i, slot, alt, idx, costume, p;
-                uint32_t r = (pool ? MEM8(pool + ((MEM8(0x40499D) + s_stir) & 0xFF)) : 0) +
+                uint32_t pool = MEM32(C_RAND_POOL), base = 0, i, slot, alt, idx, costume, p;
+                uint32_t r = (pool ? MEM8(pool + ((MEM8(C_RAND_IDX) + s_stir) & 0xFF)) : 0) +
                              s_stir * 97u + ch * 13u;
                 s_stir++;
                 slot = r % (count + extra);
                 if (slot >= count && d2_of_slot(ch, slot) >= 0) {
-                    /* 1.0.4: a DOA2U costume, its alternates with the colour switch */
                     uint8_t alts[4];
                     int d = d2_of_slot(ch, slot);
                     uint32_t nalts = d2_random_options(ch, d, alts);
@@ -3275,24 +3329,17 @@ void sub_00076B30(void)
                     }
                 }
                 for (p = 0; p < 2; p++)
-                    if (MEM8(0x59CF58 + p * 0x68) == 1 && MEM8(0x59CF59 + p * 0x68) == ch &&
-                        MEM8(0x59CF5A + p * 0x68) == costume) break;
+                    if (MEM8(C_FIGHT_REC + p * 0x68) == 1 && MEM8(C_FIGHT_REC + 1 + p * 0x68) == ch &&
+                        MEM8(C_FIGHT_REC + 2 + p * 0x68) == costume) break;
                 if (p < 2) continue;   /* mirror match in the same outfit */
                 if (hairstyle_clash(ch, slot, 1)) continue;   /* 1.0.4: the same outfit, other hair */
-                /* 1.0.2: in a tag fight the side record holds only the
-                 * member on point, so a pick could match the human's
-                 * partner (Gultigargar: his Ryu in costume 1 met a CPU Ryu
-                 * in costume 1). The game's own rule (0x76B82, when the
-                 * tag flag 0xC59866 is set) reads the human side's team:
-                 * characters 0x59CF44 + side*5 + member, costumes
-                 * 0x5A2620 + side*5 + member. Check both members. */
-                if (MEM8(0xC59866)) {
+                if (MEM8(C_TAG_FLAG)) {
                     uint32_t m, clash = 0;
                     for (p = 0; p < 2 && !clash; p++) {
-                        if (MEM8(0x59CF58 + p * 0x68) != 1) continue;
+                        if (MEM8(C_FIGHT_REC + p * 0x68) != 1) continue;
                         for (m = 0; m < 2; m++)
-                            if (MEM8(0x59CF44 + p * 5 + m) == ch &&
-                                MEM8(0x5A2620 + p * 5 + m) == costume) { clash = 1; break; }
+                            if (MEM8(C_TEAM_CHARS + p * 5 + m) == ch &&
+                                MEM8(C_TEAM_COSTUMES + p * 5 + m) == costume) { clash = 1; break; }
                     }
                     if (clash) continue;
                 }
@@ -3337,12 +3384,12 @@ static uint32_t cc_full_count(uint32_t ch)
 {
     uint32_t max, grp, have;
     if (ch > 0x18) return 0;
-    max = MEM8(0x29C70C + ch);
-    grp = MEM8(0x2FF868 + ch);
-    have = doa3_debug_unlock_read8(0x59FB16 + grp, MEM8(0x59FB16 + grp));
+    max = MEM8(C_DISC_MAX_SLOTS + ch);
+    grp = MEM8(C_CHAR_GROUP + ch);
+    have = doa3_debug_unlock_read8(C_UNLOCK_COSTUMES + grp, MEM8(C_UNLOCK_COSTUMES + grp));
     {   /* 0.1.22: labels stay two digits -- the list ends at COS.99 and
          * wraps to COS.1 even if more storage costumes exist. */
-        uint32_t n = (have > max ? max : have) + MEM8(0x5B3174 + grp);
+        uint32_t n = (have > max ? max : have) + MEM8(C_TDATA_COUNT + grp);
         return n > 99 ? 99 : n;
     }
 }
@@ -3350,7 +3397,8 @@ void sub_000CD7C0_gen(void);
 void sub_000CD7C0(void)
 {
     uint32_t ch = eax & 0xFF;
-    sub_000CD7C0_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_000CD860_gen(void); eu_sub_000CD860_gen(); }
+    else sub_000CD7C0_gen();
     if (ch <= 0x18) {   /* always on since 0.1.30 */
         uint32_t full = cc_full_count(ch);
         if (s_cc_in_draw) {
@@ -3377,7 +3425,7 @@ void sub_000D18A0(void)
         if (!MEM8(S + 0x13) || MEM32(S + 0x34) != 1) continue;
         s_cc_order[s_cc_norder++] = (int)p;
         idx = MEM8(S + 0x16);
-        ch = MEM8(0x29CA60 + MEM8(0x9B76B0 + idx) * 10);
+        ch = MEM8(C_SEL_GRID_TBL + MEM8(C_SEL_GRID_ORDER + idx) * 10);
         full = cc_full_count(ch);
         addr = S + (uint32_t)(int32_t)(int8_t)idx;
         sel = MEM8(addr);
@@ -3396,51 +3444,54 @@ void sub_000D18A0(void)
         }
     }
     s_cc_in_draw = 1; s_cc_ncalls = 0; s_cc_cur = -1;
-    sub_000D18A0_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_000D1880_gen(void); eu_sub_000D1880_gen(); }
+    else sub_000D18A0_gen();
     s_cc_in_draw = 0; s_cc_cur = -1;
     while (nsaved-- > 0) MEM8(saved_addr[nsaved]) = saved_val[nsaved];
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_0006DF00_gen(void);
+static void call_0006DF00_gen(void)
+{
+    if (DOA3_IS_PAL()) { extern void eu_sub_0006DCA0_gen(void); eu_sub_0006DCA0_gen(); }
+    else sub_0006DF00_gen();
+}
 void sub_0006DF00(void)
 {
-    if (s_cc_in_draw && s_cc_cur >= 0 && (eax == 0x29BC04u || eax == 0x29BC0Cu)) {
+    uint32_t lbl_desc = C_COS_LABEL_DESC, dig_desc = C_COS_DIGIT_DESC;
+    if (s_cc_in_draw && s_cc_cur >= 0 && (eax == lbl_desc || eax == dig_desc)) {
         int off = s_cc_off[s_cc_cur];
-        /* "COS." is drawn with the row (0-based) in edi; the digit after
-         * edi++, so edi is then the 1-based row. */
-        int label = eax == 0x29BC04u ? off + (int)edi + 1 : off + (int)edi;
+        int label = eax == lbl_desc ? off + (int)edi + 1 : off + (int)edi;
         uint32_t desc = eax, pos = MEM32(desc + 4);
-        if (desc == 0x29BC04u) {
+        if (desc == lbl_desc) {
             if (label >= 10) MEM32(desc + 4) = (pos & ~0xFFFu) | (((pos & 0xFFFu) - 3) & 0xFFFu);
-            sub_0006DF00_gen();
+            call_0006DF00_gen();
             MEM32(desc + 4) = pos;
         } else {
             uint32_t id = MEM32(desc), digit0 = id - ((uint32_t)edi % 10u);
             uint32_t sv_eax = eax, sv_edx = edx, sv_ecx = ecx;
             if (label < 10) {
                 MEM32(desc) = digit0 + (uint32_t)label;
-                sub_0006DF00_gen();
+                call_0006DF00_gen();
             } else {
-                /* tens digit 3 px left of the usual place, units 10 px on */
                 uint32_t x = (pos & 0xFFFu) - 3;
-                uint32_t a0 = MEM32(esp + 4);   /* the caller's stack argument */
+                uint32_t a0 = MEM32(esp + 4);
                 MEM32(desc) = digit0 + (uint32_t)(label / 10 % 10);
                 MEM32(desc + 4) = (pos & ~0xFFFu) | (x & 0xFFFu);
-                sub_0006DF00_gen();
-                /* second sprite: same call shape (argument + return slot) */
+                call_0006DF00_gen();
                 eax = sv_eax; edx = sv_edx; ecx = sv_ecx;
                 PUSH32(esp, a0);
                 PUSH32(esp, 0);
                 MEM32(desc) = digit0 + (uint32_t)(label % 10);
                 MEM32(desc + 4) = (pos & ~0xFFFu) | ((x + 10) & 0xFFFu);
-                sub_0006DF00_gen();
+                call_0006DF00_gen();
                 esp += 4;
                 MEM32(desc + 4) = pos;
             }
             MEM32(desc) = id;
         }
     } else {
-        sub_0006DF00_gen();
+        call_0006DF00_gen();
     }
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -3521,7 +3572,7 @@ static int d2_allowed(void)
 {
     extern int netboot_doa2u(void);
     if (xbox_path_title_redirect_on()) return 0;
-    if (!xbox_path_netplay_profile()) return 1;
+    if (!xbox_path_netplay_profile()) return doa2u_costumes_enabled();
     if (!netboot_doa2u()) return 0;
     if (!doa2u_imported()) {
         static int s_told;
@@ -3546,15 +3597,15 @@ static void d2_group_ref(uint32_t g, D2GroupRef *r)
 {
     uint32_t ch, row, k;
     memset(r, 0, sizeof *r);
-    for (ch = 0; ch <= 0x18 && MEM8(0x2FF868 + ch) != g; ch++) {}
+    for (ch = 0; ch <= 0x18 && MEM8(C_CHAR_GROUP + ch) != g; ch++) {}
     if (ch > 0x18 || k_skel_model[ch] < 0) return;
     for (row = 0; row < 17; row++)   /* rows 15, 16: the eyes (rb326) */
         for (k = 0; k < 3; k++) {
-            uint32_t bits = MEM32(0x2DAF48 + (uint32_t)k_skel_model[ch] * 0x110 + row * 16 + k * 4);
+            uint32_t bits = MEM32(C_SKEL_TABLE + (uint32_t)k_skel_model[ch] * 0x110 + row * 16 + k * 4);
             memcpy(&r->skel[row][k], &bits, 4);
         }
-    r->ref_cat_entry = MEM16(0x301640 + (0 * 0x19 + ch) * 10 + 0);   /* as 0x840D0 finds costume 00 */
-    r->ref_xpr_entry = MEM16(0x301640 + (0 * 0x19 + ch) * 10 + 2);
+    r->ref_cat_entry = MEM16(C_COSTUME_AFS_TBL + (0 * 0x19 + ch) * 10 + 0);   /* as 0x840D0 finds costume 00 */
+    r->ref_xpr_entry = MEM16(C_COSTUME_AFS_TBL + (0 * 0x19 + ch) * 10 + 2);
     r->ok = 1;
 }
 /* Storage options (see sub_00086C20 below); rollback.418's DOA2U-on-DOA3 ones too. */
@@ -3571,13 +3622,17 @@ static void d2_names_init(void)
     memset(s_d2_name, 0xFF, sizeof s_d2_name);
     memset(s_d2_pair, 0xFF, sizeof s_d2_pair);
     for (g = 0; g < DOA2U_GROUPS; g++) {
-        uint32_t pp = MEM32(0x302C58 + g * 4);
+        uint32_t pp = MEM32(C_PREFIX_TABLE + g * 4);
         pre[g] = pp ? (const char *)XBOX_PTR(pp) : NULL;
         d2_group_ref(g, &refs[g]);
     }
     if (!d2_allowed()) {   /* nothing in guest memory differs between players */
-        fprintf(stderr, "[DOA2U] netplay: DOA2U costumes are off\n");
-        fflush(stderr);
+        if (doa2u_imported()) {
+            fprintf(stderr, "[DOA2U] %s\n", xbox_path_netplay_profile()
+                    ? "netplay: DOA2U costumes are off"
+                    : "DOA2U costumes are off in settings");
+            fflush(stderr);
+        }
     } else if (doa2u_init(pre, refs))
         next = d2_names_doa2u(pre, next);
     doa2u_local_tools();   /* local test builds only (doa2u_costumes.c) */
@@ -3586,7 +3641,7 @@ static void d2_names_init(void)
         while (k < DOA2U_PER_GRP && s_d2_name[g][k][0][0] != 0xFFFF) k++;
         s_d2u_rows[g] = (uint8_t)k;
     }
-    next = d2s_names_init(next, TDATA_MAX_FILES);   /* rollback.480: DOA2U stages' files */
+    next = d2s_names_init(next, TDATA_MAX_FILES);   /* rollback.480: DOA2U stages' files (JAPAN & EUROPE) */
     pp_names_init(next);
 }
 /* The DOA2U files' names (1.0.4); returns the next free name. */
@@ -3634,7 +3689,7 @@ static int pp_allowed(void)
     extern int netboot_3ppcos(void);
     if (xbox_path_title_redirect_on()) return 0;
     if (!doa3pp_costumes_imported()) return 0;
-    if (!xbox_path_netplay_profile()) return 1;
+    if (!xbox_path_netplay_profile()) return doa3pp_costumes_enabled();
     return netboot_3ppcos();
 }
 /* The first character number of group g with a costume table (as
@@ -3643,7 +3698,7 @@ static int pp_group_char(uint32_t g)
 {
     uint32_t ch;
     for (ch = 0; ch <= 0x18; ch++)
-        if (MEM8(0x2FF868 + ch) == g && MEM32(0x29C790 + ch * 4) && MEM32(0x29C728 + ch * 4)) return (int)ch;
+        if (MEM8(C_CHAR_GROUP + ch) == g && MEM32(C_DISC_VARIANTS + ch * 4) && MEM32(C_DISC_IDS + ch * 4)) return (int)ch;
     return -1;
 }
 /* Names the DOA3++ costumes and places them (Matt's arrangement): a COS
@@ -3663,20 +3718,23 @@ static void pp_names_init(uint32_t next)
     s_pp_nhair_disc = 0;
     if (!pp_allowed()) {
         if (doa3pp_costumes_imported()) {
-            fprintf(stderr, "[DOA3++] netplay: the DOA3++ costumes are off (not every player has them)\n");
+            fprintf(stderr, "[DOA3++] %s\n", xbox_path_netplay_profile()
+                    ? "netplay: the DOA3++ costumes are off (not every player has them)"
+                    : "DOA3++ costumes are off in settings");
             fflush(stderr);
         }
         return;
     }
     if (!doa3pp_cos_init()) return;
-    if (doa3_version_running() == DOA3_VERSION_JAPAN) doa3pp_cos_replace_on();   /* rollback.475: Tina's tin01 / tin02 */
+    if (doa3_version_running() == DOA3_VERSION_JAPAN || doa3_version_running() == DOA3_VERSION_PAL)
+        doa3pp_cos_replace_on();   /* rollback.475: Tina's tin01 / tin02 (same indices 178/183 on JP and EU) */
     memset(s_new, 0, sizeof s_new);
     for (k = 0; doa3pp_cos_entry(k, pre, &cos, &alt, &proxy, x, c); k++) {
         int ch;
         for (g = 0; g < DOA2U_GROUPS; g++)
-            if (MEM32(0x302C58 + g * 4) && !_strnicmp((const char *)XBOX_PTR(MEM32(0x302C58 + g * 4)), pre, 3)) break;
+            if (MEM32(C_PREFIX_TABLE + g * 4) && !_strnicmp((const char *)XBOX_PTR(MEM32(C_PREFIX_TABLE + g * 4)), pre, 3)) break;
         if (g >= DOA2U_GROUPS || !x[0] || (ch = pp_group_char(g)) < 0) continue;
-        if ((uint32_t)cos > MEM8(0x29C70C + ch) && cos < 256) s_new[g][cos] = 1;
+        if ((uint32_t)cos > MEM8(C_DISC_MAX_SLOTS + ch) && cos < 256) s_new[g][cos] = 1;
     }
     for (g = 0; g < DOA2U_GROUPS; g++) {   /* the new slots' order: by COS number */
         uint32_t n = 0, i;
@@ -3686,12 +3744,12 @@ static void pp_names_init(uint32_t next)
         int ch;
         uint32_t max;
         for (g = 0; g < DOA2U_GROUPS; g++)
-            if (MEM32(0x302C58 + g * 4) && !_strnicmp((const char *)XBOX_PTR(MEM32(0x302C58 + g * 4)), pre, 3)) break;
+            if (MEM32(C_PREFIX_TABLE + g * 4) && !_strnicmp((const char *)XBOX_PTR(MEM32(C_PREFIX_TABLE + g * 4)), pre, 3)) break;
         if (g >= DOA2U_GROUPS || !x[0] || (ch = pp_group_char(g)) < 0 || alt < 0 || alt > 3) continue;
         if (next + 2 > TDATA_MAX_FILES) break;
-        max = MEM8(0x29C70C + ch);
+        max = MEM8(C_DISC_MAX_SLOTS + ch);
         if ((uint32_t)cos >= 1 && (uint32_t)cos <= max) {   /* a disc costume's button */
-            uint32_t vt = MEM32(0x29C790 + ch * 4), ct = MEM32(0x29C728 + ch * 4), s, base = 0, num;
+            uint32_t vt = MEM32(C_DISC_VARIANTS + ch * 4), ct = MEM32(C_DISC_IDS + ch * 4), s, base = 0, num;
             int o;
             if (!alt) {
                 fprintf(stderr, "[DOA3++] %s: COS.%d itself is a disc costume; not replaced\n", x + 2, cos);
@@ -3741,14 +3799,14 @@ static uint32_t disc_slot_count(uint32_t ch)
 {
     uint32_t grp, have, max;
     if (ch > 0x18) return 0;
-    grp = MEM8(0x2FF868 + ch);
-    have = doa3_debug_unlock_read8(0x59FB16 + grp, MEM8(0x59FB16 + grp));
-    max = MEM8(0x29C70C + ch);
+    grp = MEM8(C_CHAR_GROUP + ch);
+    have = doa3_debug_unlock_read8(C_UNLOCK_COSTUMES + grp, MEM8(C_UNLOCK_COSTUMES + grp));
+    max = MEM8(C_DISC_MAX_SLOTS + ch);
     return have < max ? have : max;
 }
 static uint32_t d2_count(uint32_t ch)
 {
-    return ch <= 0x18 && MEM8(0x2FF868 + ch) < DOA2U_GROUPS ? s_d2_n[MEM8(0x2FF868 + ch)] : 0;
+    return ch <= 0x18 && MEM8(C_CHAR_GROUP + ch) < DOA2U_GROUPS ? s_d2_n[MEM8(C_CHAR_GROUP + ch)] : 0;
 }
 /* The DOA2U costume in costume slot `slot` of character ch, or -1. */
 static int d2_of_slot(uint32_t ch, uint32_t slot)
@@ -3761,7 +3819,7 @@ static int d2_id(uint32_t ch, int i, uint32_t a)
 {
     uint32_t grp, pr;
     if (i < 0 || i >= (int)d2_count(ch) || a > 3) return -1;
-    grp = MEM8(0x2FF868 + ch);
+    grp = MEM8(C_CHAR_GROUP + ch);
     pr = s_d2_pair[grp][i][a];
     return pr == 0xFF ? -1 : (int)(0x40 + pr);
 }
@@ -3770,7 +3828,7 @@ static int d2_lookup(uint32_t ch, uint32_t id, int *i, uint32_t *a)
 {
     uint32_t grp, k, b, n = d2_count(ch);
     if (id < 0x40 || id == 0xFF || !n) return 0;
-    grp = MEM8(0x2FF868 + ch);
+    grp = MEM8(C_CHAR_GROUP + ch);
     for (k = 0; k < n; k++)
         for (b = 0; b < 4; b++)
             if (s_d2_pair[grp][k][b] != 0xFF && 0x40u + s_d2_pair[grp][k][b] == id) {
@@ -3793,8 +3851,8 @@ static uint32_t random_extra_slots(uint32_t ch)
 {
     uint32_t grp, all, d;
     if (ch > 0x18) return 0;
-    grp = MEM8(0x2FF868 + ch);
-    all = MEM8(0x5B3174 + grp);
+    grp = MEM8(C_CHAR_GROUP + ch);
+    all = MEM8(C_TDATA_COUNT + grp);
     d = d2_count(ch);
     return dip_get(DIP_RANDOM_HDD_COSTUMES) ? all : (d < all ? d : all);
 }
@@ -3805,15 +3863,13 @@ void doa3_tdata_alloc(void)
     uint32_t names, pairs, tmp;
     if (s_done) return;
     s_done = 1;
-    {   /* rollback.99: the scan starts right after the boot loader */
+    if (DOA3_IS_PAL()) {
+        g_tdata_names = 0x5B2B90u; g_tdata_pairs = 0x5B28A8u; g_tdata_tmp = 0x5B3B98u;
+    }
+    if (!DOA3_IS_PAL()) {   /* rollback.99: the scan starts right after the boot loader */
         extern int netboot_apply_save_config(void);
         extern void sub_000C4260(void);
         if (netboot_apply_save_config()) {
-            /* rollback.103: rebuild the button maps from the patched block
-             * (0xC4260 fills 0x3F630A from each player's type and FREE
-             * layout; the loader 0x20DE0 and the Button Config screen call
-             * it, so the block alone left TYPE A in the fights until the
-             * player opened Button Config). */
             uint32_t s_eax = eax, s_ebx = ebx, s_ecx = ecx, s_edx = edx,
                      s_esi = esi, s_edi = edi, s_esp = esp, s_seh = g_seh_ebp;
             double fp[8];
@@ -3872,8 +3928,8 @@ static int opt_find(uint32_t grp, uint32_t slot, uint32_t alt)
  * the slot's option count 0x29C790) include `num`, or -1. */
 static int opt_num_to_slot(uint32_t ch, uint32_t num)
 {
-    uint32_t max = MEM8(0x29C70C + ch), total = MEM8(0x29C660 + ch);
-    uint32_t vt = MEM32(0x29C790 + ch * 4), ct = MEM32(0x29C728 + ch * 4), s, a, base = 0;
+    uint32_t max = MEM8(C_DISC_MAX_SLOTS + ch), total = MEM8(C_DISC_TOTAL + ch);
+    uint32_t vt = MEM32(C_DISC_VARIANTS + ch * 4), ct = MEM32(C_DISC_IDS + ch * 4), s, a, base = 0;
     if (!vt || !ct) return -1;
     for (s = 0; s < max; s++) {
         uint32_t v = MEM8(vt + s);
@@ -3892,7 +3948,7 @@ int doa3_opt_costume(uint32_t ch, uint32_t slot, uint32_t alt)
     {   int d = d2_of_slot(ch, slot);   /* 1.0.4: a DOA2U costume's alternate */
         if (d >= 0) return alt ? d2_id(ch, d, alt) : -1;
     }
-    grp = MEM8(0x2FF868 + ch);
+    grp = MEM8(C_CHAR_GROUP + ch);
     for (i = 0; i < s_nopt; i++)
         if (s_opt[i].ok && s_opt[i].grp == grp && s_opt[i].alt == alt &&
             opt_num_to_slot(ch, s_opt[i].slot) == (int)slot)
@@ -3910,7 +3966,7 @@ int doa3_opt_lookup(uint32_t ch, uint32_t costume, uint32_t *slot, uint32_t *alt
             *slot = disc_slot_count(ch) + (uint32_t)d; *alt = a; return 1;
         }
     }
-    grp = MEM8(0x2FF868 + ch);
+    grp = MEM8(C_CHAR_GROUP + ch);
     for (i = 0; i < s_nopt; i++)
         if (s_opt[i].ok && s_opt[i].grp == grp && 0x40u + s_opt[i].pair == costume &&
             (sl = opt_num_to_slot(ch, s_opt[i].slot)) >= 0) {
@@ -3936,7 +3992,7 @@ void sub_00086C20(void)   /* scan: one file name at edi, its name-table index in
             uint32_t g, grp = 0xFF, slot = (uint32_t)(h1 * 16 + h2);
             int i;
             for (g = 0; g < 19; g++) {
-                uint32_t pp = MEM32(0x302C58 + g * 4);
+                uint32_t pp = MEM32(C_PREFIX_TABLE + g * 4);
                 if (pp && opt_ieq((const char *)XBOX_PTR(pp), nm, 3)) { grp = g; break; }
             }
             if (grp != 0xFF) {
@@ -3955,7 +4011,8 @@ void sub_00086C20(void)   /* scan: one file name at edi, its name-table index in
             return;
         }
     }
-    sub_00086C20_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_00086D40_gen(void); eu_sub_00086D40_gen(); }
+    else sub_00086C20_gen();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 
@@ -3993,7 +4050,7 @@ void sub_00086CC0(void)
         MEM16(g_tdata_pairs + slot) = (uint16_t)(cat | 0x8000u);
         n++; nstore++;
     }
-    MEM8(0x5B3174 + grp) = (uint8_t)n;
+    MEM8(C_TDATA_COUNT + grp) = (uint8_t)n;
     if (d) {   /* 1.0.4: the DOA2U alternates after the numbered costumes */
         uint32_t k, a, at = n;
         for (k = 0; k < d; k++)
@@ -4007,7 +4064,7 @@ void sub_00086CC0(void)
                 at++;
             }
         fprintf(stderr, "[DOA2U] group %u (%.3s): %u added costume(s) (%u DOA2U, %u DOA3++; ids %02X-%02X), %u alternate(s), then %u storage costume(s)\n",
-                grp, (const char *)XBOX_PTR(MEM32(0x302C58 + grp * 4)), d, s_d2u_rows[grp] < d ? s_d2u_rows[grp] : d,
+                grp, (const char *)XBOX_PTR(MEM32(C_PREFIX_TABLE + grp * 4)), d, s_d2u_rows[grp] < d ? s_d2u_rows[grp] : d,
                 d > s_d2u_rows[grp] ? d - s_d2u_rows[grp] : 0, 0x40, 0x40 + d - 1, at - n, nstore);
         fflush(stderr);
         n = at;   /* the storage options go after these */
@@ -4027,10 +4084,10 @@ void sub_00086CC0(void)
             at++;
         }
     }
-    n = MEM8(0x5B3174 + grp);
+    n = MEM8(C_TDATA_COUNT + grp);
     if (nstore) {
         fprintf(stderr, "[TDATA] group %u (%.3s): %u storage costume(s)\n", grp,
-                (const char *)XBOX_PTR(MEM32(0x302C58 + grp * 4)), nstore);
+                (const char *)XBOX_PTR(MEM32(C_PREFIX_TABLE + grp * 4)), nstore);
         fflush(stderr);
     }
     eax = grp; ecx = n;
@@ -4038,18 +4095,13 @@ void sub_00086CC0(void)
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 
-/* 0x86AD0: the storage scan. It visits a character's group only when a file
- * matches its prefix (0x18B090 finds none: the group is skipped, 0x86CC0 is
- * never called), so a character with DOA2U costumes and no storage files
- * would get none (rollback.277, Matt: Ayane showed only her DOA3 costumes
- * once the test storage files were gone). Those groups get 0x86CC0 here,
- * with an empty working list. */
 void sub_00086AD0_gen(void);
 void sub_00086AD0(void)
 {
     uint32_t g, sa, sb, sc;
     memset(s_d2_placed, 0, sizeof s_d2_placed);
-    sub_00086AD0_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_00086BF0_gen(void); eu_sub_00086BF0_gen(); }
+    else sub_00086AD0_gen();
     sa = eax; sb = ebx; sc = ecx;
     for (g = 0; g < DOA2U_GROUPS; g++) {
         int k, opt = 0;
@@ -4137,7 +4189,8 @@ void sub_00045710_gen(void);
 void sub_00045710(void)
 {
     uint32_t base = edi;
-    sub_00045710_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_000456F0_gen(void); eu_sub_000456F0_gen(); }
+    else sub_00045710_gen();
     {
         uint32_t h = ovf_header(base), n, i, k;
         if (h && MEM32(h) == 0x3146564Fu) {   /* 'OVF1' */
@@ -4207,9 +4260,7 @@ static void fx12_setup(uint32_t p, uint32_t table)
 }
 static void fx12_bone(uint32_t p, int bone, const float *v, float w, float *out)
 {
-    /* world matrices of the fighter sub_0003B850 runs (0x590850 + fighter *
-     * 0x5C0, which it keeps at 0x56CD9C; sub_0003AEB0) */
-    uint32_t m = MEM32(0x56CD9C) + (uint32_t)bone * 0x40u;
+    uint32_t m = MEM32(C_CLOTH_MAT_PTR) + (uint32_t)bone * 0x40u;
     (void)p;
     int i;
     for (i = 0; i < 3; i++)
@@ -4222,11 +4273,11 @@ static void fx12_run(uint32_t p, Fx12 *e)
     int bone = MEM8(r), mode = MEM8(r + 1), nfr = MEM8(r + 2), loop = MEM8(r + 3), started = 0, i;
     float base[3], sp[3];
     if (bone >= 23 || !e->list) return;
-    if (MEM8(0x593020 + p) == 1) {
+    if (MEM8(C_FX_SEL + p) == 1) {
         if (!e->on) { for (i = 0; i < 16; i++) e->p[i].on = 0; e->timer = 0; started = 1; }
         e->on = 1;
     } else e->on = 0;
-    if (!MEM8(0x596AA5)) {
+    if (!MEM8(C_FX_PAUSED)) {
         sp[0] = fx12_f(r + 0x30); sp[1] = fx12_f(r + 0x34); sp[2] = fx12_f(r + 0x38);
         fx12_bone(p, bone, sp, 1.0f, base);
         for (i = 0; i < 16; i++) {
@@ -4285,33 +4336,35 @@ static void fx12_run(uint32_t p, Fx12 *e)
     }
     {   /* draw */
         uint32_t sa = eax, sb = ebx, sc = ecx, sd = edx, ss = esi, si = edi;
-        uint32_t mb = MEM32(0x56CD9C) + (uint32_t)bone * 0x40u;
+        uint32_t mb = MEM32(C_CLOTH_MAT_PTR) + (uint32_t)bone * 0x40u;
         float cy, sy, cx, sx, ya, pa;
         int drew = 0;
-        ya = (float)(int32_t)MEM32(0x5964AC) * fx12_f(0x250F1C);
-        pa = -(float)(int32_t)MEM32(0x5A0CC0) * fx12_f(0x250F1C);
+        ya = (float)(int32_t)MEM32(C_CAM_YAW) * fx12_f(C_RAD_SCALE);
+        pa = -(float)(int32_t)MEM32(C_CAM_PITCH) * fx12_f(C_RAD_SCALE);
         cy = cosf(ya); sy = sinf(ya); cx = cosf(pa); sx = sinf(pa);
         for (i = 0; i < 16; i++) {
             Fx12P *q = &e->p[i];
             float R[3][3], w[3];
-            uint32_t ob, mat, a = 0xA49220u, idx;
+            uint32_t ob, mat, a = C_WORK_MAT, idx;
             int j, k;
             if (!q->on) continue;
             idx = MEM16(e->list + 2u * ((uint32_t)(int)q->frame & 0xFF));
             if (idx >= 128) continue;
-            ob = MEM32(0x59C670u + p * 0x200u + idx * 4u);
+            ob = MEM32(C_FX_OBJS + p * 0x200u + idx * 4u);
             if (!ob) continue;
             if (!drew) {
-                ecx = 0x40344; edx = 0x302; PUSH32(esp, 0); sub_001DDEB0(); MEM32(0x1EB068) = 0x302;
-                ecx = 0x40348; edx = 1; PUSH32(esp, 0); sub_001DDEB0(); MEM32(0x1EB06C) = 1;
+                ecx = 0x40344; edx = 0x302; PUSH32(esp, 0);
+                if (DOA3_IS_PAL()) { extern void eu_sub_001DE7F0(void); eu_sub_001DE7F0(); } else sub_001DDEB0();
+                MEM32(C_BLEND_SRC) = 0x302;
+                ecx = 0x40348; edx = 1; PUSH32(esp, 0);
+                if (DOA3_IS_PAL()) { extern void eu_sub_001DE7F0(void); eu_sub_001DE7F0(); } else sub_001DDEB0();
+                MEM32(C_BLEND_DST) = 1;
                 drew = 1;
             }
             for (mat = ob + 0x60; MEM32(mat); mat += MEM32(mat + 4) * 4u) MEM32(mat + 8) = 0x00020002u;
             if (mode == 2) {
                 for (j = 0; j < 3; j++) for (k = 0; k < 3; k++) R[j][k] = fx12_f(mb + 0x10u * (uint32_t)j + 4u * (uint32_t)k);
             } else {
-                /* DOA3's rows: rotate Y (r0 = c r0 - s r2, r2 = s r0 + c r2),
-                 * then X (r1 = c r1 + s r2, r2 = c r2 - s r1), from identity */
                 float r0[3] = { cy, 0, -sy }, r1[3] = { 0, 1, 0 }, r2[3] = { sy, 0, cy };
                 for (k = 0; k < 3; k++) {
                     R[0][k] = r0[k];
@@ -4332,12 +4385,17 @@ static void fx12_run(uint32_t p, Fx12 *e)
                 memcpy(&al, &q->alpha, 4);
                 PUSH32(esp, al);
                 ecx = ob;
-                PUSH32(esp, 0); sub_0017DD20();   /* ret 4 */
+                PUSH32(esp, 0);
+                if (DOA3_IS_PAL()) { extern void eu_sub_0017E600(void); eu_sub_0017E600(); } else sub_0017DD20();
             }
         }
         if (drew) {
-            ecx = 0x40344; edx = 0x302; PUSH32(esp, 0); sub_001DDEB0(); MEM32(0x1EB068) = 0x302;
-            ecx = 0x40348; edx = 0x303; PUSH32(esp, 0); sub_001DDEB0(); MEM32(0x1EB06C) = 0x303;
+            ecx = 0x40344; edx = 0x302; PUSH32(esp, 0);
+            if (DOA3_IS_PAL()) { extern void eu_sub_001DE7F0(void); eu_sub_001DE7F0(); } else sub_001DDEB0();
+            MEM32(C_BLEND_SRC) = 0x302;
+            ecx = 0x40348; edx = 0x303; PUSH32(esp, 0);
+            if (DOA3_IS_PAL()) { extern void eu_sub_001DE7F0(void); eu_sub_001DE7F0(); } else sub_001DDEB0();
+            MEM32(C_BLEND_DST) = 0x303;
         }
         eax = sa; ebx = sb; ecx = sc; edx = sd; esi = ss; edi = si;
     }
@@ -4370,12 +4428,12 @@ static int32_t pd_atan2(float y, float x)
 }
 static void pd_run(uint32_t r)
 {
-    uint32_t base = MEM32(0x56CD9C), mb, ob;
+    uint32_t base = MEM32(C_CLOTH_MAT_PTR), mb, ob;
     int bone = MEM8(r), pa = MEM8(r + 1), pb = MEM8(r + 2), i, j;
     float M[4][4], d[3], l[3], off[3];
     uint32_t sa = eax, sb = ebx, sc = ecx, sd = edx, ss = esi, si = edi;
     if (bone >= 23 || pa >= 23 || pb >= 23) return;
-    ob = MEM32(0x4E0754) ? MEM32(MEM32(0x4E0754) + MEM32(r + 4) * 4u) : 0;
+    ob = MEM32(C_CLOTH_OBJ_PTR) ? MEM32(MEM32(C_CLOTH_OBJ_PTR) + MEM32(r + 4) * 4u) : 0;
     if (!ob || MEM32(r + 4) >= 128) return;
     mb = base + (uint32_t)bone * 0x40u;
     for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) M[i][j] = fx12_f(mb + 0x10u * (uint32_t)i + 4u * (uint32_t)j);
@@ -4400,9 +4458,10 @@ static void pd_run(uint32_t r)
     pd_rot(M, 2, (int32_t)MEM32(r + 0x2C));
     pd_rot(M, 1, (int32_t)MEM32(r + 0x28));
     pd_rot(M, 0, (int32_t)MEM32(r + 0x24));
-    for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) fx12_w(0xA49220u + 0x10u * (uint32_t)i + 4u * (uint32_t)j, M[i][j]);
+    for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) fx12_w(C_WORK_MAT + 0x10u * (uint32_t)i + 4u * (uint32_t)j, M[i][j]);
     eax = ob;
-    PUSH32(esp, 0); sub_0017D900();
+    PUSH32(esp, 0);
+    if (DOA3_IS_PAL()) { extern void eu_sub_0017E1E0(void); eu_sub_0017E1E0(); } else sub_0017D900();
     eax = sa; ebx = sb; ecx = sc; edx = sd; esi = ss; edi = si;
 }
 /* rollback.408: the second object call (out of the generated probe list;
@@ -4420,18 +4479,19 @@ void sub_00041DC0(void)
 {
     uint32_t slot = eax, p = MEM32(esp + 4);
     if (p < 4 && MEM8(slot) == 0x11) {
-        uint32_t k = (slot - (0x4E0758u + p * 0x216E0u + 0x259Cu)) / 0x178u;
+        uint32_t k = (slot - (C_CLOTH_BLKS + p * 0x216E0u + 0x259Cu)) / 0x178u;
         if (k < 8 && s_fx12[p][k].rec) pd_run(s_fx12[p][k].rec);
         esp += 4;
         return;
     }
     if (p < 4 && MEM8(slot) == 12) {
-        uint32_t k = (slot - (0x4E0758u + p * 0x216E0u + 0x259Cu)) / 0x178u;
+        uint32_t k = (slot - (C_CLOTH_BLKS + p * 0x216E0u + 0x259Cu)) / 0x178u;
         if (k < 8 && s_fx12[p][k].rec) fx12_run(p, &s_fx12[p][k]);
         esp += 4;   /* the return slot, as the original's ret */
         return;
     }
-    sub_00041DC0_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_00041D90_gen(void); eu_sub_00041D90_gen(); }
+    else sub_00041DC0_gen();
 }
 void sub_0003B120_gen(void);
 void sub_0003B120(void)
@@ -4439,19 +4499,18 @@ void sub_0003B120(void)
     uint32_t slot = MEM32(esp + 4), table = MEM32(esp + 8);
     uint32_t xh = table ? xtb_header(table) : 0;
     if (xh && MEM32(xh) == 0x32425458u && MEM32(xh + 8) != table) {
-        /* rb410: the setup walks the table with the copied cutscene props
-         * added (the scratch area keeps it: DOA3 stores the pointer at block
-         * +0x216AC for later); its terminator names the header again */
         uint32_t scr = MEM32(xh + 8), at = table, o = scr, i, arg = esp + 8;
         while (MEM8(at) != 0xFF && at - table < 8 * 256u) { MEM32(o) = MEM32(at); MEM32(o + 4) = MEM32(at + 4); at += 8; o += 8; }
         for (i = 0; i < MEM32(xh + 4); i++, o += 8) { MEM32(o) = MEM32(xh + 16 + 8 * i); MEM32(o + 4) = MEM32(xh + 20 + 8 * i); }
         MEM32(o) = 0xFF; MEM32(o + 4) = xh - scr;
         MEM32(arg) = scr;
-        sub_0003B120_gen();
+        if (DOA3_IS_PAL()) { extern void eu_sub_0003B0F0_gen(void); eu_sub_0003B0F0_gen(); }
+        else sub_0003B120_gen();
         MEM32(arg) = table;
         fprintf(stderr, "[CLOTH] slot %u: %u DOA3 cutscene prop record(s) added to the setup\n", slot, MEM32(xh + 4));
         fflush(stderr);
-    } else sub_0003B120_gen();
+    } else if (DOA3_IS_PAL()) { extern void eu_sub_0003B0F0_gen(void); eu_sub_0003B0F0_gen(); }
+    else sub_0003B120_gen();
     if (slot < 4) {
         uint32_t sa = eax, sb = ebx, sc = ecx, sd = edx, ss = esi, si = edi;
         uint32_t h = table ? ovf_header(table) : 0, i, node;
@@ -4463,7 +4522,8 @@ void sub_0003B120(void)
                 eax = s_ovf[slot].rt + i * 0x68u;
                 ecx = MEM32(h + 16 + 4 * i);
                 PUSH32(esp, node);
-                PUSH32(esp, 0); sub_0003BCE0();
+                PUSH32(esp, 0);
+                if (DOA3_IS_PAL()) { extern void eu_sub_0003BCB0(void); eu_sub_0003BCB0(); } else sub_0003BCE0();
                 esp += 4;
                 node += (eax & 0xFF) * 0x40u;
             }
@@ -4495,8 +4555,8 @@ static int gen_hat_fake(uint8_t saved[2])
 {
     int i, m = 0;
     for (i = 0; i < 2; i++) {
-        uint32_t f = 0x59CF58u + (uint32_t)i * 0x68u, slot = MEM8(f + 3);
-        if (MEM8(f + 1) == 6 && MEM8(f + 2) >= 0x40 && slot < 4 && MEM8(0x4E0758u + slot * 0x216E0u + 4) > 0) {
+        uint32_t f = C_FIGHT_REC + (uint32_t)i * 0x68u, slot = MEM8(f + 3);
+        if (MEM8(f + 1) == 6 && MEM8(f + 2) >= 0x40 && slot < 4 && MEM8(C_CLOTH_BLKS + slot * 0x216E0u + 4) > 0) {
             saved[i] = MEM8(f + 2); MEM8(f + 2) = 1; m |= 1 << i;
         }
     }
@@ -4505,14 +4565,15 @@ static int gen_hat_fake(uint8_t saved[2])
 static void gen_hat_restore(int m, const uint8_t saved[2])
 {
     int i;
-    for (i = 0; i < 2; i++) if (m & (1 << i)) MEM8(0x59CF58u + (uint32_t)i * 0x68u + 2) = saved[i];
+    for (i = 0; i < 2; i++) if (m & (1 << i)) MEM8(C_FIGHT_REC + (uint32_t)i * 0x68u + 2) = saved[i];
 }
 void sub_0001E060_gen(void);
 void sub_0001E060(void)
 {
     uint8_t sv[2];
     int m = gen_hat_fake(sv);
-    sub_0001E060_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_0001E080_gen(void); eu_sub_0001E080_gen(); }
+    else sub_0001E060_gen();
     gen_hat_restore(m, sv);
 }
 void sub_00040E80_gen(void);
@@ -4520,36 +4581,40 @@ void sub_00040E80(void)
 {
     uint8_t sv[2];
     int m = gen_hat_fake(sv);
-    sub_00040E80_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_00040E50_gen(void); eu_sub_00040E50_gen(); }
+    else sub_00040E80_gen();
     gen_hat_restore(m, sv);
 }
 void sub_0004A180_gen(void);
 void sub_0004A180(void)
 {
-    uint32_t p = ecx, a = 0x58438Cu + p * 10u;
+    uint32_t p = ecx, a = C_ZACK_INFO + p * 10u;
     uint8_t co = 0;
     int fake = 0;
     if (p < 4 && MEM8(a) == 0 && MEM8(a + 1) >= 0x40) {
-        uint32_t blk = 0x4E0758u + p * 0x216E0u, k, n = MEM8(blk + 5);
+        uint32_t blk = C_CLOTH_BLKS + p * 0x216E0u, k, n = MEM8(blk + 5);
         for (k = 0; k < n && k < 16; k++)
             if (MEM8(blk + 0x259Cu + k * 0x178u) == 9 || MEM8(blk + 0x259Cu + k * 0x178u) == 12) { fake = 1; break; }
         if (fake) { co = MEM8(a + 1); MEM8(a + 1) = 2; }
     }
-    sub_0004A180_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_0004A160_gen(void); eu_sub_0004A160_gen(); }
+    else sub_0004A180_gen();
     if (fake) MEM8(a + 1) = co;
 }
 static void cloth_overflow_run(unsigned slot)
 {
     uint32_t sa = eax, sb = ebx, sc = ecx, sd = edx, ss = esi, si = edi;
-    uint32_t blk = 0x4E0758u + slot * 0x216E0u, i;
+    uint32_t blk = C_CLOTH_BLKS + slot * 0x216E0u, i;
     if (MEM8(blk) & 1) {
         for (i = 0; i < s_ovf[slot].n; i++) {
             esi = s_ovf[slot].rt + i * 0x68u; ebx = blk;
-            PUSH32(esp, 0); sub_0003BDD0();
+            PUSH32(esp, 0);
+            if (DOA3_IS_PAL()) { extern void eu_sub_0003BDA0(void); eu_sub_0003BDA0(); } else sub_0003BDD0();
         }
     } else {
         ecx = s_ovf[slot].rt; eax = s_ovf[slot].n;
-        PUSH32(esp, 0); sub_0003C080();
+        PUSH32(esp, 0);
+        if (DOA3_IS_PAL()) { extern void eu_sub_0003C050(void); eu_sub_0003C050(); } else sub_0003C080();
     }
     eax = sa; ebx = sb; ecx = sc; edx = sd; esi = ss; edi = si;
 }
@@ -4627,7 +4692,8 @@ static void cloth_capture(unsigned fighter, unsigned slot)
 void sub_0003B850(void)
 {
     unsigned fighter = MEM8(esp + 4), slot = MEM8(esp + 8);
-    sub_0003B850_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_0003B820_gen(void); eu_sub_0003B820_gen(); }
+    else sub_0003B850_gen();
     if (slot < 4 && s_ovf[slot].n) cloth_overflow_run(slot);   /* rb310 */
     if ((combat_debug_flags() & COMBAT_CLOTH) && slot < 4 && fighter < 4)
         cloth_capture(fighter, slot);   /* host code: guest registers untouched */
@@ -4659,29 +4725,35 @@ void sub_000437A0(void)
     uint32_t e = edi, obj, sa, sb, sc, sd, ss, si, sp;
     float m[16], sc_ = 1.01f, a = 1.0f;
     int k, r;
-    if (MEM8(e) != 4) { sub_000437A0_gen(); return; }
+    if (MEM8(e) != 4) {
+        if (DOA3_IS_PAL()) { extern void eu_sub_00043780_gen(void); eu_sub_00043780_gen(); }
+        else sub_000437A0_gen();
+        return;
+    }
     MEM8(e) = 5;
-    sub_000437A0_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_00043780_gen(void); eu_sub_00043780_gen(); }
+    else sub_000437A0_gen();
     MEM8(e) = 4;
     obj = eax;   /* sub_000456A0's object, left in eax by the body */
     if (!obj) return;
     sa = eax; sb = ebx; sc = ecx; sd = edx; ss = esi; si = edi;
-    for (k = 0; k < 16; k++) m[k] = MEMF(0xA49220u + 4u * k);
+    for (k = 0; k < 16; k++) m[k] = MEMF(C_WORK_MAT + 4u * k);
     for (k = 0; k < 7; k++) {
         int pass;
-        for (r = 0; r < 16; r++) MEMF(0xA49220u + 4u * r) = r < 12 ? m[r] * sc_ : m[r];
+        for (r = 0; r < 16; r++) MEMF(C_WORK_MAT + 4u * r) = r < 12 ? m[r] * sc_ : m[r];
         for (pass = 0; pass < 2; pass++) {
             union { float f; uint32_t u; } af;
             af.f = a;
             sp = esp;
             eax = obj;
             PUSH32(esp, (uint32_t)pass); PUSH32(esp, af.u);
-            PUSH32(esp, 0); sub_0017E1D0();
+            PUSH32(esp, 0);
+            if (DOA3_IS_PAL()) { extern void eu_sub_0017EAB0(void); eu_sub_0017EAB0(); } else sub_0017E1D0();
             esp = sp;
         }
         sc_ += 0.07f; a *= 0.6f;
     }
-    for (k = 0; k < 16; k++) MEMF(0xA49220u + 4u * k) = m[k];
+    for (k = 0; k < 16; k++) MEMF(C_WORK_MAT + 4u * k) = m[k];
     eax = sa; ebx = sb; ecx = sc; edx = sd; esi = ss; edi = si;
 }
 
@@ -4711,7 +4783,7 @@ static void cloth_turn_offsets(uint32_t rec, uint32_t obj)
     uint32_t ol = MEM32(rec + 0x27C), vl = MEM32(rec + 0x268), vbp, slot;
     if (rows < 2 || n > MAXN) return;
     for (c = 0; c < cols; c++) {
-        uint32_t p0 = 0x568BE8u + 16u * (uint32_t)(c * rows);
+        uint32_t p0 = C_CLOTH_GRID_TMP + 16u * (uint32_t)(c * rows);
         for (r = 0; r < rows; r++) {
             uint32_t a = r < rows - 1 ? p0 + 16u * (uint32_t)(r + 1) : p0 + 16u * (uint32_t)r;
             uint32_t b = r < rows - 1 ? p0 : p0 + 16u * (uint32_t)(r - 1);
@@ -4721,11 +4793,12 @@ static void cloth_turn_offsets(uint32_t rec, uint32_t obj)
     /* the vertex buffer, locked as DOA3's body does (Lock(vb, 0, 0, &p, 0x20)) */
     esp -= 4; slot = esp; MEM32(slot) = 0;
     PUSH32(esp, 0x20); PUSH32(esp, slot); PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, MEM32(obj + 0x14));
-    PUSH32(esp, 0); sub_001DDDC0();
+    PUSH32(esp, 0);
+    if (DOA3_IS_PAL()) { extern void eu_sub_001DE700(void); eu_sub_001DE700(); } else sub_001DDDC0();
     vbp = MEM32(slot); esp += 4;
     if (!vbp) return;
     for (k = 0; k < n; k++) {
-        uint32_t pn = 0x568BE8u + 16u * (uint32_t)k, w;
+        uint32_t pn = C_CLOTH_GRID_TMP + 16u * (uint32_t)k, w;
         float A[3], B[3], C[3];
         int ok;
         if (MEMF(ol) == 999.0f) { ol += 16; continue; }
@@ -4769,7 +4842,8 @@ void sub_00043CC0(void)
 {
     uint32_t rt = eax, hdr = MEM32(esp + 4), rec = MEM32(rt + 4);
     uint32_t mark = rec ? MEM8(rec + 1) : 0;
-    sub_00043CC0_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_00043CA0_gen(void); eu_sub_00043CA0_gen(); }
+    else sub_00043CC0_gen();
     if (mark & 0x80) {
         uint32_t sa = eax, sb = ebx, sc = ecx, sd = edx, ss = esi, si = edi;
         float Ro[9], Rr[9], M[9];
@@ -4781,7 +4855,8 @@ void sub_00043CC0(void)
             M[3 * i + j] = Ro[3 * i] * Rr[3 * j] + Ro[3 * i + 1] * Rr[3 * j + 1] + Ro[3 * i + 2] * Rr[3 * j + 2];
         esp -= 4; slot = esp; MEM32(slot) = 0;
         PUSH32(esp, 0x20); PUSH32(esp, slot); PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, MEM32(hdr + 0x14));
-        PUSH32(esp, 0); sub_001DDDC0();
+        PUSH32(esp, 0);
+        if (DOA3_IS_PAL()) { extern void eu_sub_001DE700(void); eu_sub_001DE700(); } else sub_001DDDC0();
         vbp = MEM32(slot); esp += 4;
         if (vbp && list) {
             w = MEM32(list);
@@ -4808,7 +4883,8 @@ void sub_0003DE90(void)
 {
     uint32_t rec = MEM32(esp + 4), obj = MEM32(esp + 12);
     int turned = cloth_has_turned(rec);
-    sub_0003DE90_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_0003DE60_gen(void); eu_sub_0003DE60_gen(); }
+    else sub_0003DE90_gen();
     if (turned) {
         uint32_t sa = eax, sb = ebx, sc = ecx, sd = edx, ss = esi, si = edi;
         cloth_turn_offsets(rec, obj);
@@ -4816,21 +4892,15 @@ void sub_0003DE90(void)
     }
 }
 
-/* 0xCD110(al = costume slot, dl = character, ecx = port) -> option from the
- * confirm button (word 0x9B7C0E + port*8, high byte: 1 A, 4 X, 8 Y; LT held =
- * 0x4000 in the pad aggregate), limited to the costume's disc options.
- * 0.1.23: when the button means an option the disc costume does not have and
- * a storage file provides it, return that option. */
 void sub_000CD110_gen(void);
 void sub_000CD110(void)
 {
     uint32_t slot = eax & 0xFF, ch = edx & 0xFF, port = ecx;
-    sub_000CD110_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_000CD1B0_gen(void); eu_sub_000CD1B0_gen(); }
+    else sub_000CD110_gen();
     if (ch <= 0x18 && port < 4) {
-        uint32_t v = disc_variants(ch, slot), btn = MEM8(0x9B7C0F + port * 8), want;
-        int lt = (MEM32(0x73C8D0 + port * 0x2C) & 0x4000u) != 0;
-        /* Holding L with A, X or Y is the L option (0.1.25; for Leifang's
-         * first costume the game itself gives 3 for L + any of them). */
+        uint32_t v = disc_variants(ch, slot), btn = MEM8(C_SEL_BTNS + 1 + port * 8), want;
+        int lt = (MEM32(C_PAD_AGG + port * 0x2C) & 0x4000u) != 0;
         want = lt ? 3 : (btn & 4) ? 1 : (btn & 8) ? 2 : 0;
         if (want && want >= v && doa3_opt_costume(ch, slot, want) >= 0)   /* 1.0.4: v 0 = DOA2U */
             eax = (eax & ~0xFFu) | want;
@@ -4865,18 +4935,20 @@ void sub_0007DDE0(void)
     int i;
     if (ch <= 0x18 && cos >= 0x40 && cos != 0xFF) {
         static int s_log;
-        uint32_t grp = MEM8(0x2FF868 + ch), slot, alt;
+        uint32_t grp = MEM8(C_CHAR_GROUP + ch), slot, alt;
         if (ch == 0x0D && d2_lookup(ch, cos, &i, &a) && pp_row(grp, i) < 0 &&
             doa2u_number((int)grp, i) == 0x03 && a <= 1) {
             ecx = (ecx & ~0xFFu) | (a ? 0x04u : 0x03u);   /* DOA3 aya03 / aya04 */
-            sub_0007DDE0_gen();
+            if (DOA3_IS_PAL()) { extern void eu_sub_0007DCA0_gen(void); eu_sub_0007DCA0_gen(); }
+            else sub_0007DDE0_gen();
             return;
         }
         if (ch == 0x0B && doa3_opt_lookup(ch, cos, &slot, &alt) && slot == 2 && alt &&
             disc_variants(ch, 2)) {   /* 2.1.0.76: Hayate's COS.3 button */
-            uint32_t vt = MEM32(0x29C790 + ch * 4), ct = MEM32(0x29C728 + ch * 4);
+            uint32_t vt = MEM32(C_DISC_VARIANTS + ch * 4), ct = MEM32(C_DISC_IDS + ch * 4);
             ecx = (ecx & ~0xFFu) | MEM8(ct + MEM8(vt) + MEM8(vt + 1));   /* COS.3's first disc id */
-            sub_0007DDE0_gen();
+            if (DOA3_IS_PAL()) { extern void eu_sub_0007DCA0_gen(void); eu_sub_0007DCA0_gen(); }
+            else sub_0007DDE0_gen();
             return;
         }
         if (s_log < 8) {
@@ -4888,7 +4960,8 @@ void sub_0007DDE0(void)
         esp += 4;   /* ret (the caller pops the arguments) */
         return;
     }
-    sub_0007DDE0_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_0007DCA0_gen(void); eu_sub_0007DCA0_gen(); }
+    else sub_0007DDE0_gen();
 }
 /* 0xCD900(cl = character, [esp+4] = costume id, [esp+8] = option out) ->
  * costume slot. A storage-option id maps back to its disc costume + button. */
@@ -4903,7 +4976,8 @@ void sub_000CD900(void)
         esp += 4;
         return;
     }
-    sub_000CD900_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_000CD9A0_gen(void); eu_sub_000CD9A0_gen(); }
+    else sub_000CD900_gen();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 
@@ -4958,6 +5032,7 @@ static int round_decides_match(void)
 }
 int doa3_round_skip_replay(void)
 {
+    if (DOA3_IS_PAL()) return 0;
     int skip = dip_get(DIP_REPLAY_FINAL_ONLY) && !round_decides_match();
     fprintf(stderr, "[ROUND] KO ends: mode %u, rounds won %u-%u of %u -> %s\n", MEM8(0x5A2858),
             MEM8(0x59CFB8), MEM8(0x59D020), MEM8(0x588837), skip ? "replay skipped" : "game decides");
@@ -4988,7 +5063,7 @@ static void round_hold_begin(int skip)
 /* Called once per frame before it is presented: 1 = do not present it. */
 static int round_hold_frame(void)
 {
-    if (!g_round_hold) return 0;
+    if (DOA3_IS_PAL() || !g_round_hold) return 0;
     if (MEM8(0x596A37) == 4) return 1;
     g_round_hold = 0;
     fprintf(stderr, "[ROUND] next round shown (frame %u)\n", g_doa3_frames_presented);
@@ -4997,6 +5072,7 @@ static int round_hold_frame(void)
 }
 int doa3_round_skip_winner_banner(void)
 {
+    if (DOA3_IS_PAL()) return 0;
     int skip = dip_get(DIP_WINNER_FINAL_ONLY) && !round_decides_match();
     round_hold_begin(skip);
     fprintf(stderr, "[ROUND] round result: mode %u, rounds won %u-%u of %u -> %s\n", MEM8(0x5A2858),
@@ -5006,6 +5082,7 @@ int doa3_round_skip_winner_banner(void)
 }
 int doa3_round_skip_winner(void)
 {
+    if (DOA3_IS_PAL()) return 0;
     int skip = dip_get(DIP_WINNER_FINAL_ONLY) && !round_decides_match();
     round_hold_begin(skip);
     return skip;
@@ -5035,7 +5112,7 @@ void sub_000D8470_gen(void);
 void sub_000D8470(void)
 {
     s_keep_row = d2s_stage_list_row(MEM8(esp + 4));
-    sub_000D8470_gen();
+    CALL_GEN(000D8470, 000D8530);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 uint8_t doa3_stage_initial_cursor(uint8_t cur)
@@ -5048,10 +5125,10 @@ uint8_t doa3_stage_initial_cursor(uint8_t cur)
         return at >= 0 ? (uint8_t)at : cur;
     }
     if (cur != 2 || !dip_get(DIP_RANDOM_STAGE_DEFAULT)) return cur;
-    n = MEM8(0x29CA5A);
+    n = MEM8(DOA3_VA(0x29CA5A));
     if (n > 48) n = 48;   /* rollback.488: the imported stages make the list longer (d2s_stage_list) */
     for (i = 0; i < n; i++)
-        if (MEM8(0x9B76C4 + i) == 0x0E) {
+        if (MEM8(DOA3_VA(0x9B76C4) + i) == 0x0E) {
             s_setup_random = (int)i;
             return (uint8_t)i;
         }
@@ -5062,7 +5139,7 @@ void sub_000D65A0(void)
 {
     uint32_t st = MEM32(esp + 4);
     s_setup_random = -1;
-    sub_000D65A0_gen();
+    CALL_GEN(000D65A0, 000D6660);
     if (s_setup_random >= 0 && st && MEM8(st + 0x1EA) != (uint8_t)s_setup_random) {
         uint8_t i = (uint8_t)s_setup_random;
         static unsigned s_logged;
@@ -5071,7 +5148,7 @@ void sub_000D65A0(void)
             fflush(stderr);
         }
         MEM8(st + 0x1EA) = i;
-        MEM32(st + 0x1F4) = MEM8((uint32_t)MEM8(0x9B76C4 + i) * 16u + g_stage_rows + 1u);
+        MEM32(st + 0x1F4) = MEM8((uint32_t)MEM8(DOA3_VA(0x9B76C4) + i) * 16u + g_stage_rows + 1u);
     }
     s_setup_random = -1;
     if (g_fib_slice_due) xbox_fiber_timeslice();
@@ -5082,7 +5159,7 @@ void sub_000D65A0(void)
 void sub_000DBA40_gen(void);
 void sub_000DBA40(void)
 {
-    sub_000DBA40_gen();
+    CALL_GEN(000DBA40, 000DBAD0);
     d2s_after_floor();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -5091,7 +5168,7 @@ void sub_00085C40_gen(void);
 void sub_00085C40(void)
 {
     d2s_load_file();
-    sub_00085C40_gen();
+    CALL_GEN(00085C40, 00085D30);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* PlayFootstepSE (ECX the fighter, AX the type): DOA2U's on Yozakura */
@@ -5099,7 +5176,7 @@ void sub_00099B30_gen(void);
 void sub_00099B30(void)
 {
     if (d2s_footstep()) esp += 4;
-    else sub_00099B30_gen();
+    else CALL_GEN(00099B30, 00099C80);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* PlayBodyFallSoundEffect (ECX the fighter, AX the type): DOA3's own, then on
@@ -5108,21 +5185,21 @@ void sub_00099A40_gen(void);
 void sub_00099A40(void)
 {
     uint32_t f = ecx;
-    sub_00099A40_gen();
+    CALL_GEN(00099A40, 00099B90);
     d2s_body_fall(f);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000E8A70_gen(void);
 void sub_000E8A70(void)
 {
-    if (!d2s_stage_loaded()) sub_000E8A70_gen();
+    if (!d2s_stage_loaded()) CALL_GEN(000E8A70, 000E8A00);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000E8590_gen(void);
 void sub_000E8590(void)
 {
     { void d2s_states_check(void); d2s_states_check(); }   /* testing: DOA3_YOZTEST_STATES */
-    if (!d2s_draw_current()) sub_000E8590_gen();
+    if (!d2s_draw_current()) CALL_GEN(000E8590, 000E8520);
 }
 /* rollback.490: the fight-list builders (StoryModeInit, SetupTagBattleFights,
  * SetupTimeAttackTagFights, SetupSurvivalFights). The first fight's stage is
@@ -5132,28 +5209,28 @@ void sub_00076E50_gen(void);
 void sub_00077390_gen(void);
 void sub_000776D0_gen(void);
 void sub_00077A70_gen(void);
-void sub_00076E50(void) { sub_00076E50_gen(); d2s_test_fight_list(); }
+void sub_00076E50(void) { CALL_GEN(00076E50, 00076D00); d2s_test_fight_list(); }
 void sub_00077390(void)
 {
-    int fresh = MEM8(0x596ADCu) == 0 && MEM8(0x598B25u) == 1;   /* the five fights are drawn in this call (2026-12-20) */
-    sub_00077390_gen();
+    int fresh = MEM8(DOA3_VA(0x596ADCu)) == 0 && MEM8(DOA3_VA(0x598B25u)) == 1;   /* the five fights are drawn in this call (2026-12-20) */
+    CALL_GEN(00077390, 00077240);
     if (fresh) d2s_random_tag_list();
     d2s_test_fight_list();
 }
 void sub_000776D0(void)
 {
-    int fresh = MEM8(0x596ADCu) == 0 && MEM8(0x598B25u) == 1;   /* the five fights are drawn in this call (2026-12-20) */
-    sub_000776D0_gen();
+    int fresh = MEM8(DOA3_VA(0x596ADCu)) == 0 && MEM8(DOA3_VA(0x598B25u)) == 1;   /* the five fights are drawn in this call (2026-12-20) */
+    CALL_GEN(000776D0, 00077580);
     if (fresh) d2s_random_tag_list();
     d2s_test_fight_list();
 }
-void sub_00077A70(void) { sub_00077A70_gen(); d2s_test_fight_list(); }
+void sub_00077A70(void) { CALL_GEN(00077A70, 00077920); d2s_test_fight_list(); }
 /* The Stage Select list builder (0xCD620, cdecl (mode); 1 = Tag): the
  * dip switch adds Yozakura's row before Random in the single fights' list. */
 void sub_000CD620_gen(void);
 void sub_000CD620(void)
 {
-    sub_000CD620_gen();
+    CALL_GEN(000CD620, 000CD6C0);
     d2s_stage_list();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -5163,19 +5240,19 @@ void sub_000CD620(void)
 void sub_000BC530_gen(void);
 void sub_000BC530(void)
 {
-    if (!d2s_stage_lights()) sub_000BC530_gen();
+    if (!d2s_stage_lights()) CALL_GEN(000BC530, 000BC770);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_000BD830_gen(void);
 void sub_000BD830(void)
 {
-    if (!d2s_stage_fog()) sub_000BD830_gen();
+    if (!d2s_stage_fog()) CALL_GEN(000BD830, 000BDA70);
 }
 void sub_000BC680_gen(void);
 void sub_000BC680(void)
 {
     d2s_fighter_lights_enter();
-    sub_000BC680_gen();
+    CALL_GEN(000BC680, 000BC8C0);
     d2s_fighter_lights_leave();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -5186,8 +5263,40 @@ void sub_00180730_gen(void);
 void sub_00180730(void)
 {
     uint32_t list = eax;
-    sub_00180730_gen();
-    if (list == 0xAD8A78u) { yoz_fx_flush(); d2s_late(); }
+    CALL_GEN(00180730, 00181010);
+    if (list == DOA3_VA(0xAD8A78u)) { yoz_fx_flush(); d2s_late(); }
+}
+
+/* Fighter opaque (0x49BA0 / EU 0x49B80) and fighter blended/hair (0x180FA0 /
+ * EU 0x181880) draw passes: bracket with NOP marker 0xB7 so STAGE ONLY DOA2U
+ * bloom can mask fighter pixels on SV_Target1. Emitted only when DOA2U stages
+ * are enabled and STAGE ONLY bloom is active (zero push-buffer changes in
+ * netplay or normal DOA3 play). */
+static int s_fighter_mask_depth;
+static void fighter_mask_emit(uint32_t on)
+{
+    extern void d2s_set_rs(uint32_t state, uint32_t v);
+    uint32_t sv[7] = { eax, ecx, edx, ebx, esi, edi, g_seh_ebp };
+    d2s_set_rs(0x40100u, 0xB7000000u | (on & 1u));
+    eax = sv[0]; ecx = sv[1]; edx = sv[2]; ebx = sv[3];
+    esi = sv[4]; edi = sv[5]; g_seh_ebp = sv[6];
+}
+void sub_00049BA0_gen(void);
+void sub_00049BA0(void)
+{
+    int mark = dip_get(DIP_2U_STAGES) && (dip_get(DIP_2U_BLOOM) == DIP_2U_BLOOM_STAGE);
+    if (mark && s_fighter_mask_depth++ == 0) fighter_mask_emit(1u);
+    CALL_GEN(00049BA0, 00049B80);
+    if (mark && --s_fighter_mask_depth == 0) fighter_mask_emit(0u);
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+void sub_00180FA0_gen(void);
+void sub_00180FA0(void)
+{
+    int mark = dip_get(DIP_2U_STAGES) && (dip_get(DIP_2U_BLOOM) == DIP_2U_BLOOM_STAGE);
+    if (mark && s_fighter_mask_depth++ == 0) fighter_mask_emit(1u);
+    CALL_GEN(00180FA0, 00181880);
+    if (mark && --s_fighter_mask_depth == 0) fighter_mask_emit(0u);
 }
 
 /* A material's texture stage (ESI the stage, EDI its record): DOA3 sets the
@@ -5197,7 +5306,7 @@ void sub_0017E410_gen(void);
 void sub_0017E410(void)
 {
     uint32_t stage = esi, rec = edi;
-    sub_0017E410_gen();
+    CALL_GEN(0017E410, 0017ECF0);
     d2s_tex_type_2u(stage, rec);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
@@ -5217,11 +5326,11 @@ static uint32_t costume_slot_ids(uint32_t ch, uint32_t slot, uint8_t ids[8])
 {
     uint32_t grp, have, max, count, vt, ct, total, n = 0, s, base = 0, a, v;
     if (ch > 0x18) return 0;
-    grp = MEM8(0x2FF868 + ch);
-    have = doa3_debug_unlock_read8(0x59FB16 + grp, MEM8(0x59FB16 + grp));
-    max = MEM8(0x29C70C + ch);
+    grp = MEM8(C_CHAR_GROUP + ch);
+    have = doa3_debug_unlock_read8(C_UNLOCK_COSTUMES + grp, MEM8(C_UNLOCK_COSTUMES + grp));
+    max = MEM8(C_DISC_MAX_SLOTS + ch);
     count = have < max ? have : max;
-    vt = MEM32(0x29C790 + ch * 4); ct = MEM32(0x29C728 + ch * 4); total = MEM8(0x29C660 + ch);
+    vt = MEM32(C_DISC_VARIANTS + ch * 4); ct = MEM32(C_DISC_IDS + ch * 4); total = MEM8(C_DISC_TOTAL + ch);
     if (slot >= count) {   /* a numbered storage costume: one option */
         int d = d2_of_slot(ch, slot);
         ids[n++] = (uint8_t)(0x40 + (slot - count));
@@ -5239,16 +5348,12 @@ static uint32_t costume_slot_ids(uint32_t ch, uint32_t slot, uint8_t ids[8])
     }
     return n;
 }
-/* The side index of a cursor record as the game files its picks (0.1.29):
- * 0xCC760 stores them at side*5 + member with side = 0xCCEF0(record) & 1,
- * which follows the mode, not just the record's +0x1A. Call the game's own
- * 0xCCEF0, keeping the guest registers as they were. */
 static uint32_t record_side(uint32_t rec)
 {
     uint32_t sv_eax = eax, sv_ebx = ebx, sv_ecx = ecx, sv_edx = edx, sv_esi = esi, sv_edi = edi, sv_esp = esp, r;
     eax = rec;
     PUSH32(esp, 0);
-    sub_000CCEF0();
+    if (DOA3_IS_PAL()) { extern void eu_sub_000CCF90(void); eu_sub_000CCF90(); } else sub_000CCEF0();
     r = eax & 1;
     eax = sv_eax; ebx = sv_ebx; ecx = sv_ecx; edx = sv_edx; esi = sv_esi; edi = sv_edi; esp = sv_esp;
     return r;
@@ -5258,20 +5363,18 @@ static int costume_taken_by_other_side(uint32_t side, uint32_t ch, uint32_t id)
     uint32_t other = (side & 1) ^ 1, m;
     for (m = 0; m < 5; m++) {
         uint32_t k = other * 5 + m;
-        if (MEM8(0x9B7C00 + k) != 0xFF && MEM8(0x588838 + k) == ch && MEM8(0x5A26F8 + k) == id)
+        if (MEM8(C_CONF_SLOTS + k) != 0xFF && MEM8(C_CONF_CHARS + k) == ch && MEM8(C_CONF_COS + k) == id)
             return 1;
     }
     return 0;
 }
-/* 1.0.4: the other side confirmed any option of slot `slot` (hairstyle
- * slots: their alternates are the same outfit, so they count as one). */
 static int slot_taken_by_other_side(uint32_t side, uint32_t ch, uint32_t slot)
 {
     uint32_t other = (side & 1) ^ 1, m;
     for (m = 0; m < 5; m++) {
         uint32_t k = other * 5 + m;
-        if (MEM8(0x9B7C00 + k) != 0xFF && MEM8(0x588838 + k) == ch &&
-            costume_slot_of(ch, MEM8(0x5A26F8 + k)) == (int)slot)
+        if (MEM8(C_CONF_SLOTS + k) != 0xFF && MEM8(C_CONF_CHARS + k) == ch &&
+            costume_slot_of(ch, MEM8(C_CONF_COS + k)) == (int)slot)
             return 1;
     }
     return 0;
@@ -5280,9 +5383,8 @@ void sub_000CCC70_gen(void);
 void sub_000CCC70(void)   /* al = slot, edi = cursor record -> eax nonzero = blocked */
 {
     uint32_t slot = eax & 0xFF, rec = edi;
-    sub_000CCC70_gen();
-    /* 1.0.4: a slot whose alternates are only hairstyles (Kasumi's, Lei
-     * Fang's DOA2U ones) stays blocked: the same outfit, as for CPU picks */
+    if (DOA3_IS_PAL()) { extern void eu_sub_000CCD10_gen(void); eu_sub_000CCD10_gen(); }
+    else sub_000CCC70_gen();
     if (eax && dip_get(DIP_SHARED_COSTUMES) && !slot_alts_are_hairstyles(MEM8(rec + 0x14), slot)) {
         uint32_t ch = MEM8(rec + 0x14), side = record_side(rec), n, i, free = 0;
         uint8_t ids[8];
@@ -5292,9 +5394,6 @@ void sub_000CCC70(void)   /* al = slot, edi = cursor record -> eax nonzero = blo
     }
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
-/* The confirm test: 0xD10 (Start A X Y), or 0 when the press would give the
- * exact costume + option the other side confirmed. The option follows
- * 0xCD110 (and its storage-option extension). */
 uint32_t doa3_costume_confirm_mask(uint32_t rec, uint32_t port)
 {
     uint32_t ch, slot, v, btn, a, want, grp, have, max, count;
@@ -5304,21 +5403,21 @@ uint32_t doa3_costume_confirm_mask(uint32_t rec, uint32_t port)
     slot = MEM8(rec + (uint32_t)(int32_t)(int8_t)MEM8(rec + 0x16));
     if (ch > 0x18) return 0xD10u;
     v = disc_variants(ch, slot);
-    btn = MEM8(0x9B7C0F + port * 8);
-    lt = (MEM32(0x73C8D0 + port * 0x2C) & 0x4000u) != 0;
+    btn = MEM8(C_SEL_BTNS + 1 + port * 8);
+    lt = (MEM32(C_PAD_AGG + port * 0x2C) & 0x4000u) != 0;
     if (lt && v >= 4) a = (btn & 1) ? 3 : ((btn & 4) && v >= 5) ? 4 : ((btn & 8) && v >= 6) ? 5 : 3;
     else a = ((btn & 4) && v >= 2) ? 1 : ((btn & 8) && v >= 3) ? 2 : 0;
     want = lt ? 3 : (btn & 4) ? 1 : (btn & 8) ? 2 : 0;
     if (want && want >= v && doa3_opt_costume(ch, slot, want) >= 0) a = want;   /* 1.0.4: v 0 = DOA2U */
     if (a && a >= v) id = doa3_opt_costume(ch, slot, a);
     else if (v) {
-        uint32_t vt = MEM32(0x29C790 + ch * 4), ct = MEM32(0x29C728 + ch * 4), s, base = 0;
+        uint32_t vt = MEM32(C_DISC_VARIANTS + ch * 4), ct = MEM32(C_DISC_IDS + ch * 4), s, base = 0;
         for (s = 0; s < slot; s++) base += MEM8(vt + s);
         id = MEM8(ct + base + a);
     } else {
-        grp = MEM8(0x2FF868 + ch);
-        have = doa3_debug_unlock_read8(0x59FB16 + grp, MEM8(0x59FB16 + grp));
-        max = MEM8(0x29C70C + ch);
+        grp = MEM8(C_CHAR_GROUP + ch);
+        have = doa3_debug_unlock_read8(C_UNLOCK_COSTUMES + grp, MEM8(C_UNLOCK_COSTUMES + grp));
+        max = MEM8(C_DISC_MAX_SLOTS + ch);
         count = have < max ? have : max;
         if (slot >= count) id = (int)(0x40 + (slot - count));
     }
@@ -5330,13 +5429,11 @@ uint32_t doa3_costume_confirm_mask(uint32_t rec, uint32_t port)
             fprintf(stderr, "[SHARED] confirm refused: character %02X costume %02X is the other side's pick\n", ch, id);
             fflush(stderr);
         }
-        /* 0.1.32: a refused press plays sound 0x29, the sound the game
-         * itself plays for a press on a locked (0xFE) slot (0xCB614). */
-        if (MEM16(0x9B7C0E + port * 8) & 0xD10u) {
+        if (MEM16(C_SEL_BTNS + port * 8) & 0xD10u) {
             uint32_t sv_eax = eax, sv_ebx = ebx, sv_ecx = ecx, sv_edx = edx, sv_esi = esi, sv_edi = edi, sv_esp = esp;
             eax = 0x29;
             PUSH32(esp, 0);
-            sub_000A5610();
+            if (DOA3_IS_PAL()) { extern void eu_sub_000A5A30(void); eu_sub_000A5A30(); } else sub_000A5610();
             eax = sv_eax; ebx = sv_ebx; ecx = sv_ecx; edx = sv_edx; esi = sv_esi; edi = sv_edi; esp = sv_esp;
         }
         return 0;
@@ -5348,12 +5445,13 @@ void doa3_costume_watch(void)
 {
     static uint32_t s_last = 0xFFFFFFFFu;
     static int s_n;
-    uint32_t now = MEM8(0x59CF59u) | (MEM8(0x59CF5Au) << 8) | (MEM8(0x59CFC1u) << 16) | ((uint32_t)MEM8(0x59CFC2u) << 24);
+    uint32_t now = MEM8(C_FIGHT_REC + 1) | (MEM8(C_FIGHT_REC + 2) << 8) |
+                   (MEM8(C_FIGHT_REC + 0x69) << 16) | ((uint32_t)MEM8(C_FIGHT_REC + 0x6A) << 24);
     if (now != s_last && s_n < 100) {
         s_n++;
         fprintf(stderr, "[COSTUME] frame %u: fighting P1 character %02X costume %02X, P2 character %02X costume %02X (mode %u/%u)\n",
                 g_doa3_frames_presented, now & 0xFF, (now >> 8) & 0xFF, (now >> 16) & 0xFF, now >> 24,
-                MEM8(0x5A2858u), MEM8(0x596A33u));
+                MEM8(C_GAME_MODE), MEM8(C_SUB_MODE));
         fflush(stderr);
     }
     s_last = now;
@@ -6371,7 +6469,8 @@ void sub_001DC360(void)
     extern void d3d8_gamma_set(const unsigned char ramp[768]);
     uint32_t ramp = MEM32(esp + 8);
     if (ramp) d3d8_gamma_set((const unsigned char *)XBOX_PTR(ramp));
-    sub_001DC360_gen();
+    if (DOA3_IS_PAL()) { extern void eu_sub_001DCCA0_gen(void); eu_sub_001DCCA0_gen(); }
+    else sub_001DC360_gen();
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 
@@ -6413,14 +6512,14 @@ int doa3_ledge_throw_keep(uint32_t side)
 void sub_000B9140_gen(void);
 void sub_000B9140(void)
 {
-    sub_000B9140_gen();
+    CALL_GEN(000B9140, 000B9380);
     for (unsigned side = 0; side < 2; ++side) {
         if (!s_ledge_carry[side]) continue;
-        if (MEM16(0x59CF7A + side * 0x68) ||               /* the impact landed: */
-            MEM16(0x59CF78 + side * 0x68) < s_ledge_hp[side]) { /* sustained, or health down */
-            MEM16(0x9B2858 + side * 2) = 0;
+        if (MEM16(DOA3_VA(0x59CF7A) + side * 0x68) ||               /* the impact landed: */
+            MEM16(DOA3_VA(0x59CF78) + side * 0x68) < s_ledge_hp[side]) { /* sustained, or health down */
+            MEM16(DOA3_VA(0x9B2858) + side * 2) = 0;
             s_ledge_carry[side] = 0;
-        } else if (!MEM8(0x9B25BC + side) || MEM8(0x596A37) != 1) {
+        } else if (!MEM8(DOA3_VA(0x9B25BC) + side) || MEM8(DOA3_VA(0x596A37)) != 1) {
             s_ledge_carry[side] = 0;                       /* fall over / round over */
         }
     }
@@ -6773,7 +6872,8 @@ frame_callback:
     esi = sv_esi; edi = sv_edi; esp = sv_esp; g_seh_ebp = sv_seh;
     ecx = dev + 0x2268;
     PUSH32(esp, 0);
-    sub_001E4AA0();
+    if (DOA3_IS_PAL()) { extern void eu_sub_001E53E0(void); eu_sub_001E53E0(); }
+    else sub_001E4AA0();
     eax = sv_eax; ecx = sv_ecx; edx = sv_edx; ebx = sv_ebx;
     esi = sv_esi; edi = sv_edi; esp = sv_esp; g_seh_ebp = sv_seh;
 }
@@ -6793,7 +6893,8 @@ void sub_001E27C0(void)
             fprintf(stderr, "[PBNOGPU] frame %u: kick-off with no live GPU channel (flags %08X), not translated\n",
                     g_doa3_frames_presented, flags);
         }
-        sub_001E27C0_gen();
+        if (DOA3_IS_PAL()) { extern void eu_sub_001E3100_gen(void); eu_sub_001E3100_gen(); }
+        else sub_001E27C0_gen();
         return;
     }
     cursor = (flags & 4) ? MEM32(dev + 0x35C) : MEM32(dev);
@@ -6887,23 +6988,43 @@ void sub_001E27C0(void)
     }
     if (s_async_active) {
         /* Queue the spans, find the frame end with a header-only walk, and
-         * leave DMA_GET and the fence semaphore to the render thread. */
+         * leave DMA_GET and the fence semaphore to the render thread.
+         * Snapshot each translated span into it.shadow (as rollback.144 does
+         * for netplay async): MakeSpace (sub_001E2A89) ORs 0x80000000 onto
+         * DMA_GET before comparing against low physical ring addresses, so it
+         * never stalls on DMA_GET. Heavy stages like Dragon Hill emit >1 MB
+         * per frame and wrap the 1 MB push-buffer ring while the render thread
+         * is still reading earlier spans, overwriting them in place. */
         PbItem it;
         int flip = 0;
         memset(&it, 0, sizeof it);
         it.ring_lo = start; it.ring_hi = end + 4; it.translate = s_on;
         if (cursor >= start && cursor <= end) {
             if (s_pb4134_parsed > cursor && s_pb4134_parsed <= end) {
+                uint32_t sz = (end + 4) - s_pb4134_parsed;
                 pb4134_translate_span(s_pb4134_parsed, end + 4, 0, start, end + 4, &flip);
                 it.from = s_pb4134_parsed; it.to = end + 4;
+                if (it.translate && sz <= (8u << 20)) {
+                    it.shadow = (unsigned char *)malloc(sz);
+                    if (it.shadow) memcpy(it.shadow, (const void *)XBOX_PTR(it.from), sz);
+                }
                 pbq_push(&it);
+                it.shadow = NULL;
                 s_pb4134_parsed = start;
             }
             if (s_pb4134_parsed < start || s_pb4134_parsed > cursor)
                 s_pb4134_parsed = start;
             it.from = s_pb4134_parsed; it.to = cursor;
-            if (cursor > s_pb4134_parsed) pb4134_translate_span(s_pb4134_parsed, cursor, 0, start, end + 4, &flip);
-            else it.translate = 0;                   /* nothing new: the marks only */
+            if (cursor > s_pb4134_parsed) {
+                uint32_t sz = cursor - s_pb4134_parsed;
+                pb4134_translate_span(s_pb4134_parsed, cursor, 0, start, end + 4, &flip);
+                if (it.translate && sz <= (8u << 20)) {
+                    it.shadow = (unsigned char *)malloc(sz);
+                    if (it.shadow) memcpy(it.shadow, (const void *)XBOX_PTR(it.from), sz);
+                }
+            } else {
+                it.translate = 0;                    /* nothing new: the marks only */
+            }
             s_pb4134_parsed = cursor;
         } else it.translate = 0;
         it.marks = 1;
@@ -7094,17 +7215,19 @@ void sub_0018C9D3(void)          /* SwitchToFiber(handle), stdcall ret 4 */
 void doa3_guest_set_music_volume(int percent)
 {
     uint32_t sv_eax = eax, sv_ecx = ecx, sv_edx = edx;
-    eax = (uint32_t)percent;            /* 0xA61C0: register argument, clamps,  */
-    PUSH32(esp, 0);                     /* sets 0x2D3E9C, applies to every song */
-    sub_000A61C0();
+    eax = (uint32_t)percent;            /* 0xA61C0 (JP) / 0xA62E0 (EU): register arg */
+    PUSH32(esp, 0);
+    if (DOA3_IS_PAL()) { extern void eu_sub_000A62E0(void); eu_sub_000A62E0(); }
+    else sub_000A61C0();
     eax = sv_eax; ecx = sv_ecx; edx = sv_edx;
 }
 
 void doa3_guest_apply_sfx_voice(void)
 {
     uint32_t sv_eax = eax, sv_ecx = ecx, sv_edx = edx;
-    PUSH32(esp, 0);                     /* 0x8A3F0: reads 0x59D095/96 (boot path) */
-    sub_0008A3F0();
+    PUSH32(esp, 0);                     /* 0x8A3F0 (JP) / 0x8A530 (EU) */
+    if (DOA3_IS_PAL()) { extern void eu_sub_0008A530(void); eu_sub_0008A530(); }
+    else sub_0008A3F0();
     eax = sv_eax; ecx = sv_ecx; edx = sv_edx;
 }
 
@@ -7130,7 +7253,7 @@ void sub_001C79F0_gen(void);
 void sub_001C79F0(void)
 {
     void d2s_audio_mount(void);
-    sub_001C79F0_gen();
+    CALL_GEN(001C79F0, 001C8330);
     d2s_audio_mount();
 }
 
@@ -7193,7 +7316,7 @@ void sub_001C7920(void)
  * is fixed per lap, so both machines take the same laps; a game task that
  * checks a load once a frame (or checks several different files once each)
  * never makes a second poll of one object and is unchanged. */
-static void det_busy_wait_lap(const char *what, uint32_t obj, unsigned *frame, uint32_t *last, unsigned *polls)
+void doa3_det_busy_wait_lap(const char *what, uint32_t obj, unsigned *frame, uint32_t *last, unsigned *polls)
 {
     extern void xbox_det_frame(void);
     extern int xbox_fiber_is_primary(void);
@@ -7215,7 +7338,7 @@ void sub_00190B00(void)
     static unsigned s_frame = ~0u, s_polls; static uint32_t s_last;
     uint32_t obj = MEM32(esp + 4);
     sub_00190B00_gen();
-    if (eax != 3u) det_busy_wait_lap("partition", obj, &s_frame, &s_last, &s_polls);
+    if (eax != 3u) doa3_det_busy_wait_lap("partition", obj, &s_frame, &s_last, &s_polls);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 void sub_001907A0_gen(void);
@@ -7224,7 +7347,7 @@ void sub_001907A0(void)
     static unsigned s_frame = ~0u, s_polls; static uint32_t s_last;
     uint32_t obj = MEM32(esp + 4);
     sub_001907A0_gen();
-    if (eax != 3u) det_busy_wait_lap("file", obj, &s_frame, &s_last, &s_polls);
+    if (eax != 3u) doa3_det_busy_wait_lap("file", obj, &s_frame, &s_last, &s_polls);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 
@@ -7548,13 +7671,23 @@ static const struct {
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
     /* rollback.487: host callbacks at guest addresses (d2s.c's trampolines:
-     * the water callback slots 0x9BF5AC / 0x9BF5F0 / 0x9BB900) */
+     * water callbacks & extra-effect hooks — active on both JAPAN and EUROPE) */
     if (xbox_va - 0x10E00u < 0x100u) { void *p = d2s_guest_fn_lookup(xbox_va); if (p) return (recomp_func_t)p; }
+    if (DOA3_IS_PAL()) return NULL;
     for (size_t i = 0; i < NUM_MANUAL_FUNCS; i++) {
         if (g_manual_funcs[i].func && g_manual_funcs[i].xbox_va == xbox_va)
             return g_manual_funcs[i].func;
     }
     return NULL;
+}
+
+/* Single-EXE region dispatch: route indirect calls and fiber/thread entries to
+ * either JAPAN's or EUROPE's binary-search dispatch table. */
+recomp_func_t recomp_lookup(uint32_t xbox_va)
+{
+    extern recomp_func_t jp_recomp_lookup(uint32_t xbox_va);
+    extern recomp_func_t eu_recomp_lookup(uint32_t xbox_va);
+    return DOA3_IS_PAL() ? eu_recomp_lookup(xbox_va) : jp_recomp_lookup(xbox_va);
 }
 
 /* ── Guest-stack balance reports (gen/recomp_probes.c) ──────────────
@@ -7613,19 +7746,19 @@ static uint32_t costume_pose_proxy(uint32_t ch, uint32_t costume)
     int i; uint32_t a, slot, alt;
     if (ch > 0x18 || costume < 0x40 || costume == 0xFF) return costume;
     if (d2_lookup(ch, costume, &i, &a)) {
-        int r = pp_row(MEM8(0x2FF868 + ch), i);
+        int r = pp_row(MEM8(C_CHAR_GROUP + ch), i);
         if (r >= 0) {   /* rollback.474: a 3++ costume poses as the disc costume of the same model */
-            uint32_t px = pp_proxy(MEM8(0x2FF868 + ch), r, a);
+            uint32_t px = pp_proxy(MEM8(C_CHAR_GROUP + ch), r, a);
             return px != 0xFF ? px : costume;
         }
         if (ch == 0x05) {
-            int num = doa2u_number(MEM8(0x2FF868 + ch), i);
+            int num = doa2u_number(MEM8(C_CHAR_GROUP + ch), i);
             return (num >= 0 && num <= 3) || num == 7 ? 0x00 : 0x06;
         }
         return costume;
     }
     if (doa3_opt_lookup(ch, costume, &slot, &alt) && slot < disc_slot_count(ch)) {
-        uint32_t vt = MEM32(0x29C790 + ch * 4), ct = MEM32(0x29C728 + ch * 4), s, base = 0;
+        uint32_t vt = MEM32(C_DISC_VARIANTS + ch * 4), ct = MEM32(C_DISC_IDS + ch * 4), s, base = 0;
         if (!vt || !ct) return costume;
         for (s = 0; s < slot; s++) base += MEM8(vt + s);
         return MEM8(ct + base);
@@ -7638,7 +7771,7 @@ static int pp_no_sword(uint32_t ch, uint32_t costume)
 {
     int i, r; uint32_t a, grp;
     if (ch > 0x18 || costume < 0x40 || costume == 0xFF || !d2_lookup(ch, costume, &i, &a)) return 0;
-    grp = MEM8(0x2FF868 + ch);
+    grp = MEM8(C_CHAR_GROUP + ch);
     r = pp_row(grp, i);
     return r >= 0 && r < DOA2U_PER_GRP && a < 4 && s_pp_nosword[grp][r][a];
 }
@@ -7647,11 +7780,12 @@ static int pp_no_sword(uint32_t ch, uint32_t costume)
 void sub_000B37C0_gen(void);
 void sub_000B37C0(void)
 {
-    uint8_t c0 = MEM8(0x59CF5A), c1 = MEM8(0x59CFC2);
-    MEM8(0x59CF5A) = (uint8_t)costume_pose_proxy(MEM8(0x59CF59), c0);
-    MEM8(0x59CFC2) = (uint8_t)costume_pose_proxy(MEM8(0x59CFC1), c1);
-    sub_000B37C0_gen();
-    MEM8(0x59CF5A) = c0; MEM8(0x59CFC2) = c1;
+    uint8_t c0 = MEM8(C_FIGHT_REC + 2), c1 = MEM8(C_FIGHT_REC + 0x6A);
+    MEM8(C_FIGHT_REC + 2) = (uint8_t)costume_pose_proxy(MEM8(C_FIGHT_REC + 1), c0);
+    MEM8(C_FIGHT_REC + 0x6A) = (uint8_t)costume_pose_proxy(MEM8(C_FIGHT_REC + 0x69), c1);
+    if (DOA3_IS_PAL()) { extern void eu_sub_000B3A00_gen(void); eu_sub_000B3A00_gen(); }
+    else sub_000B37C0_gen();
+    MEM8(C_FIGHT_REC + 2) = c0; MEM8(C_FIGHT_REC + 0x6A) = c1;
 }
 /* 0xB3950 (the pose for side 0x5A25FE): Kasumi's sword check (0xB3A99) done
  * again after it for a DOA2U costume without a sword: index 2 (B1) becomes
@@ -7659,24 +7793,25 @@ void sub_000B37C0(void)
 void sub_000B3950_gen(void);
 void sub_000B3950(void)
 {
-    uint32_t side = MEM8(0x5A25FE), rec;
+    uint32_t side = MEM8(C_POSE_SIDE), rec;
     uint8_t last;
     if (side > 1) side = 0;
-    rec = 0x59CF58 + side * 0x68;
-    last = MEM8(0x9B25A8 + side);
-    sub_000B3950_gen();
-    if (MEM8(rec + 1) == 0x05 && MEM8(rec + 2) >= 0x40 && MEM8(0x9B25A8 + side) == 2 &&
-        MEM16(0x9B26D4 + side * 2) == MEM16(0x2CC3A0 + 4) &&
+    rec = C_FIGHT_REC + side * 0x68;
+    last = MEM8(C_POSE_LAST + side);
+    if (DOA3_IS_PAL()) { extern void eu_sub_000B3B90_gen(void); eu_sub_000B3B90_gen(); }
+    else sub_000B3950_gen();
+    if (MEM8(rec + 1) == 0x05 && MEM8(rec + 2) >= 0x40 && MEM8(C_POSE_LAST + side) == 2 &&
+        MEM16(C_POSE_MOVE + side * 2) == MEM16(C_KAS_POSE_TBL + 4) &&
         (costume_pose_proxy(0x05, MEM8(rec + 2)) == 0x06 || pp_no_sword(0x05, MEM8(rec + 2)))) {
         uint32_t k = last == 0 ? 1 : 0;
-        MEM16(0x9B26D4 + side * 2) = MEM16(0x2CC3A0 + k * 2);
-        MEM8(0x9B25A8 + side) = (uint8_t)k;
+        MEM16(C_POSE_MOVE + side * 2) = MEM16(C_KAS_POSE_TBL + k * 2);
+        MEM8(C_POSE_LAST + side) = (uint8_t)k;
         {
             static int s_log;
             if (s_log < 8) {
                 s_log++;
                 fprintf(stderr, "[POSE] Kasumi costume %02X has no sword: pose %u (move %02X) for B1\n",
-                        MEM8(rec + 2), k, MEM16(0x9B26D4 + side * 2));
+                        MEM8(rec + 2), k, MEM16(C_POSE_MOVE + side * 2));
                 fflush(stderr);
             }
         }
@@ -7699,7 +7834,7 @@ void sub_000CB310(void)
     extern unsigned g_doa3_frames_presented;
     s_sel_state = ebx;
     s_sel_frame = g_doa3_frames_presented;
-    sub_000CB310_gen();
+    CALL_GEN(000CB310, 000CB3B0);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* -2: not on Character Select (no step in the last few frames); -1: no
@@ -7712,7 +7847,7 @@ int doa3_select_slot_port(int slot)
     if (slot < 0 || slot > 3) return -1;
     for (p = 0; p < 4; p++) {
         uint32_t rec = st + 0x10 + p * 0x38;
-        if (!(MEM32(0x73C8C8) & (1u << p)) || !MEM8(rec + 0x13)) continue;
+        if (!(MEM32(DOA3_VA(0x73C8C8)) & (1u << p)) || !MEM8(rec + 0x13)) continue;
         if (MEM8(rec + 0x1A) == (uint32_t)slot) return (int)p;
     }
     return slot >= 2 ? doa3_select_slot_port(slot - 2) : -1;
@@ -7721,12 +7856,12 @@ int doa3_select_slot_port(int slot)
 int doa3_select_is_tag(void)
 {
     int s;
-    if (MEM8(0xC59866)) return 1;
+    if (MEM8(DOA3_VA(0xC59866))) return 1;
     for (s = 2; s < 4; s++) {
         uint32_t st = s_sel_state, p;
         if (!st) return 0;
         for (p = 0; p < 4; p++)
-            if ((MEM32(0x73C8C8) & (1u << p)) && MEM8(st + 0x10 + p * 0x38 + 0x13) &&
+            if ((MEM32(DOA3_VA(0x73C8C8)) & (1u << p)) && MEM8(st + 0x10 + p * 0x38 + 0x13) &&
                 MEM8(st + 0x10 + p * 0x38 + 0x1A) == (uint32_t)s) return 1;
     }
     return 0;
@@ -7737,7 +7872,7 @@ int doa3_select_is_tag(void)
 void sub_00083510_gen(void);
 void sub_00083510(void)
 {
-    sub_00083510_gen();
+    CALL_GEN(00083510, 000833D0);
     d2s_vault_boot();
     d2s_tumble_boot();
 }
@@ -7748,29 +7883,29 @@ void sub_000AE660(void)
 {
     uint32_t e;
     if (d2s_vault_entry(LO16(eax), &e) || d2s_tumble_entry(LO16(eax), &e)) { eax = e; esp += 4; return; }
-    sub_000AE660_gen();
+    CALL_GEN(000AE660, 000AE8A0);
 }
 void sub_000B12A0_gen(void);
 void sub_000B12A0(void)
 {
     uint32_t e;
     if (d2s_vault_entry(LO16(eax), &e) || d2s_tumble_entry(LO16(eax), &e)) { eax = e; esp += 4; return; }
-    sub_000B12A0_gen();
+    CALL_GEN(000B12A0, 000B14E0);
 }
 /* 2026-12-24, DOA2U's stair tumble (d2s_tumble.c has the rules): */
 /* the landing handler (the fighter on the stack) */
 void sub_000AB540_gen(void);
 void sub_000AB540(void)
 {
-    if (MEM32(esp + 4u) < 2u && d2s_tumble_landing(MEM32(esp + 4u))) { sub_000AB490(); return; }   /* its tail */
-    sub_000AB540_gen();
+    if (MEM32(esp + 4u) < 2u && d2s_tumble_landing(MEM32(esp + 4u))) { CALL_SUB(000AB490, 000AB5D0); return; }   /* its tail */
+    CALL_GEN(000AB540, 000AB680);
 }
 /* ResolveEndStateMove (EDI the fighter; AX the kind, 1 a common move) */
 void sub_000ABF50_gen(void);
 void sub_000ABF50(void)
 {
     if (edi < 2u && d2s_tumble_next(edi)) { SET_LO16(eax, 1); esp += 4; }
-    else sub_000ABF50_gen();
+    else CALL_GEN(000ABF50, 000AC090);
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* the step in the air (ESI the fighter) */
@@ -7779,11 +7914,11 @@ void sub_000A2800(void)
 {
     uint32_t f = esi;
     int land = f < 2u && d2s_tumble_lands(f);
-    sub_000A2800_gen();
-    if (land && MEM8(0x59CF58u + f * 0x68u + 0x50u) == 1u) {   /* DOA3's own rule left it in the air */
+    CALL_GEN(000A2800, 000A2950);
+    if (land && MEM8(DOA3_VA(0x59CF58u) + f * 0x68u + 0x50u) == 1u) {   /* DOA3's own rule left it in the air */
         uint32_t r[3] = { eax, ecx, edx };
         ecx = f;
-        PUSH32(esp, 0); sub_000A2AA0();
+        PUSH32(esp, 0); CALL_SUB(000A2AA0, 000A2BF0);
         eax = r[0]; ecx = r[1]; edx = r[2];
     }
     if (g_fib_slice_due) xbox_fiber_timeslice();
@@ -7796,7 +7931,7 @@ void sub_000AE290(void)
     int t = f < 2u ? d2s_tumble_damage(f) : 0;
     if (t == 2) { SET_LO16(eax, d2s_tumble_cap(f, 1u)); esp += 4; }
     else {
-        sub_000AE290_gen();
+        CALL_GEN(000AE290, 000AE4D0);
         if (t) SET_LO16(eax, d2s_tumble_cap(f, LO16(eax)));
     }
     if (g_fib_slice_due) xbox_fiber_timeslice();
@@ -7807,9 +7942,9 @@ void sub_000B5090(void)
 {
     int stair = d2s_tumble_ready() && d2s_stair_now(), f;
     uint8_t was[2];
-    was[0] = MEM8(0x59CFB4u); was[1] = MEM8(0x59D01Cu);
-    sub_000B5090_gen();
-    for (f = 0; f < 2; f++) if (was[f] && (stair || d2s_tumbling(f ^ 1))) MEM8(0x59CFB4u + (uint32_t)f * 0x68u) = was[f];
+    was[0] = MEM8(DOA3_VA(0x59CFB4u)); was[1] = MEM8(DOA3_VA(0x59D01Cu));
+    CALL_GEN(000B5090, 000B52D0);
+    for (f = 0; f < 2; f++) if (was[f] && (stair || d2s_tumbling(f ^ 1))) MEM8(DOA3_VA(0x59CFB4u) + (uint32_t)f * 0x68u) = was[f];
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* the body's tilt to the ground (EBX the fighter): none in a tumble, as in
@@ -7819,11 +7954,11 @@ void sub_00098180(void)
 {
     uint32_t f = ebx;
     uint8_t was;
-    if (f > 1u || !d2s_tumbling((int)f)) { sub_00098180_gen(); return; }
-    was = MEM8(0x9B26BCu + f);
-    MEM8(0x9B26BCu + f) = 1;
-    sub_00098180_gen();
-    MEM8(0x9B26BCu + f) = was;
+    if (f > 1u || !d2s_tumbling((int)f)) { CALL_GEN(00098180, 00098290); return; }
+    was = MEM8(DOA3_VA(0x9B26BCu) + f);
+    MEM8(DOA3_VA(0x9B26BCu) + f) = 1;
+    CALL_GEN(00098180, 00098290);
+    MEM8(DOA3_VA(0x9B26BCu) + f) = was;
 }
 
 /* 2026-12-20: the imported stages in DOA3's random picks (d2s.c "the
@@ -7834,21 +7969,21 @@ void sub_0007E290_gen(void);
 void sub_0007E290(void)
 {
     if (d2s_random_fill(MEM32(esp + 4u), MEM8(esp + 8u))) { esp += 4; return; }
-    sub_0007E290_gen();
+    CALL_GEN(0007E290, 0007E150);
 }
 static int s_reroll_count = -1;
 void sub_0007E0F0_gen(void);
 void sub_0007E0F0(void)
 {
     s_reroll_count = (int)eax;
-    sub_0007E0F0_gen();
+    CALL_GEN(0007E0F0, 0007DFB0);
 }
 void sub_00077DC0_gen(void);
 void sub_00077DC0(void)
 {
     uint32_t st;
     s_reroll_count = -1;
-    sub_00077DC0_gen();
+    CALL_GEN(00077DC0, 00077C70);
     if (s_reroll_count > 0 && d2s_random_rematch((uint32_t)s_reroll_count, &st)) SET_LO8(eax, (uint8_t)st);
     s_reroll_count = -1;
 }

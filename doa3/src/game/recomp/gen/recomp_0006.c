@@ -122289,7 +122289,7 @@ loc_00180F95: ;
  * CC: cdecl, 0 params, returns int_or_void
  * Frame: fpo_leaf
  */
-void sub_00180FA0(void)
+void sub_00180FA0_gen(void)
 {
     uint32_t _fs0 = 0, _fs1 = 0; /* flag operands kept for a later jcc */
     uint32_t ebp = g_seh_ebp;

@@ -20,13 +20,13 @@
 #include "gen/recomp_funcs.h"
 #include "d2s_fx.h"
 
-#define W_HEIGHT_CB 0x9BF5ACu
-#define W_LOW_CB    0x9BF5F0u
-#define W_FLOOR_CB  0x9BB900u
-#define W_RINGS     0x9BB908u   /* 12 x {float h[60], tail, head}: DOA2U 0x27D840's bone heights */
-#define W_BONE_IDS  0x299D84u   /* 6 bone ids (bytes) */
-#define W_BONES     0x596AE4u   /* fighter 0's bone positions' y, 0x20 a bone; fighter 1 + 0x1E0 */
-#define W_FROZEN    0x596AA5u   /* the frame is held: nothing moves */
+#define W_HEIGHT_CB D2S_VA(0x9BF5ACu)
+#define W_LOW_CB    D2S_VA(0x9BF5F0u)
+#define W_FLOOR_CB  D2S_VA(0x9BB900u)
+#define W_RINGS     D2S_VA(0x9BB908u)   /* 12 x {float h[60], tail, head}: DOA2U 0x27D840's bone heights */
+#define W_BONE_IDS  D2S_VA(0x299D84u)   /* 6 bone ids (bytes) */
+#define W_BONES     D2S_VA(0x596AE4u)   /* fighter 0's bone positions' y, 0x20 a bone; fighter 1 + 0x1E0 */
+#define W_FROZEN    D2S_VA(0x596AA5u)   /* the frame is held: nothing moves */
 
 static int s_water_owner = -1;
 int d2s_fx_water_mine(int stage) { return stage >= 0 && s_water_owner == stage && d2s_current() == stage; }
@@ -52,14 +52,14 @@ void d2s_fx_water_init(uint32_t height_va, uint32_t low_va, uint32_t floor_va)
 void d2s_fx_water_reset(void)
 {
     uint32_t i, p;
-    MEM32(0x9BB8F8) = 0xFFFFFFFFu;
-    for (i = 0; i < 0x18; i++) MEM16(0x9BB60Au + i * 0x1Cu) = 0;
-    for (p = 0x9BC4B0u; p > 0x9BC4ABu; p -= 4u) { MEM32(p + 8u) = 0; MEM32(p) = 0; }
-    MEM32(0x9BB5F0) = 0xFFFFFFFFu;
-    for (i = 0; i < 8; i++) { MEM16(0x9BB4A4u + i * 0x28u) = 0; MEM32(0x9BB4B4u + i * 0x28u) = 0x3F800000u; }
+    MEM32(D2S_VA(0x9BB8F8)) = 0xFFFFFFFFu;
+    for (i = 0; i < 0x18; i++) MEM16(D2S_VA(0x9BB60Au) + i * 0x1Cu) = 0;
+    for (p = D2S_VA(0x9BC4B0u); p > D2S_VA(0x9BC4ABu); p -= 4u) { MEM32(p + 8u) = 0; MEM32(p) = 0; }
+    MEM32(D2S_VA(0x9BB5F0)) = 0xFFFFFFFFu;
+    for (i = 0; i < 8; i++) { MEM16(D2S_VA(0x9BB4A4u) + i * 0x28u) = 0; MEM32(D2S_VA(0x9BB4B4u) + i * 0x28u) = 0x3F800000u; }
     PUSH32(esp, 0); sub_000E62F0();
-    MEM32(0x9BF5A8) = 0xFFFFFFFFu;
-    for (i = 0; i < 0x18; i++) { MEM8(0x9BF0F0u + i * 0x30u + 6u) = 0; MEM32(0x9BF0F0u + i * 0x30u) = 0; }
+    MEM32(D2S_VA(0x9BF5A8)) = 0xFFFFFFFFu;
+    for (i = 0; i < 0x18; i++) { MEM8(D2S_VA(0x9BF0F0u) + i * 0x30u + 6u) = 0; MEM32(D2S_VA(0x9BF0F0u) + i * 0x30u) = 0; }
 }
 
 /* a live frame, Beach's (0xEA7B0): the bone heights' rings (DOA2U's

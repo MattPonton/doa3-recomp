@@ -1,0 +1,176 @@
+# Guest functions replaced by hand-written code in src/game/recomp/recomp_manual.c
+# and src/game/recomp/recomp_dsound.c for DOA3 EUROPE (3.2, PAL 1.01).
+# (tools.recomp.apply_overrides renames the generated body to sub_X_gen).
+
+# Camera / Photo Mode / Widescreen
+0x00029E00  Camera activation: optional host free camera + widescreen through native view/projection setup
+0x0006BD40  Omega/Genra defeat GPU delay loop (1M blend-state writes -> 1 write + 3-vblank pace)
+
+# Costumes (TDATA expansion, 3++ costumes, DOA2U costumes, Character Select scroll, Story, win poses)
+0x00011980  Input fiber start: costume watch
+0x00086BF0  TDATA boot scan: allocate expanded tables and visit DOA2U/3++ groups
+0x00086D40  TDATA scan filename: parse .x/.y/.l storage options
+0x00086DE0  TDATA scan commit group: place DOA2U, 3++, storage costumes and alternates
+0x000CCA20  Character Select random picker depth guard
+0x000CD910  Map (character, slot, alternate) -> costume id (storage/DOA2U/3++ + random extras)
+0x000CD860  Costume slot count > 9 and scroll window
+0x000D1880  Character Select costume list scroll window draw
+0x0006DCA0  Menu sprite descriptor draw: two-digit COS.10..COS.99 labels
+0x000CD1B0  Confirm button option (X/Y/L) for storage/DOA2U/3++ alternates
+0x000CD9A0  Reverse map costume id -> (slot, option)
+0x000CCD10  Duplicate costume highlight check (Same costume, different option)
+0x000769B0  CPU opponent costume picker (Time Attack / Survival)
+0x0007DCA0  Story outfit easter egg filter for non-disc costumes
+0x000B3A00  Intro/win pose condition check (Hitomi gi / 3++ costume proxy)
+0x000B3B90  Win pose picker (Kasumi no-sword check for DOA2U/3++ costumes)
+
+# DOA2U CAT / cloth / fur / limb-frame / Gen Fu hat / Zack taunt fixes
+0x000456F0  CAT section-B loader (OVF1/XTB1 overflow & cutscene prop fixup)
+0x0003B0F0  Cloth setup (XTB2 cutscene props, OVF2 chains past 40, type-12/0x11 fx setup)
+0x0003B820  Cloth update (run OVF2 overflow chains)
+0x00041D90  Cloth effect slot update (DOA2U type-12 flipbook & type-0x11 pauldron)
+0x00043780  Type-3 cloth draw (DOA2U mode 4 fur pom-poms)
+0x0003DE60  Type-2 cloth grid vertices (DOA2U turned skirt offsets)
+0x00043CA0  Type-5 jiggle vertex write (DOA2U limb-frame rotation)
+0x0001E080  Gen Fu hat-toss move condition for DOA2U hat costumes
+0x00040E50  Gen Fu hat record for DOA2U hat costumes
+0x0004A160  Zack taunt particle costume check for DOA2U costumes
+
+# D3D8 (XDK 4134, +0x940 from JAPAN)
+0x001E3100  CDevice::KickOff (D3D 4134): translate the push buffer, report the GPU caught up
+0x001DD220  D3DDevice_SetRenderTarget: record offscreen (render-to-texture) surfaces for the translator
+0x001DCCA0  D3DDevice_SetGammaRamp: hands the ramp to the present blit (Regulator: gamma, brightness, contrast)
+
+# XAPI Fibers (+0x970 from JAPAN)
+0x0018D2A4  XAPI CreateFiber  -> host coroutine (xbox_fiber.c)
+0x0018D330  XAPI DeleteFiber
+0x0018D343  XAPI SwitchToFiber
+
+# CRT memmove (+0x970 from JAPAN)
+0x001B7D40  CRT memmove -> native (jump-table tail the lifter cannot follow)
+0x001B8620  CRT memmove (second copy) -> native
+
+# CRI / Sofdec / Audio Threads
+0x000A5DB0  DSOUND effects-image download -> success; its failure skipped the CRI setup
+0x0019ACA0  CRI message sink: log the text
+0x0019ACF0  CRI formatted-error sink: logged
+0x00193020  CRI idle/watchdog thread: yield each lap
+0x001926D0  CRI file server tick: counted for the watchdog
+0x0019E5A0  ADX stereo decoder: argument trace (writes past guest RAM)
+0x0019F3A0  Sofdec frame copy + CSC: show the converted movie frame
+0x002103A0  MPV I-picture macroblock loop: skipped while the host decodes movie pictures
+0x00210C60  MPV P-picture macroblock loop: as 0x2103A0
+0x002107A0  MPV B-picture macroblock loop: as 0x2103A0
+0x00191470  AFS partition status poll: virtual vblank per busy-wait lap
+0x00191110  ADXF file status poll: virtual vblank per busy-wait lap
+0x00192740  ADXT_StartAfs: streamer mode BGM tracking
+0x001C8260  Streamed voice requests: suppress intermediate Survival KO/Fight
+0x00020CA0  SaveGame: never store streamer mode's temporary music level of 0
+0x000A4930  Movie start: streamer mode mutes the credits movie (mv_st.sfd)
+
+# XInput / Pads (XPP, +0x940 from JAPAN)
+0x00211EBD  XAPI XGetDevices -> host pads
+0x00211EDF  XAPI XGetDeviceChanges -> host pad changes
+0x00212163  XAPI XInputOpen -> fake handle
+0x002121D8  XAPI XInputClose
+0x002121E4  XAPI XInputGetCapabilities -> gamepad
+0x002123D6  XAPI XInputGetState -> host pad
+0x00212447  XAPI XInputSetState (rumble) -> host motors, synchronous completion
+
+# DirectSound (DSOUND, +0x940 from JAPAN -> src/game/recomp/recomp_dsound.c)
+0x001F37A5  DirectSoundCreate -> high-level DirectSound on OpenAL Soft
+0x001F2841  DirectSoundDoWork (no-op)
+0x001F1D05  DirectSoundUseFullHRTF (no-op)
+0x001F35EB  IDirectSound_CreateSoundBuffer
+0x001F2686  IDirectSound_GetSpeakerConfig -> stereo
+0x001F26A2  IDirectSound_DownloadEffectsImage -> success
+0x001F3367  IDirectSound_SetI3DL2Listener
+0x001F32FD  IDirectSound_SetPosition (listener)
+0x001F3332  IDirectSound_SetVelocity (listener)
+0x001F2D0C  IDirectSound_CommitDeferredSettings
+0x001F1CEF  IDirectSoundBuffer_Release
+0x001F3387  IDirectSoundBuffer_SetBufferData
+0x001F2799  IDirectSoundBuffer_SetLoopRegion
+0x001F2739  IDirectSoundBuffer_Play
+0x001F275D  IDirectSoundBuffer_Stop
+0x001F2775  IDirectSoundBuffer_StopEx
+0x001F27B9  IDirectSoundBuffer_GetStatus
+0x001F27D5  IDirectSoundBuffer_GetCurrentPosition
+0x001F27F5  IDirectSoundBuffer_SetCurrentPosition
+0x001F2811  IDirectSoundBuffer_Lock
+0x001F26C9  IDirectSoundBuffer_SetVolume
+0x001F26E5  IDirectSoundBuffer_SetHeadroom
+0x001F2D24  IDirectSoundBuffer_SetFrequency
+0x001F2701  IDirectSoundBuffer_SetMixBins
+0x001F271D  IDirectSoundBuffer_SetMixBinVolumes
+0x001F2D40  IDirectSoundBuffer_SetMinDistance
+0x001F2D64  IDirectSoundBuffer_SetPosition
+0x001F2D99  IDirectSoundBuffer_SetVelocity
+
+# DOA2U stages & Sparring hooks (Phase B)
+0x00012B60  # training_input_end (JP 0x00012B60)
+0x00016860  # training_stagger_cpu (JP 0x00016840)
+0x00189E10  # training_reset (JP 0x001894B0)
+0x00021D00  # d2s_fall_camera (stage transition camera) (JP 0x00021DD0)
+0x00051130  # d2s_shadow (fighter shadow opacity/light) (JP 0x00051150)
+0x00051770  # d2s_deform_surface (deformable snow shadow plane) (JP 0x00051790)
+0x00076D00  # d2s_test_fight_list (StoryModeInit) (JP 0x00076E50)
+0x00077240  # d2s_random_tag_list (SetupTagBattleFights) (JP 0x00077390)
+0x00077580  # d2s_random_tag_list (SetupTimeAttackTagFights) (JP 0x000776D0)
+0x00077920  # d2s_test_fight_list (SetupSurvivalFights) (JP 0x00077A70)
+0x00077C70  # d2s_random_rematch (GetNextFightStage) (JP 0x00077DC0)
+0x0007DFB0  # PickRandomIndexNoRepeat (rematch re-roll count) (JP 0x0007E0F0)
+0x0007E150  # d2s_random_fill (FillStageListFromPool) (JP 0x0007E290)
+0x0007F060  # combat_debug_capture (collision pass) (JP 0x0007F1A0)
+0x000833D0  # d2s_vault_boot + d2s_tumble_boot (JP 0x00083510)
+0x00085D30  # d2s_load_file (LoadFile stage sound banks) (JP 0x00085C40)
+0x00098290  # d2s_tumbling (body tilt to ground) (JP 0x00098180)
+0x00099B90  # d2s_body_fall (PlayBodyFallSoundEffect) (JP 0x00099A40)
+0x00099C80  # d2s_footstep (PlayFootstepSE) (JP 0x00099B30)
+0x00099E50  # d2s_replay_load (ReplayPlayFrame) (JP 0x00099D00)
+0x000A2050  # d2s_landing (PredictStageFallLanding) (JP 0x000A1F00)
+0x000A2950  # d2s_tumble_lands (air step) (JP 0x000A2800)
+0x000A2C40  # InitStageTransitionJump (Koku An / vy scale) (JP 0x000A2AF0)
+0x000A70C0  # d2s_tumble_jump (transition partner jump) (JP 0x000A6F80)
+0x000A78F0  # d2s_pass_through (DetectStageFall) (JP 0x000A77B0)
+0x000A7AD0  # StartWallSplatReactions (vault/stair/Koku An) (JP 0x000A7990)
+0x000A8650  # ApplyStageTierSwitch (tiers/Koku An/stair) (JP 0x000A8510)
+0x000AB680  # d2s_tumble_landing (landing handler) (JP 0x000AB540)
+0x000ABC20  # IsStageFallOverWallAllowed / danger group (JP 0x000ABAE0)
+0x000ABC80  # Wall-throw fall-over stage approval (JP 0x000ABB40)
+0x000AC090  # d2s_tumble_next (ResolveEndStateMove) (JP 0x000ABF50)
+0x000AE4D0  # d2s_tumble_damage (GetMoveDamage) (JP 0x000AE290)
+0x000AE8A0  # d2s_vault_entry / d2s_tumble_entry (JP 0x000AE660)
+0x000B14E0  # d2s_vault_entry / d2s_tumble_entry #2 (JP 0x000B12A0)
+0x000B52D0  # d2s_stair_now combo carry (JP 0x000B5090)
+0x000B73C0  # combat_debug_contact_begin/end (JP 0x000B7180)
+0x000B9380  # ledge carry flag clear (JP 0x000B9140)
+0x000B9BC0  # combat_debug_logic_tick + training_fight_tick (JP 0x000B9980)
+0x000BC770  # d2s_stage_lights (LoadStageLights) (JP 0x000BC530)
+0x000BC8C0  # d2s_fighter_lights (LoadFighterLights) (JP 0x000BC680)
+0x000BDA70  # d2s_stage_fog (SetStageFog) (JP 0x000BD830)
+0x000CB3B0  # Character Select slot state tracker (JP 0x000CB310)
+0x000CD6C0  # d2s_stage_list (Stage Select list builder) (JP 0x000CD620)
+0x000CD800  # d2s_variant_can_step left (JP 0x000CD760)
+0x000CD830  # d2s_variant_can_step right (JP 0x000CD790)
+0x000D3650  # d2s_select_variant_take_pending (JP 0x000D3590)
+0x000D6660  # Random stage default cursor restore (JP 0x000D65A0)
+0x000D7720  # d2s_stage_list_refresh (Stage Select enter) (JP 0x000D7660)
+0x000D8470  # d2s_select_variant_arrows (JP 0x000D83B0)
+0x000D8530  # d2s_stage_list_row (cursor keep) (JP 0x000D8470)
+0x000DBAD0  # d2s_after_floor (SetupFloorAndWalls) (JP 0x000DBA40)
+0x000DBEB0  # d2s_height (Ground::SampleHeight) (JP 0x000DBE20)
+0x000DC860  # QueryNearestWallForBoundary (DOA2U cam walls) (JP 0x000DC7D0)
+0x000DCD30  # FindStagePropTarget (turned props aim) (JP 0x000DCCA0)
+0x000DCF60  # Turned props collider / wall type 0x18 (JP 0x000DCED0)
+0x000DDE80  # Hit prop wall type 0x18 (JP 0x000DDDF0)
+0x000E8220  # d2s_stage_work_reset (StageWorkReset) (JP 0x000E8290)
+0x000E8520  # d2s_draw_current (DrawCurrentStage) (JP 0x000E8590)
+0x000E8A00  # d2s_stage_loaded (HandleStageDataLoaded) (JP 0x000E8A70)
+0x000E8D50  # d2s_prop_count (JP 0x000E8DC0)
+0x000E8DF0  # d2s_prop_collider + combat_debug_hazard_object (JP 0x000E8E60)
+0x000E8EF0  # d2s_prop_disabled + combat_debug_hazard_disabled (JP 0x000E8F60)
+0x000E8F60  # d2s_prop_impact (JP 0x000E8FD0)
+0x0017ECF0  # d2s_tex_type_2u (DOA2U texture stage ops) (JP 0x0017E410)
+0x00181010  # yoz_fx_flush + d2s_late (opaque list end) (JP 0x00180730)
+0x001C8330  # d2s_audio_mount (CRI AFS partitions 4 & 5) (JP 0x001C79F0)

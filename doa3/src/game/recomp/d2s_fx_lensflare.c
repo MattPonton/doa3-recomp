@@ -24,11 +24,11 @@ unsigned d3d8_occlusion_result(unsigned id, unsigned *seq);   /* d3d8_post_glow.
 #define RS_BLEND_COL 0x4034Cu
 #define RS_CMASK     0x40358u
 #define RS_ZWRITE    0x4035Cu
-#define C_BLEND_ON   0x1EB05Cu   /* DOA3's render-state caches (DOA2U's 0x3552xx + 0x16A2F0 less) */
-#define C_ZWRITE     0x1EB070u
-#define C_CMASK      0x1EB07Cu
-#define C_BLEND_COL  0x1EB09Cu
-#define C_STENCIL_ON 0x1EB164u
+#define C_BLEND_ON   D2S_VA(0x1EB05Cu)   /* DOA3's render-state caches (DOA2U's 0x3552xx + 0x16A2F0 less) */
+#define C_ZWRITE     D2S_VA(0x1EB070u)
+#define C_CMASK      D2S_VA(0x1EB07Cu)
+#define C_BLEND_COL  D2S_VA(0x1EB09Cu)
+#define C_STENCIL_ON D2S_VA(0x1EB164u)
 #define FLARE_TRIES  8           /* a test the host never ran (a hidden frame) is given up */
 
 #define MAT_FIRST(o) ((o) + 0x60u)
@@ -303,5 +303,5 @@ void d2s_fx_glow_rect(float threshold, float tfactor, unsigned div, const int32_
 
 /* FUN_00281B00: the next frame's clear colour. DOA3 has the same: its main
  * loop clears with 0xA48CE0 (0xA6477) and zeroes it after (0xA6492) */
-#define A_NEXT_CLEAR 0xA48CE0u
+#define A_NEXT_CLEAR D2S_VA(0xA48CE0u)
 void d2s_fx_screen_flash(uint32_t argb) { MEM32(A_NEXT_CLEAR) = argb; }

@@ -41,6 +41,11 @@ extern "C" {
 /* Both archives are in HDD\\D with the right sizes (checked at import by
  * hash; at boot by size). */
 int doa2u_imported(void);
+/* [Content] Costumes2U in doa3_settings.ini (default 1). */
+int doa2u_costumes_enabled(void);
+void doa2u_costumes_set_enabled(int on);
+/* Imported on disk AND enabled in settings. */
+int doa2u_active(void);
 /* Deletes the imported datahdd2.afs and datadvd.afs from HDD\D (Game menu,
  * "Remove costumes"). 1 on success (a file already gone counts); 0 with the
  * reason in err. Costumes converted this session stay until the restart. */

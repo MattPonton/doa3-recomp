@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "doa3_version.h"
+#include "video_settings.h"
 
 /* kernel.h (kept out: this file is host-only) */
 typedef const unsigned char *(*xbox_vfile_provider)(const char *xbox_path, uint32_t *size);
@@ -327,6 +328,29 @@ static int file_has_size(const char *name, uint32_t size)
 int doa2u_imported(void)
 {
     return file_has_size(DOA2U_HDD2_NAME, DOA2U_HDD2_SIZE) && file_has_size(DOA2U_DVD_NAME, DOA2U_DVD_SIZE);
+}
+static volatile LONG g_d2cos_loaded;
+static volatile LONG g_d2cos_on = 1;
+static void d2cos_load_enabled(void)
+{
+    if (g_d2cos_loaded) return;
+    g_d2cos_on = GetPrivateProfileIntA("Content", "Costumes2U", 1, doa3_settings_ini_path()) != 0;
+    g_d2cos_loaded = 1;
+}
+int doa2u_costumes_enabled(void)
+{
+    d2cos_load_enabled();
+    return g_d2cos_on != 0;
+}
+void doa2u_costumes_set_enabled(int on)
+{
+    d2cos_load_enabled();
+    g_d2cos_on = on ? 1 : 0;
+    WritePrivateProfileStringA("Content", "Costumes2U", g_d2cos_on ? "1" : "0", doa3_settings_ini_path());
+}
+int doa2u_active(void)
+{
+    return doa2u_imported() && doa2u_costumes_enabled();
 }
 int doa2u_remove(char *err, size_t errlen)
 {

@@ -34,15 +34,15 @@
 #include "aquarium.h"
 
 #define TAG "[AQUARIUM]"
-#define A_STAGE_BANK_INDEX   0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES         0x5A0D70u   /* per slot {xpr, dat, ?} buffers */
-#define A_WORLD_MATRIX       0x5964B0u
-#define A_PAUSED             0x5A27A0u
-#define A_TGT_X   0x5A26C4u
-#define A_TGT_Y   0x591F58u
-#define A_TGT_Z   0x5964F4u
-#define A_GAME_MODE 0x5A2858u   /* 0 attract, 1 menus (the Stage Select reel), 2+ modes */
-#define A_TAG_MODE  0xC59866u   /* IsTagMode: DOA2U's IsTagBattle 0x87D49D */
+#define A_STAGE_BANK_INDEX   D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES         D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} buffers */
+#define A_WORLD_MATRIX       D2S_VA(0x5964B0u)
+#define A_PAUSED             D2S_VA(0x5A27A0u)
+#define A_TGT_X   D2S_VA(0x5A26C4u)
+#define A_TGT_Y   D2S_VA(0x591F58u)
+#define A_TGT_Z   D2S_VA(0x5964F4u)
+#define A_GAME_MODE D2S_VA(0x5A2858u)   /* 0 attract, 1 menus (the Stage Select reel), 2+ modes */
+#define A_TAG_MODE  D2S_VA(0xC59866u)   /* IsTagMode: DOA2U's IsTagBattle 0x87D49D */
 /* DOA3's Player records 2 / 3 (the Tag partners): +0x52 shown. DOA2U's
  * "a partner actor is on screen" flag 0x8A8C7C (the tag throws' actor
  * 0x8A8C78 +4, set by StartTagPartnerWith*) is read here as either partner
@@ -52,7 +52,7 @@
 /* D3D render states (DOA2U's ids; DOA3's caches are DOA2U's - 0x16A2F0) */
 #define RS_BLENDENABLE   0x40304u
 #define RS_COLORWRITE    0x40358u
-#define RS_COLORWRITE_C  0x1EB07Cu      /* DOA2U 0x35536C */
+#define RS_COLORWRITE_C  D2S_VA(0x1EB07Cu)      /* DOA2U 0x35536C */
 
 /* ── DOA2.xbe's tables ────────────────────────────────────────────────── */
 #define X_PLACEMENTS   0x77E170u   /* g_abAquariumPlacements: 65 x 0x2C */
@@ -266,7 +266,7 @@ static void kelp_draw(void)
 {
     int order[5], i, j;
     float z[5];
-    d2s_set_rs(RS_BLENDENABLE, 0); MEM32(0x1EB05Cu) = 0;
+    d2s_set_rs(RS_BLENDENABLE, 0); MEM32(D2S_VA(0x1EB05Cu)) = 0;
     at_stage();
     for (i = 0; i < 4; i++) put(0x59u + (uint32_t)i, 1.0f, 0);   /* 0x288C00(.., 0x702): cutouts */
     /* the strands sorted by their depth (DOA2U: a tree on the transformed z,
@@ -290,7 +290,7 @@ static void kelp_draw(void)
         d2s_w_translate(s_kelp[i].p[0], s_kelp[i].p[1], s_kelp[i].p[2]);
         put(0x58, 1.0f, 0);
     }
-    d2s_set_rs(RS_BLENDENABLE, 0); MEM32(0x1EB05Cu) = 0;
+    d2s_set_rs(RS_BLENDENABLE, 0); MEM32(D2S_VA(0x1EB05Cu)) = 0;
 }
 
 /* ── fish schools (path groups: Aquarium_InitPathGroups 0x223F70,

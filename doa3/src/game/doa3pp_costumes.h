@@ -34,6 +34,11 @@ extern "C" {
 
 /* HDD\D_3PP\costumes.afs is there with the 1.49 size. */
 int doa3pp_costumes_imported(void);
+/* [Content] Costumes3PP in doa3_settings.ini (default 1). */
+int doa3pp_costumes_enabled(void);
+void doa3pp_costumes_set_enabled(int on);
+/* Imported on disk AND enabled in settings. */
+int doa3pp_costumes_active(void);
 /* Import from a 3++ disc image, or from the loose costumes.afs (either is
  * accepted: the file's first bytes tell). Checked by size and hash while
  * it is copied; written as .importing and renamed once it matched.

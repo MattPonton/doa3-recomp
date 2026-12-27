@@ -55,13 +55,13 @@
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 
 #define TAG "[OPERA]"
-#define A_STAGE_BANK_INDEX   0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES         0x5A0D70u   /* per slot {xpr, dat, ?} buffers */
-#define A_WORLD_MATRIX       0x5964B0u
-#define A_PAUSED             0x5A27A0u   /* 1 in the pause */
-#define A_TIER_DONE          0xC59862u   /* a transition ran this round */
-#define A_FALLING            0x9B26BCu   /* byte a fighter: FALLING */
-#define A_WALL_POINT         0x9B2694u   /* DOA3: a fighter's wall point {x, ?, z} 0x10 apart (DOA2U 0xDF3BC8) */
+#define A_STAGE_BANK_INDEX   D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES         D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} buffers */
+#define A_WORLD_MATRIX       D2S_VA(0x5964B0u)
+#define A_PAUSED             D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_TIER_DONE          D2S_VA(0xC59862u)   /* a transition ran this round */
+#define A_FALLING            D2S_VA(0x9B26BCu)   /* byte a fighter: FALLING */
+#define A_WALL_POINT         D2S_VA(0x9B2694u)   /* DOA3: a fighter's wall point {x, ?, z} 0x10 apart (DOA2U 0xDF3BC8) */
 #define P_FALL_THROW         0x50u       /* Player +0x50: in a stage-fall throw (0xA96A0's answer in 0xA77B0) */
 
 /* ── DOA2.xbe (DOA2U addresses) ─────────────────────────────────────── */

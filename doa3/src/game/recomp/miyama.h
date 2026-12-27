@@ -18,7 +18,10 @@ void mi_late(void);                 /* extra effect 5: DOA2U's post glow after t
 void mi_event(int f, int kind, int wall2u);   /* the rope's impacts (0x1D5210) */
 void mi_replay(uint8_t *bytes, int play);     /* the rope's impact slots (ReplayData +0x44..0x46) */
 
-/* The seasons: one DOA3 id, four looks (host-side variant). */
+/* The seasons: one DOA3 id, host-side variants ordered top-to-bottom for
+ * Stage Select (Spring/Summer -> Autumn default [UP + DOWN] -> Winter [UP only]),
+ * matching DOA3's 3-variant layout. MI_DARK (boss storm) stays ported in
+ * miyama.c but is excluded from Stage Select and Random picks. */
 enum { MI_DARK, MI_SPRING, MI_FALL, MI_WINTER, MI_SEASONS };
 int  mi_season(void);                      /* the season drawn now */
 int  mi_season_ported(int season);         /* 1 when miyama.c has its code */

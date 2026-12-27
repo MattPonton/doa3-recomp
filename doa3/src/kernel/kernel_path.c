@@ -61,7 +61,7 @@ static void copy_dir_files(const WCHAR *from, const WCHAR *to)
 
 /* rollback.441: the running game version's title ID (DOA3++: 0x54430000,
  * its own saves) and its own files' folder over HDD\\D (DOA3++: HDD\\D_3PP) */
-static uint32_t s_title_id = DOA3_TITLE_ID;
+static uint32_t s_title_id = 0x54430001u;
 static WCHAR s_overlay[MAX_PATH];
 void xbox_path_set_version(uint32_t title_id, const WCHAR *overlay_dir)
 {
@@ -151,6 +151,141 @@ int xbox_path_title_redirect_on(void)
     return s_title_redirect != 0;
 }
 
+/* Small FNV-1a 64 helper used only during one-time legacy layout migration
+ * to detect whether an existing HDD\D\Default.xbe is EUROPE or JAPAN. */
+static uint64_t path_file_fnv64(const WCHAR *path)
+{
+    FILE *f = NULL;
+    unsigned char buf[1 << 16];
+    uint64_t h = 0xCBF29CE484222325ull;
+    size_t r;
+    if (_wfopen_s(&f, path, L"rb") || !f) return 0;
+    while ((r = fread(buf, 1, sizeof buf, f)) > 0)
+        for (size_t k = 0; k < r; k++) h = (h ^ buf[k]) * 0x100000001B3ull;
+    fclose(f);
+    return h;
+}
+
+static void move_dir_contents(const WCHAR *from, const WCHAR *to)
+{
+    WCHAR pat[MAX_PATH], src[MAX_PATH], dst[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    make_dirs(to);
+    swprintf_s(pat, MAX_PATH, L"%s\\*", from);
+    h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        swprintf_s(src, MAX_PATH, L"%s\\%s", from, fd.cFileName);
+        swprintf_s(dst, MAX_PATH, L"%s\\%s", to, fd.cFileName);
+        if (GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES) continue;
+        if (MoveFileExW(src, dst, 0))
+            xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "migrated %ls -> %ls", src, dst);
+        else
+            xbox_log(XBOX_LOG_WARN, XBOX_LOG_PATH, "could not migrate %ls -> %ls (error %lu)",
+                     src, dst, GetLastError());
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    RemoveDirectoryW(from);
+}
+
+/* One-time same-volume migration from the older HDD\D + HDD\D_3PP + HDD\D_2U
+ * layout into HDD\D\{JP,EU,PP,2U} (shared 23 disc files stay in HDD\D). */
+static void migrate_legacy_disc_layout(void)
+{
+    static LONG s_migrated;
+    DWORD ga;
+    if (InterlockedExchange(&s_migrated, 1)) return;
+    ga = GetFileAttributesW(s_game_dir);
+    if (ga == INVALID_FILE_ATTRIBUTES || !(ga & FILE_ATTRIBUTE_DIRECTORY)) return;
+
+    /* 1) HDD\D_2U -> HDD\D\2U (and very old HDD\D\datahdd2.afs, datadvd.afs) */
+    {
+        WCHAR old2u[MAX_PATH], new2u[MAX_PATH];
+        DWORD a;
+        swprintf_s(old2u, MAX_PATH, L"%s\\D_2U", s_hdd_dir);
+        swprintf_s(new2u, MAX_PATH, L"%s\\2U", s_game_dir);
+        a = GetFileAttributesW(old2u);
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) {
+            if (GetFileAttributesW(new2u) == INVALID_FILE_ATTRIBUTES) {
+                if (MoveFileW(old2u, new2u))
+                    xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "migrated %ls -> %ls", old2u, new2u);
+                else
+                    move_dir_contents(old2u, new2u);
+            } else {
+                move_dir_contents(old2u, new2u);
+            }
+        }
+        {
+            static const WCHAR *const k[2] = { L"datahdd2.afs", L"datadvd.afs" };
+            for (int i = 0; i < 2; i++) {
+                WCHAR from[MAX_PATH], to[MAX_PATH];
+                swprintf_s(from, MAX_PATH, L"%s\\%s", s_game_dir, k[i]);
+                swprintf_s(to, MAX_PATH, L"%s\\%s", new2u, k[i]);
+                if (GetFileAttributesW(from) == INVALID_FILE_ATTRIBUTES ||
+                    GetFileAttributesW(to) != INVALID_FILE_ATTRIBUTES)
+                    continue;
+                make_dirs(new2u);
+                if (MoveFileExW(from, to, 0))
+                    xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "migrated %ls -> %ls", from, to);
+            }
+        }
+    }
+
+    /* 2) HDD\D_3PP -> HDD\D\PP */
+    {
+        WCHAR old3pp[MAX_PATH], new3pp[MAX_PATH];
+        DWORD a;
+        swprintf_s(old3pp, MAX_PATH, L"%s\\D_3PP", s_hdd_dir);
+        swprintf_s(new3pp, MAX_PATH, L"%s\\PP", s_game_dir);
+        a = GetFileAttributesW(old3pp);
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) {
+            if (GetFileAttributesW(new3pp) == INVALID_FILE_ATTRIBUTES) {
+                if (MoveFileW(old3pp, new3pp))
+                    xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "migrated %ls -> %ls", old3pp, new3pp);
+                else
+                    move_dir_contents(old3pp, new3pp);
+            } else {
+                move_dir_contents(old3pp, new3pp);
+            }
+        }
+    }
+
+    /* 3) Root HDD\D\Default.xbe + loadfile.afs -> HDD\D\JP (or HDD\D\EU) */
+    {
+        WCHAR root_xbe[MAX_PATH], root_afs[MAX_PATH], dst_dir[MAX_PATH], dst_xbe[MAX_PATH], dst_afs[MAX_PATH];
+        DWORD ax = INVALID_FILE_ATTRIBUTES;
+        swprintf_s(root_xbe, MAX_PATH, L"%s\\Default.xbe", s_game_dir);
+        ax = GetFileAttributesW(root_xbe);
+        if (ax != INVALID_FILE_ATTRIBUTES && !(ax & FILE_ATTRIBUTE_DIRECTORY)) {
+            /* EUROPE Default.xbe FNV-1a 64 = 0x7611143500851317; otherwise JAPAN */
+            uint64_t fnv = path_file_fnv64(root_xbe);
+            const WCHAR *sub = (fnv == 0x7611143500851317ull) ? L"EU" : L"JP";
+            swprintf_s(dst_dir, MAX_PATH, L"%s\\%s", s_game_dir, sub);
+            swprintf_s(dst_xbe, MAX_PATH, L"%s\\Default.xbe", dst_dir);
+            swprintf_s(root_afs, MAX_PATH, L"%s\\loadfile.afs", s_game_dir);
+            swprintf_s(dst_afs, MAX_PATH, L"%s\\loadfile.afs", dst_dir);
+            make_dirs(dst_dir);
+            if (GetFileAttributesW(dst_xbe) == INVALID_FILE_ATTRIBUTES) {
+                if (MoveFileExW(root_xbe, dst_xbe, 0))
+                    xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "migrated %ls -> %ls", root_xbe, dst_xbe);
+                else
+                    xbox_log(XBOX_LOG_WARN, XBOX_LOG_PATH, "could not migrate %ls -> %ls (error %lu)",
+                             root_xbe, dst_xbe, GetLastError());
+            }
+            if (GetFileAttributesW(root_afs) != INVALID_FILE_ATTRIBUTES &&
+                GetFileAttributesW(dst_afs) == INVALID_FILE_ATTRIBUTES) {
+                if (MoveFileExW(root_afs, dst_afs, 0))
+                    xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "migrated %ls -> %ls", root_afs, dst_afs);
+                else
+                    xbox_log(XBOX_LOG_WARN, XBOX_LOG_PATH, "could not migrate %ls -> %ls (error %lu)",
+                             root_afs, dst_afs, GetLastError());
+            }
+        }
+    }
+}
+
 /* The HDD root next to the exe, and the disc inside it. A pre-HDD install
  * (an "assets" folder next to the exe) is moved to HDD\D once: a rename on
  * the same volume, nothing is copied or deleted. */
@@ -161,44 +296,43 @@ const WCHAR *xbox_path_disc_dir(void)
     return s_game_dir;
 }
 
-/* rollback.436 (Matt): the DOA2 Ultimate archives live in HDD\D_2U, an
- * add-on folder every game version reads, so HDD\D holds exactly the DOA3
- * disc's files (and the game's boot scan of D:\ no longer opens them). An
- * install from before is moved there once: a rename on the same volume. */
-const WCHAR *xbox_path_doa2u_dir(void)
+/* HDD\D\JP: JAPAN unique files (Default.xbe and loadfile.afs). */
+const WCHAR *xbox_path_jp_dir(void)
 {
     static WCHAR s_dir[MAX_PATH];
-    static LONG s_done;
     if (!s_initialized)
         xbox_path_init(NULL, NULL);
-    if (!s_dir[0]) swprintf_s(s_dir, MAX_PATH, L"%s\\D_2U", s_hdd_dir);
-    if (!InterlockedExchange(&s_done, 1)) {
-        static const WCHAR *const k[2] = { L"datahdd2.afs", L"datadvd.afs" };
-        int i;
-        for (i = 0; i < 2; i++) {
-            WCHAR from[MAX_PATH], to[MAX_PATH];
-            swprintf_s(from, MAX_PATH, L"%s\\%s", s_game_dir, k[i]);
-            swprintf_s(to, MAX_PATH, L"%s\\%s", s_dir, k[i]);
-            if (GetFileAttributesW(from) == INVALID_FILE_ATTRIBUTES || GetFileAttributesW(to) != INVALID_FILE_ATTRIBUTES)
-                continue;
-            make_dirs(s_dir);
-            if (MoveFileExW(from, to, 0))
-                xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "moved %ls to %ls", from, to);
-            else
-                xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "could not move %ls to %ls (error %lu)", from, to, GetLastError());
-        }
-    }
+    if (!s_dir[0]) swprintf_s(s_dir, MAX_PATH, L"%s\\JP", s_game_dir);
     return s_dir;
 }
 
-/* rollback.437: HDD\\D_3PP, the DEAD OR ALIVE 3++ mod's own files (its
- * Default.xbe and loadfile.afs); everything else it reads from HDD\\D. */
+/* HDD\D\EU: EUROPE unique files (Default.xbe and loadfile.afs). */
+const WCHAR *xbox_path_eu_dir(void)
+{
+    static WCHAR s_dir[MAX_PATH];
+    if (!s_initialized)
+        xbox_path_init(NULL, NULL);
+    if (!s_dir[0]) swprintf_s(s_dir, MAX_PATH, L"%s\\EU", s_game_dir);
+    return s_dir;
+}
+
+/* HDD\D\2U: DOA2 Ultimate add-on archives. */
+const WCHAR *xbox_path_doa2u_dir(void)
+{
+    static WCHAR s_dir[MAX_PATH];
+    if (!s_initialized)
+        xbox_path_init(NULL, NULL);
+    if (!s_dir[0]) swprintf_s(s_dir, MAX_PATH, L"%s\\2U", s_game_dir);
+    return s_dir;
+}
+
+/* HDD\D\PP: DEAD OR ALIVE 3++ files (Default.xbe, loadfile.afs, costumes.afs). */
 const WCHAR *xbox_path_3pp_dir(void)
 {
     static WCHAR s_dir[MAX_PATH];
     if (!s_initialized)
         xbox_path_init(NULL, NULL);
-    if (!s_dir[0]) swprintf_s(s_dir, MAX_PATH, L"%s\\D_3PP", s_hdd_dir);
+    if (!s_dir[0]) swprintf_s(s_dir, MAX_PATH, L"%s\\PP", s_game_dir);
     return s_dir;
 }
 
@@ -374,20 +508,20 @@ uint32_t xbox_path_disc_fingerprint(void)
     return xbox_path_disc_fingerprint_for(s_overlay);
 }
 
-/* 2.0.1.42: the files a version would run with (overlay: its folder over
- * HDD\D, as xbox_path_disc_file; NULL or "" the JAPAN files), so a room's
- * can be checked before the restart into it */
+/* 2.0.1.42: the files a version would run with (overlay: its folder under
+ * HDD\D, e.g. HDD\D\JP, HDD\D\EU, HDD\D\PP; NULL/"" defaults to JAPAN). */
 uint32_t xbox_path_disc_fingerprint_for(const WCHAR *overlay)
 {
     uint32_t h = 2166136261u;
     int i;
+    if (!overlay || !overlay[0]) overlay = xbox_path_jp_dir();
     for (i = 0; i < DISC_FILES; i++) {
         WCHAR p[MAX_PATH];
         WIN32_FILE_ATTRIBUTE_DATA a;
         uint32_t v[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu };      /* missing */
         int k;
         p[0] = 0;
-        if (overlay && overlay[0]) {   /* rollback.441: 3++ differs */
+        if (overlay && overlay[0]) {
             swprintf_s(p, MAX_PATH, L"%s\\%s", overlay, s_disc_files[i]);
             if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) p[0] = 0;
         }
@@ -454,6 +588,7 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
         swprintf_s(s_e_dir, MAX_PATH, L"%s\\E", s_hdd_dir);
     }
     s_initialized = TRUE;
+    migrate_legacy_disc_layout();
     xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "Path init: disc=%S, hdd=%S", s_game_dir, s_hdd_dir);
 }
 

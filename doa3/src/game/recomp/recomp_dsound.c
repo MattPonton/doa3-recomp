@@ -17,10 +17,17 @@
  */
 
 #define RECOMP_GENERATED_CODE
-#include "gen/recomp_funcs.h"
+#include "recomp_funcs.h"
+#include "xbe_layout.h"
 #include <stdio.h>
 #include <string.h>
 #include "audio/dsound_hle.h"
+
+/* On EUROPE (3.2) the entire DSOUND section sits +0x940 bytes above JAPAN (3.1).
+ * The 28 EUROPE entry points at the bottom of this file forward directly into
+ * the shared JAPAN-named implementations below. */
+#define DS_RELEASE_VA  (DOA3_IS_PAL() ? 0x001F1CEFu : 0x001F13AFu)
+#define DS_I3DL2_BASE  (DOA3_IS_PAL() ? 0x2D48B8u   : 0x2D3EB8u)
 
 extern uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 extern void xbox_HeapFree(uint32_t xbox_va);
@@ -73,7 +80,7 @@ void sub_001F2E65(void)
         s_ds_obj = xbox_HeapAlloc(16, 16);
         s_dsb_vtbl = xbox_HeapAlloc(16, 16);
         if (s_ds_obj) MEM32(s_ds_obj + 4) = DS_MAGIC;
-        if (s_dsb_vtbl) MEM32(s_dsb_vtbl + 8) = 0x001F13AFu;   /* Release */
+        if (s_dsb_vtbl) MEM32(s_dsb_vtbl + 8) = DS_RELEASE_VA;   /* Release */
         fprintf(stderr, "[DSOUND] DirectSoundCreate: high-level DirectSound on OpenAL Soft\n");
     }
     if (!s_ds_obj || !s_dsb_vtbl) { RET(3, DSERR_OUTOFMEMORY); return; }
@@ -160,7 +167,11 @@ void sub_001F1D62(void)
 /* IDirectSound_SetI3DL2Listener(pDS, pParams, dwApply), from a table at
  * 0x2D3EB8 (the standard I3DL2 presets, then the game's own rooms from
  * 0x2D4338), index in 0x7FE2F0; 0x2D4308 (index 23) is "no reverb". */
+#if defined(DOA3_XBE_ID_JAPAN)
 extern uint32_t g_i3dl2_rooms;   /* yozakura.c: the presets, moved when Yozakura is on */
+#else
+static uint32_t g_i3dl2_rooms = DS_I3DL2_BASE;
+#endif
 void sub_001F2A27(void)
 {
     uint32_t p = ARG(1);
@@ -176,7 +187,7 @@ void sub_001F2A27(void)
             memcpy(f, raw, sizeof f);
             fprintf(stderr, "[I3DL2] params %08X (table index %d): room %d roomHF %d decay %.3f hfratio %.3f "
                     "reflections %d delay %.3f reverb %d delay %.3f diffusion %.0f density %.0f hf %.0f\n",
-                    p, (p >= 0x2D3EB8u && p < 0x2D3EB8u + 51u * 0x30u && (p - 0x2D3EB8u) % 0x30u == 0) ? (int)((p - 0x2D3EB8u) / 0x30u)
+                    p, (p >= DS_I3DL2_BASE && p < DS_I3DL2_BASE + 51u * 0x30u && (p - DS_I3DL2_BASE) % 0x30u == 0) ? (int)((p - DS_I3DL2_BASE) / 0x30u)
                        : (p >= g_i3dl2_rooms && (p - g_i3dl2_rooms) % 0x30u == 0) ? (int)((p - g_i3dl2_rooms) / 0x30u) : -1,
                     (int)raw[0], (int)raw[1], f[3], f[4], (int)raw[5], f[6], (int)raw[7], f[8], f[9], f[10], f[11]);
         }
@@ -392,3 +403,33 @@ void sub_001F2459(void)
     if (h) ds_buffer_set_3d_velocity(h, ARGF(1), ARGF(2), ARGF(3));
     RET(5, h ? 0 : DSERR_INVALIDCALL);
 }
+
+/* EUROPE (3.2) DirectSound entry points (+0x940 from JAPAN). */
+void eu_sub_001F37A5(void) { sub_001F2E65(); }
+void eu_sub_001F2841(void) { sub_001F1F01(); }
+void eu_sub_001F1D05(void) { sub_001F13C5(); }
+void eu_sub_001F35EB(void) { sub_001F2CAB(); }
+void eu_sub_001F2686(void) { sub_001F1D46(); }
+void eu_sub_001F26A2(void) { sub_001F1D62(); }
+void eu_sub_001F3367(void) { sub_001F2A27(); }
+void eu_sub_001F32FD(void) { sub_001F29BD(); }
+void eu_sub_001F3332(void) { sub_001F29F2(); }
+void eu_sub_001F2D0C(void) { sub_001F23CC(); }
+void eu_sub_001F1CEF(void) { sub_001F13AF(); }
+void eu_sub_001F3387(void) { sub_001F2A47(); }
+void eu_sub_001F2799(void) { sub_001F1E59(); }
+void eu_sub_001F2739(void) { sub_001F1DF9(); }
+void eu_sub_001F275D(void) { sub_001F1E1D(); }
+void eu_sub_001F2775(void) { sub_001F1E35(); }
+void eu_sub_001F27B9(void) { sub_001F1E79(); }
+void eu_sub_001F27D5(void) { sub_001F1E95(); }
+void eu_sub_001F27F5(void) { sub_001F1EB5(); }
+void eu_sub_001F2811(void) { sub_001F1ED1(); }
+void eu_sub_001F26C9(void) { sub_001F1D89(); }
+void eu_sub_001F26E5(void) { sub_001F1DA5(); }
+void eu_sub_001F2D24(void) { sub_001F23E4(); }
+void eu_sub_001F2701(void) { sub_001F1DC1(); }
+void eu_sub_001F271D(void) { sub_001F1DDD(); }
+void eu_sub_001F2D40(void) { sub_001F2400(); }
+void eu_sub_001F2D64(void) { sub_001F2424(); }
+void eu_sub_001F2D99(void) { sub_001F2459(); }

@@ -2,7 +2,7 @@
 #include "audio_settings.h"
 #include "recomp/recomp_types.h"
 #include "audio/dsound_hle.h"
-#include "recomp/gen/xbe_layout.h"   /* DOA3_XBE_ID_JAPAN */
+#include "xbe_layout.h"   /* DOA3_XBE_ID_JAPAN / DOA3_XBE_ID_EUROPE */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,8 +25,29 @@
  * numbers at runtime. The credits play "Home Tonight" from the movie
  * mv_st.sfd instead, handled through the movie-start hook. */
 
-#if defined(DOA3_XBE_ID_JAPAN)
+#if defined(DOA3_XBE_ID_JAPAN) || defined(DOA3_XBE_ID_EUROPE)
 
+#if defined(DOA3_XBE_ID_MULTI)
+#define GA_MUSIC_BYTE    (DOA3_IS_PAL() ? 0x59DAD4u : 0x59D094u)
+#define GA_SFX_BYTE      (DOA3_IS_PAL() ? 0x59DAD5u : 0x59D095u)
+#define GA_VOICE_BYTE    (DOA3_IS_PAL() ? 0x59DAD6u : 0x59D096u)
+#define GA_BGM_SLOTS     (DOA3_IS_PAL() ? 0x5CFE68u : 0x5CF418u)
+#define GA_BGM_STRIDE    0x45A00u
+#define GA_BGM_COUNT     (DOA3_IS_PAL() ? 4u : 5u)
+#define GA_BGM_PART      2u
+#define GA_MOVIE_HANDLE  (DOA3_IS_PAL() ? 0x6F7368u : 0x73C308u)
+#define GA_MOVIE_CREDITS 17u
+#elif defined(DOA3_XBE_ID_EUROPE)
+#define GA_MUSIC_BYTE   0x59DAD4u
+#define GA_SFX_BYTE     0x59DAD5u
+#define GA_VOICE_BYTE   0x59DAD6u
+#define GA_BGM_SLOTS    0x5CFE68u
+#define GA_BGM_STRIDE   0x45A00u
+#define GA_BGM_COUNT    4u
+#define GA_BGM_PART     2u
+#define GA_MOVIE_HANDLE 0x6F7368u   /* Sofdec player of the running movie; 0xA4D60 clears it */
+#define GA_MOVIE_CREDITS 17u        /* d:\mv_st.sfd in the movie table at 0x2D57D8 */
+#else
 #define GA_MUSIC_BYTE  0x59D094u
 #define GA_SFX_BYTE    0x59D095u
 #define GA_VOICE_BYTE  0x59D096u
@@ -36,6 +57,7 @@
 #define GA_BGM_PART    2u
 #define GA_MOVIE_HANDLE 0x73C308u   /* Sofdec player of the running movie; 0xA4C10 clears it */
 #define GA_MOVIE_CREDITS 17u        /* d:\mv_st.sfd in the movie table at 0x2D4DD8 */
+#endif
 
 /* Aerosmith's songs: "nine lives" (sound test 01), "amazing" (23) and
  * "home tonight" (24). */
@@ -107,7 +129,7 @@ void game_audio_bgm_watch(void)
 {
     extern unsigned g_doa3_frames_presented;
     extern volatile int g_xbox_det_active;
-    static uint32_t s_last[GA_BGM_COUNT][3]; static int s_init; static unsigned s_lines;
+    static uint32_t s_last[5][3]; static int s_init; static unsigned s_lines;
     unsigned c;
     for (c = 0; c < GA_BGM_COUNT; c++) {
         uint32_t slot = GA_BGM_SLOTS + c * GA_BGM_STRIDE, h = MEM32(slot), ch = MEM32(slot + 8);

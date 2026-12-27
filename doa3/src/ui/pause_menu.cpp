@@ -513,6 +513,52 @@ bool Choice(const char *label, int &index, const char *const *names, int count,
     return true;
 }
 
+bool ChoiceConfirm(const char *label, int &index, const char *const *names, int count,
+                   int confirmIndex, const char *question, int &armed,
+                   const char *help, bool enabled, bool *changed, bool *focused)
+{
+    if (changed) *changed = false;
+    if (armed && !enabled) armed = 0;
+    Row r = BeginRow(help, enabled, armed ? kDangerLeft : kSelLeft, armed ? kDangerRight : kSelRight);
+    if (focused) *focused = r.selected;
+    if (armed && !r.selected) armed = 0;
+    if (count <= 0) { DrawLabel(r, label, 0.0f); return false; }
+    if (index < 0 || index >= count) index = 0;
+    if (armed) {
+        const char *value = armed == 2 ? "YES" : "NO";
+        char text[200];
+        _snprintf_s(text, sizeof text, _TRUNCATE, "%s", question);
+        DrawLabel(r, text, ValueWidth(value, true));
+        int click = DrawValue(r, value, true);
+        if (!r.selected || !enabled) return false;
+        if (F.back || F.up || F.down) {
+            armed = 0;
+            F.back = false;
+            return false;
+        }
+        if (click || F.left || F.right) { armed = armed == 1 ? 2 : 1; return false; }
+        if (F.activate || (r.hovered && F.clicked)) {
+            if (armed == 2) return true;
+            armed = 0;
+        }
+        return false;
+    }
+    DrawLabel(r, label, ValueWidth(names[index], true));
+    int click = DrawValue(r, names[index], true);
+    if (!enabled) return false;
+    if (index == confirmIndex && ((r.selected && F.activate) || (r.hovered && F.clicked && !click))) {
+        armed = 1;
+        return false;
+    }
+    int d = click;
+    if (!d && r.hovered && F.clicked) d = +1;
+    if (!d && r.selected) d = F.left ? -1 : (F.right || F.activate) ? +1 : 0;
+    if (!d) return false;
+    index = (index + d + count) % count;
+    if (changed) *changed = true;
+    return false;
+}
+
 bool Step(const char *label, int &value, int lo, int hi, int step, const char *fmt,
           const char *help, bool enabled)
 {

@@ -50,12 +50,12 @@
 #define ST D2S_DOWNTOWN
 
 /* ── DOA3 ──────────────────────────────────────────────────────────────── */
-#define A_STAGE_BANK_INDEX   0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES         0x5A0D70u   /* per slot {xpr, dat, ?} buffers */
-#define A_WORLD_MATRIX       0x5964B0u
-#define A_PAUSED             0x5A27A0u   /* 1 in the pause */
-#define A_SCENE              0x598E80u   /* 1 a fight (intro, rounds, KO, replay) */
-#define A_LIGHT_DESCS        0x9B3048u   /* DOA3's active light descs, 4 of 0x58 */
+#define A_STAGE_BANK_INDEX   D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES         D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} buffers */
+#define A_WORLD_MATRIX       D2S_VA(0x5964B0u)
+#define A_PAUSED             D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_SCENE              D2S_VA(0x598E80u)   /* 1 a fight (intro, rounds, KO, replay) */
+#define A_LIGHT_DESCS        D2S_VA(0x9B3048u)   /* DOA3's active light descs, 4 of 0x58 */
 /* a Player record (D2S_PLAYERS, 0x68 bytes) */
 #define P_X     0x04u
 #define P_Z     0x0Cu
@@ -65,17 +65,17 @@
 #define P_SHOWN 0x52u
 #define P_WINS  0x60u   /* rounds won */
 #define P_SLAM  0x62u   /* GroundSlamType */
-#define A_WALL_THROW 0x9B2898u
+#define A_WALL_THROW D2S_VA(0x9B2898u)
 /* DOA3's current ground (SetupFloorAndWalls 0xDBA40's block) */
-#define G_MIN_X   0x9B80E0u
-#define G_MAX_X   0x9B80E4u
-#define G_CELL    0x9B80E8u
-#define G_REF_Y   0x9B80ECu
-#define G_COUNT_X 0x9B80F4u
-#define G_MIN_Z   0x9B80FCu
-#define G_COUNT_Z 0x9B8100u
-#define G_MAX_Z   0x9B8108u
-#define G_GRID    0x9B8110u
+#define G_MIN_X   D2S_VA(0x9B80E0u)
+#define G_MAX_X   D2S_VA(0x9B80E4u)
+#define G_CELL    D2S_VA(0x9B80E8u)
+#define G_REF_Y   D2S_VA(0x9B80ECu)
+#define G_COUNT_X D2S_VA(0x9B80F4u)
+#define G_MIN_Z   D2S_VA(0x9B80FCu)
+#define G_COUNT_Z D2S_VA(0x9B8100u)
+#define G_MAX_Z   D2S_VA(0x9B8108u)
+#define G_GRID    D2S_VA(0x9B8110u)
 
 /* ── DOA2.xbe's tables (read where they are; DOA2U addresses) ───────────── */
 #define X_FADE_ENTRIES  0x6F8B28u   /* Downtown_FadeTable: 14 entries of 0x38 */

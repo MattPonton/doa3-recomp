@@ -26,11 +26,20 @@ const char *doa3pp_installed(void);
  * other disc files do not match the installed 3.1 files, or when the 3.1
  * files are missing. Returns 1 on success; err explains a failure. */
 int doa3pp_install(const WCHAR *image, XisoProgress *prog, char *err, size_t errlen);
-/* Delete HDD\D_3PP's 3++ files and the folder. */
+/* Delete HDD\D\PP's 3++ files and the folder. */
 int doa3pp_remove(char *err, size_t errlen);
 
+/* Multi-region base installs (HDD\D\JP and HDD\D\EU, sharing the 23 common
+ * disc files in HDD\D). */
+int doa3_japan_installed(void);
+int doa3_europe_installed(void);
+int doa3_europe_runtime_supported(void);
+int doa3_version_installed(int v);
+int doa3_region_install(int v, const WCHAR *image, XisoProgress *prog, char *err, size_t errlen);
+int doa3_region_remove(int v, char *err, size_t errlen);
+
 /* rollback.441: the game version to run. DOA3_VERSION_* by name: "japan"
- * (also "3.1", "jpn"), "pal" (also "3.2"; not yet), "plus" (also "3++").
+ * (also "3.1", "jpn"), "pal" (also "europe", "eur", "3.2"), "plus" (also "3++").
  * --version=<name> on the command line overrides the GAME menu's setting
  * ([Game] Version in doa3_settings.ini) for that run. */
 enum { DOA3_VERSION_JAPAN = 0, DOA3_VERSION_PAL = 1, DOA3_VERSION_PLUS = 2 };

@@ -432,7 +432,7 @@ P(00049380, 0)
 P(00049560, 0)
 P(00049640, 0)
 P(000497B0, 0)
-P(00049BA0, 0)
+/* 0x00049BA0: overridden in recomp_manual.c (fighter bloom mask marker 0xB7) */
 P(00049D80, 0)
 P(00049EC0, 0)
 P(00049F70, 0)

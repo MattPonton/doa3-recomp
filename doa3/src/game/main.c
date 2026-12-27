@@ -32,7 +32,7 @@ static void doa3_perf_shutdown(void);
 #include "../d3d/d3d8_xbox.h"
 #include "../audio/dsound_hle.h"
 #include "../audio/oal_output.h"
-#include "recomp/gen/recomp_funcs.h"
+#include "recomp_funcs.h"
 #include "recomp/recomp_dispatch.h"   /* recomp_lookup for the CRT initializers */
 #include "ui/doa3_ui.h"
 #include "ui/doa3_setup.h"
@@ -1846,7 +1846,10 @@ int main(int argc, char **argv)
         }
     }
 
-    const char *xbe_path = doa3_version_boot();   /* rollback.441: japan, or DEAD OR ALIVE 3++ from HDD\\D_3PP */
+    const char *xbe_path = doa3_version_boot();   /* rollback.441: japan, europe, or DEAD OR ALIVE 3++ */
+    doa3_xbe_layout_select(doa3_version_running() == DOA3_VERSION_PAL);
+    { extern void d2s_init_region_defaults(void); d2s_init_region_defaults(); }
+    fprintf(stderr, "[DOA3] Selected XBE layout: %s (%s)\n", DOA3_XBE_REGION, xbe_path);
     if (!load_xbe(xbe_path, &xbe_data, &xbe_size)) {
         {
             char cwd[MAX_PATH] = {0};
@@ -1973,7 +1976,7 @@ int main(int argc, char **argv)
      * The bodies live in recomp_ctors.c: they are only ever reached through
      * these tables, so direct-call function detection never found them. */
     {
-        static const struct { uint32_t lo, hi; const char *what; } s_ini[] = {
+        const struct { uint32_t lo, hi; const char *what; } s_ini[] = {
             { DOA3_CRT_XI_LO, DOA3_CRT_XI_HI, "C initializers"   },  /* __xi_a .. __xi_z */
             { DOA3_CRT_XC_LO, DOA3_CRT_XC_HI, "C++ constructors" },  /* __xc_a .. __xc_z */
         };
@@ -2063,7 +2066,12 @@ int main(int argc, char **argv)
             fflush(stderr);
         }
     }
-    xbe_entry_point();
+    if (DOA3_IS_PAL()) {
+        extern void eu_xbe_entry_point(void);
+        eu_xbe_entry_point();
+    } else {
+        xbe_entry_point();
+    }
 
     fprintf(stderr, "\nxbe_entry_point returned (g_eax=0x%08X), fault-skips=%llu\n",
             g_eax, (unsigned long long)g_fault_skips);

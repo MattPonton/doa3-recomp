@@ -10,12 +10,20 @@ typedef struct { uint32_t va,size; } HeapBlock;
  * Best-fit free-list and bump allocator for guest memory.
  * Returns Xbox VAs within the mapped region so MEM32() works correctly.
  */
-static uint32_t g_heap_next = XBOX_HEAP_BASE;
+static uint32_t g_heap_next = 0;
 /* Low-heap ceiling. Blocks reserved with xbox_HeapReserveTop() are carved
  * off the top and this drops to match, so the bump allocator below never
  * hands the same memory out. Reserving from the top rather than the front
  * leaves every game allocation at the address it had before. */
-static uint32_t g_heap_limit = XBOX_HEAP_BASE + XBOX_HEAP_SIZE;
+static uint32_t g_heap_limit = 0;
+
+static void heap_ensure_init(void)
+{
+    if (!g_heap_next) {
+        g_heap_next = XBOX_HEAP_BASE;
+        g_heap_limit = XBOX_HEAP_BASE + XBOX_HEAP_SIZE;
+    }
+}
 
 static int g_heap_alloc_count = 0;
 
@@ -161,6 +169,7 @@ static int heap_block_cmp(const void *a,const void *b)
 }
 void xbox_heap_write_map(const char *path)
 {
+    heap_ensure_init();
     static HeapBlock s_list[HEAP_LIVE_CAP];
     uint32_t n=0,i;
     FILE *f=fopen(path,"w");
@@ -185,6 +194,7 @@ void xbox_HeapStats(uint32_t *bump_used, uint32_t *limit, uint32_t *live_n, uint
                     uint32_t *free_n, uint32_t *free_bytes, uint32_t *largest_free, uint32_t *oom)
 {
     uint32_t big = 0;
+    heap_ensure_init();
     for (int i = 0; i < g_heap_free_n; i++) if (g_heap_free[i].size > big) big = g_heap_free[i].size;
     if (g_heap_limit - g_heap_next > big) big = g_heap_limit - g_heap_next;
     *bump_used = g_heap_next - XBOX_HEAP_BASE; *limit = g_heap_limit - XBOX_HEAP_BASE;
@@ -197,6 +207,7 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
 {
     uint32_t result, gran;
 
+    heap_ensure_init();
     if (alignment < 16) alignment = 16;
 
     /* Zero-size requests must still get their own block: the Xbox D3D8 code
@@ -300,6 +311,7 @@ uint32_t xbox_HeapReserveTop(uint32_t size, uint32_t alignment)
 {
     uint32_t base;
 
+    heap_ensure_init();
     if (alignment < 4) alignment = 4;
     if (size > g_heap_limit - g_heap_next) {
         fprintf(stderr, "xbox_HeapReserveTop: no room (requested %u, free %u)\n",

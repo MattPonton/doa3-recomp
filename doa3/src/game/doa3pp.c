@@ -11,8 +11,21 @@
 #include <string.h>
 #include <stdlib.h>
 
-const WCHAR *xbox_path_disc_dir(void);   /* kernel_path.c: HDD\D (JAPAN 3.1) */
-const WCHAR *xbox_path_3pp_dir(void);    /* kernel_path.c: HDD\D_3PP */
+const WCHAR *xbox_path_disc_dir(void);   /* kernel_path.c: HDD\D (shared disc files) */
+const WCHAR *xbox_path_jp_dir(void);     /* kernel_path.c: HDD\D\JP */
+const WCHAR *xbox_path_eu_dir(void);     /* kernel_path.c: HDD\D\EU */
+const WCHAR *xbox_path_3pp_dir(void);    /* kernel_path.c: HDD\D\PP */
+
+/* Base region disc files (Default.xbe + loadfile.afs in HDD\D\JP or HDD\D\EU). */
+static const struct {
+    int version;
+    const char *region;
+    uint32_t xbe_size; uint64_t xbe_fnv;
+    uint32_t afs_size; uint64_t afs_fnv;
+} k_regions[2] = {
+    { DOA3_VERSION_JAPAN, "JAPAN",  4218880u, 0x8219CF3EC3C08681ull, 438065152u, 0x68F708976B1FC033ull },
+    { DOA3_VERSION_PAL,   "EUROPE", 4218880u, 0x7611143500851317ull, 438292480u, 0xC6A9BE4A2187BC0Cull },
+};
 
 /* Every 3++ release we know: its Default.xbe and loadfile.afs (size,
  * FNV-1a 64 of the whole file). Matt's DOA3++v1_49 files. 2.0.1.28: and
@@ -128,18 +141,145 @@ static void unsupported(const unsigned char *xbe, uint32_t size, const char *not
                     "version (%s).", ver, latest);
 }
 
-/* The 3.1 files a 3++ install runs on must be installed (HDD\D). */
-static int japan_installed(char *err, size_t errlen)
+/* The 23 shared disc files (identical between JAPAN, EUROPE and 3++) must be in HDD\D. */
+static int shared_installed(char *err, size_t errlen)
 {
     int i;
     for (i = 0; i < N_SHARED; i++) {
         uint32_t have;
         if (!file_size(xbox_path_disc_dir(), k_shared[i], &have)) {
-            _snprintf_s(err, errlen, _TRUNCATE, "The DEAD OR ALIVE 3 (JAPAN) files are not fully installed (%s "
-                        "is missing). Install the game from its disc first.", k_shared[i]);
+            if (err && errlen)
+                _snprintf_s(err, errlen, _TRUNCATE, "The shared game files in HDD\\D are not fully installed (%s "
+                            "is missing). Install the game from its disc first.", k_shared[i]);
             return 0;
         }
     }
+    return 1;
+}
+
+static int region_installed_idx(int idx)
+{
+    static uint32_t s_xs[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu }, s_as[2];
+    static int s_ok[2];
+    const WCHAR *d = (idx == 0) ? xbox_path_jp_dir() : xbox_path_eu_dir();
+    uint32_t xs, as;
+    uint64_t h;
+    if (!file_size(d, "Default.xbe", &xs) || !file_size(d, "loadfile.afs", &as)) {
+        s_xs[idx] = 0xFFFFFFFFu;
+        return 0;
+    }
+    if (xs == s_xs[idx] && as == s_as[idx]) return s_ok[idx];
+    s_xs[idx] = xs; s_as[idx] = as; s_ok[idx] = 0;
+    if (xs == k_regions[idx].xbe_size && as == k_regions[idx].afs_size &&
+        file_fnv(d, "Default.xbe", &h) && h == k_regions[idx].xbe_fnv)
+        s_ok[idx] = 1;
+    return s_ok[idx];
+}
+
+int doa3_japan_installed(void)  { return shared_installed(NULL, 0) && region_installed_idx(0); }
+int doa3_europe_installed(void) { return shared_installed(NULL, 0) && region_installed_idx(1); }
+
+int doa3_europe_runtime_supported(void)
+{
+    /* Both JAPAN and EUROPE are compiled into the single DOA3 executable. */
+    return 1;
+}
+
+int doa3_version_installed(int v)
+{
+    if (v == DOA3_VERSION_JAPAN) return doa3_japan_installed();
+    if (v == DOA3_VERSION_PAL)   return doa3_europe_installed();
+    if (v == DOA3_VERSION_PLUS)  return doa3pp_installed() != NULL;
+    return 0;
+}
+
+int doa3_region_install(int v, const WCHAR *image, XisoProgress *prog, char *err, size_t errlen)
+{
+    int idx = (v == DOA3_VERSION_PAL) ? 1 : (v == DOA3_VERSION_JAPAN) ? 0 : -1;
+    XisoProbe probe[2 + N_SHARED];
+    XisoWanted want[2];
+    const WCHAR *dst;
+    char title[64];
+    int i;
+    err[0] = 0;
+    if (idx < 0) {
+        _snprintf_s(err, errlen, _TRUNCATE, "Unknown game version.");
+        return 0;
+    }
+    if (!shared_installed(err, errlen)) return 0;
+    _snprintf_s(title, sizeof title, _TRUNCATE, "DEAD OR ALIVE 3 (%s)", k_regions[idx].region);
+    memset(probe, 0, sizeof probe);
+    probe[0].path = "Default.xbe";
+    probe[0].hash = 1;
+    probe[1].path = "loadfile.afs";
+    for (i = 0; i < N_SHARED; i++) probe[2 + i].path = k_shared[i];
+    if (!xiso_probe(image, probe, 2 + N_SHARED, title, err, errlen)) return 0;
+    if (!probe[0].found) {
+        _snprintf_s(err, errlen, _TRUNCATE, "This disc image has no Default.xbe, so it is not an Xbox game disc.");
+        return 0;
+    }
+    if (probe[0].size != k_regions[idx].xbe_size || probe[0].fnv != k_regions[idx].xbe_fnv) {
+        _snprintf_s(err, errlen, _TRUNCATE, "The selected disc is not the unmodified %s release.", title);
+        return 0;
+    }
+    if (!probe[1].found || probe[1].size != k_regions[idx].afs_size) {
+        _snprintf_s(err, errlen, _TRUNCATE, "This disc image's loadfile.afs is %s.",
+                    probe[1].found ? "the wrong size" : "missing");
+        return 0;
+    }
+    for (i = 0; i < N_SHARED; i++) {
+        uint32_t have;
+        if (!file_size(xbox_path_disc_dir(), k_shared[i], &have) ||
+            !probe[2 + i].found || probe[2 + i].size != have) {
+            _snprintf_s(err, errlen, _TRUNCATE, "This disc image's %s does not match the installed game files.",
+                        k_shared[i]);
+            return 0;
+        }
+    }
+    dst = (idx == 0) ? xbox_path_jp_dir() : xbox_path_eu_dir();
+    if (!CreateDirectoryW(dst, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        _snprintf_s(err, errlen, _TRUNCATE, "The folder for %s could not be made (error %lu).",
+                    title, GetLastError());
+        return 0;
+    }
+    want[0].path = "Default.xbe";  want[0].size = k_regions[idx].xbe_size; want[0].fnv = k_regions[idx].xbe_fnv;
+    want[1].path = "loadfile.afs"; want[1].size = k_regions[idx].afs_size; want[1].fnv = k_regions[idx].afs_fnv;
+    return xiso_import(image, want, 2, dst, title, prog, err, errlen);
+}
+
+int doa3_region_remove(int v, char *err, size_t errlen)
+{
+    static const char *const names[2] = { "Default.xbe", "loadfile.afs" };
+    const WCHAR *d = (v == DOA3_VERSION_PAL) ? xbox_path_eu_dir() :
+                     (v == DOA3_VERSION_JAPAN) ? xbox_path_jp_dir() : NULL;
+    const char *folder = (v == DOA3_VERSION_PAL) ? "HDD\\D\\EU" : "HDD\\D\\JP";
+    int i;
+    err[0] = 0;
+    if (!d) return 0;
+    if (v == DOA3_VERSION_JAPAN && !doa3_europe_installed()) {
+        _snprintf_s(err, errlen, _TRUNCATE, "Cannot remove DEAD OR ALIVE 3 (JAPAN) unless DEAD OR ALIVE 3 (EUROPE) is installed.");
+        return 0;
+    }
+    if (v == DOA3_VERSION_PAL && !doa3_japan_installed()) {
+        _snprintf_s(err, errlen, _TRUNCATE, "Cannot remove DEAD OR ALIVE 3 (EUROPE) unless DEAD OR ALIVE 3 (JAPAN) is installed.");
+        return 0;
+    }
+    for (i = 0; i < 2; i++) {
+        WCHAR p[MAX_PATH];
+        DWORD le;
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\%S", d, names[i]);
+        SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL);
+        if (DeleteFileW(p)) continue;
+        le = GetLastError();
+        if (le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) continue;
+        if (le == ERROR_SHARING_VIOLATION || le == ERROR_LOCK_VIOLATION)
+            _snprintf_s(err, errlen, _TRUNCATE, "%s in the game's %s folder is in use by another program. "
+                        "Close it and try again.", names[i], folder);
+        else
+            _snprintf_s(err, errlen, _TRUNCATE, "%s could not be deleted (error %lu).", names[i], le);
+        return 0;
+    }
+    RemoveDirectoryW(d);
     return 1;
 }
 
@@ -194,7 +334,7 @@ static int install_rar(const WCHAR *arc, XisoProgress *prog, char *err, size_t e
                     "is modified or a different version.", k_releases[rel].version);
         return 0;
     }
-    if (!japan_installed(err, errlen)) return 0;
+    if (!shared_installed(err, errlen)) return 0;
     if (!CreateDirectoryW(d3pp, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
         _snprintf_s(err, errlen, _TRUNCATE, "The folder for DEAD OR ALIVE 3++ could not be made (error %lu).", GetLastError());
         return 0;
@@ -288,7 +428,7 @@ int doa3pp_remove(char *err, size_t errlen)
         le = GetLastError();
         if (le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) continue;
         if (le == ERROR_SHARING_VIOLATION || le == ERROR_LOCK_VIOLATION)
-            _snprintf_s(err, errlen, _TRUNCATE, "%s in the game's D_3PP folder is in use by another program. "
+            _snprintf_s(err, errlen, _TRUNCATE, "%s in the game's HDD\\D\\PP folder is in use by another program. "
                         "Close it and try again.", names[i]);
         else
             _snprintf_s(err, errlen, _TRUNCATE, "%s could not be deleted (error %lu).", names[i], le);
@@ -374,38 +514,78 @@ const char *doa3_version_boot(void)
     }
     if (raw[0] && want < 0) {
         _snprintf_s(msg, sizeof msg, _TRUNCATE, "The launch option --version=%s names no game version this game "
-                    "knows (japan or plus). Starting DEAD OR ALIVE 3 (JAPAN).", raw);
+                    "knows (japan, europe or plus). Starting the installed default.", raw);
         MessageBoxA(NULL, msg, DOA3_GAME_TITLE, MB_OK | MB_ICONWARNING);
     }
     if (want < 0) want = doa3_version_setting();
-    s_running = DOA3_VERSION_JAPAN;
-    if (want == DOA3_VERSION_PLUS) {
+    {
+        static char s_xbe[MAX_PATH];
+        if (want == DOA3_VERSION_PLUS) {
+            if (doa3pp_installed()) {
+                WideCharToMultiByte(CP_ACP, 0, xbox_path_3pp_dir(), -1, s_xbe, MAX_PATH, NULL, NULL);
+                strcat_s(s_xbe, MAX_PATH, "\\Default.xbe");
+                s_running = DOA3_VERSION_PLUS;
+                g_doa3_plus = 1;
+                xbox_path_set_version(0x54430000u, xbox_path_3pp_dir());   /* 3++'s own title ID: its own saves */
+                fprintf(stderr, "[VERSION] DEAD OR ALIVE 3++ %s (%s)\n", doa3pp_installed(), s_forced ? "launch option" : "setting");
+                fflush(stderr);
+                return s_xbe;
+            }
+            if (s_forced)
+                MessageBoxA(NULL, "DEAD OR ALIVE 3++ is not installed, or its files failed their check.\n\n"
+                            "Install it under GAME > DEAD OR ALIVE 3++.",
+                            DOA3_GAME_TITLE, MB_OK | MB_ICONWARNING);
+            else
+                doa3_version_set_setting(doa3_japan_installed() ? DOA3_VERSION_JAPAN : DOA3_VERSION_PAL);
+            fprintf(stderr, "[VERSION] DEAD OR ALIVE 3++ asked for but not installed\n");
+        } else if (want == DOA3_VERSION_PAL) {
+            if (doa3_europe_installed() && doa3_europe_runtime_supported()) {
+                WideCharToMultiByte(CP_ACP, 0, xbox_path_eu_dir(), -1, s_xbe, MAX_PATH, NULL, NULL);
+                strcat_s(s_xbe, MAX_PATH, "\\Default.xbe");
+                s_running = DOA3_VERSION_PAL;
+                g_doa3_plus = 0;
+                xbox_path_set_version(0x4D53002Du, xbox_path_eu_dir());   /* EUROPE title ID: its own saves */
+                fprintf(stderr, "[VERSION] DEAD OR ALIVE 3 (EUROPE) (%s)\n", s_forced ? "launch option" : "setting");
+                fflush(stderr);
+                return s_xbe;
+            }
+            if (s_forced || !doa3_japan_installed())
+                MessageBoxA(NULL,
+                            "DEAD OR ALIVE 3 (EUROPE) is not installed, or its files failed their check.\n\n"
+                            "Install it under GAME > Game version.",
+                            DOA3_GAME_TITLE, MB_OK | MB_ICONWARNING);
+            else
+                doa3_version_set_setting(DOA3_VERSION_JAPAN);
+            fprintf(stderr, "[VERSION] EUROPE asked for but not installed\n");
+        }
+        /* Default / fallback: JAPAN if installed, else 3++, else EUROPE */
+        if (doa3_japan_installed()) {
+            WideCharToMultiByte(CP_ACP, 0, xbox_path_jp_dir(), -1, s_xbe, MAX_PATH, NULL, NULL);
+            strcat_s(s_xbe, MAX_PATH, "\\Default.xbe");
+            s_running = DOA3_VERSION_JAPAN;
+            g_doa3_plus = 0;
+            xbox_path_set_version(0x54430001u, xbox_path_jp_dir());
+            fprintf(stderr, "[VERSION] DEAD OR ALIVE 3 (JAPAN)\n");
+            fflush(stderr);
+            return s_xbe;
+        }
         if (doa3pp_installed()) {
-            static char s_xbe[MAX_PATH];
             WideCharToMultiByte(CP_ACP, 0, xbox_path_3pp_dir(), -1, s_xbe, MAX_PATH, NULL, NULL);
             strcat_s(s_xbe, MAX_PATH, "\\Default.xbe");
             s_running = DOA3_VERSION_PLUS;
             g_doa3_plus = 1;
-            xbox_path_set_version(0x54430000u, xbox_path_3pp_dir());   /* 3++'s own title ID: its own saves */
-            fprintf(stderr, "[VERSION] DEAD OR ALIVE 3++ %s (%s)\n", doa3pp_installed(), s_forced ? "launch option" : "setting");
+            xbox_path_set_version(0x54430000u, xbox_path_3pp_dir());
+            fprintf(stderr, "[VERSION] DEAD OR ALIVE 3++ %s (fallback)\n", doa3pp_installed());
             fflush(stderr);
             return s_xbe;
         }
-        if (s_forced)
-            MessageBoxA(NULL, "DEAD OR ALIVE 3++ is not installed, or its files failed their check. Starting "
-                        "DEAD OR ALIVE 3 (JAPAN).\n\nInstall it under GAME > DEAD OR ALIVE 3++.",
-                        DOA3_GAME_TITLE, MB_OK | MB_ICONWARNING);
-        else
-            doa3_version_set_setting(DOA3_VERSION_JAPAN);
-        fprintf(stderr, "[VERSION] DEAD OR ALIVE 3++ asked for but not installed: JAPAN\n");
-    } else if (want == DOA3_VERSION_PAL) {
-        if (s_forced)
-            MessageBoxA(NULL, "This game does not support DEAD OR ALIVE 3 (EUROPE) yet. Starting DEAD OR ALIVE 3 (JAPAN).",
-                        DOA3_GAME_TITLE, MB_OK | MB_ICONWARNING);
-        fprintf(stderr, "[VERSION] PAL asked for (not supported yet): JAPAN\n");
+        WideCharToMultiByte(CP_ACP, 0, xbox_path_eu_dir(), -1, s_xbe, MAX_PATH, NULL, NULL);
+        strcat_s(s_xbe, MAX_PATH, "\\Default.xbe");
+        s_running = DOA3_VERSION_PAL;
+        g_doa3_plus = 0;
+        xbox_path_set_version(0x4D53002Du, xbox_path_eu_dir());
+        fprintf(stderr, "[VERSION] DEAD OR ALIVE 3 (EUROPE) (fallback)\n");
+        fflush(stderr);
+        return s_xbe;
     }
-    xbox_path_set_version(0, NULL);
-    fprintf(stderr, "[VERSION] DEAD OR ALIVE 3 (JAPAN)\n");
-    fflush(stderr);
-    return "HDD/D/default.xbe";
 }

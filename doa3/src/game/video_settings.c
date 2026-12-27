@@ -245,10 +245,18 @@ void video_set_scale(int scale)
 }
 
 /* XC_VIDEO dword: XGetVideoFlags returns (value >> 16) & 0x5F, and
- * XC_VIDEO_FLAGS_WIDESCREEN is bit 0 of that. */
+ * XC_VIDEO_FLAGS_WIDESCREEN is bit 0 (0x01), XC_VIDEO_FLAGS_PAL_60HZ is bit 6
+ * (0x40). On EUROPE (PAL-I), report PAL-60 so the game runs at 60 Hz instead
+ * of 50 Hz (sub_0017C1B0 checks bit 0x40 when XGetVideoStandard() == 3). */
 unsigned video_xc_video_value(void)
 {
-    return g_aspect != VIDEO_ASPECT_4_3_FULL ? 0x00010000u : 0u;
+    unsigned v = g_aspect != VIDEO_ASPECT_4_3_FULL ? 0x00010000u : 0u;
+#if defined(DOA3_XBE_ID_MULTI)
+    if (DOA3_IS_PAL()) v |= 0x00400000u;
+#elif defined(DOA3_XBE_ID_EUROPE)
+    v |= 0x00400000u;
+#endif
+    return v;
 }
 
 void video_set_aspect(int aspect)
@@ -265,7 +273,26 @@ void video_set_aspect(int aspect)
  * kernel query returns the requested setting directly. */
 void video_sync_guest_widescreen(void)
 {
-#if defined(DOA3_XBE_ID_JAPAN)
+#if defined(DOA3_XBE_ID_MULTI)
+    volatile uint8_t *m = (volatile uint8_t *)(uintptr_t)g_xbox_mem_offset;
+    volatile uint32_t *pp_w, *pp_fl, *vflag, *ws;
+    if (!g_xbox_mem_offset) return;
+    if (DOA3_IS_PAL()) {
+        *(volatile float *)(m + 0x252018) = video_projection_ratio(g_aspect);
+        m[0x3F4FC4] = 1;
+        pp_w  = (volatile uint32_t *)(m + 0xA03CA0);
+        pp_fl = (volatile uint32_t *)(m + 0xA03CC8);
+        vflag = (volatile uint32_t *)(m + 0xA03CE8);
+        ws    = (volatile uint32_t *)(m + 0xA03D4C);
+    } else {
+        *(volatile float *)(m + 0x251620) = video_projection_ratio(g_aspect);
+        m[0x3F456C] = 1;
+        pp_w  = (volatile uint32_t *)(m + 0xA48C30);
+        pp_fl = (volatile uint32_t *)(m + 0xA48C58);
+        vflag = (volatile uint32_t *)(m + 0xA48C78);
+        ws    = (volatile uint32_t *)(m + 0xA48CDC);
+    }
+#elif defined(DOA3_XBE_ID_JAPAN)
     volatile uint8_t *m = (volatile uint8_t *)(uintptr_t)g_xbox_mem_offset;
     volatile uint32_t *pp_w, *pp_fl, *vflag, *ws;
     if (!g_xbox_mem_offset) return;
@@ -285,6 +312,19 @@ void video_sync_guest_widescreen(void)
     pp_fl = (volatile uint32_t *)(m + 0xA48C58);
     vflag = (volatile uint32_t *)(m + 0xA48C78);
     ws = (volatile uint32_t *)(m + 0xA48CDC);
+#elif defined(DOA3_XBE_ID_EUROPE)
+    volatile uint8_t *m = (volatile uint8_t *)(uintptr_t)g_xbox_mem_offset;
+    volatile uint32_t *pp_w, *pp_fl, *vflag, *ws;
+    if (!g_xbox_mem_offset) return;
+    /* Retail European 3.2: VA 0x252018 in .rdata holds 9/16. */
+    *(volatile float *)(m + 0x252018) = video_projection_ratio(g_aspect);
+    /* Default for movie display option (0 = 4:3, 1 = 16:9) in .data. */
+    m[0x3F4FC4] = 1;
+    /* sub_0017C1B0 caches XC_VIDEO here. */
+    pp_w = (volatile uint32_t *)(m + 0xA03CA0);
+    pp_fl = (volatile uint32_t *)(m + 0xA03CC8);
+    vflag = (volatile uint32_t *)(m + 0xA03CE8);
+    ws = (volatile uint32_t *)(m + 0xA03D4C);
 #elif defined(DOA3_XBE_ID_USA)
     volatile uint8_t *m = (volatile uint8_t *)(uintptr_t)g_xbox_mem_offset;
     volatile uint32_t *pp_w  = (volatile uint32_t *)(m + 0x90F4A8);
@@ -294,7 +334,7 @@ void video_sync_guest_widescreen(void)
 #else
     return;
 #endif
-#if defined(DOA3_XBE_ID_JAPAN) || defined(DOA3_XBE_ID_USA)
+#if defined(DOA3_XBE_ID_JAPAN) || defined(DOA3_XBE_ID_EUROPE) || defined(DOA3_XBE_ID_USA)
     int on = g_aspect != VIDEO_ASPECT_4_3_FULL;
     if (!g_xbox_mem_offset || *pp_w != 0x2D0u) return;
     if (on) { *ws |= 1u;  *pp_fl |= 0x10u;  *vflag |= 1u; }

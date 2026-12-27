@@ -19,12 +19,11 @@
  * General tab. */
 #ifndef DOA3_VERSION_H
 #define DOA3_VERSION_H
-/* Release 2.1.2: build number 0. Test builds toward the next release use
- * that release's numbers with a build number from 1. */
-#define DOA3_VER_MAJOR  2
-#define DOA3_VER_MINOR  1
-#define DOA3_VER_UPDATE 2
-#define DOA3_VER_BUILD  0
-#define DOA3_VER_STR    "2.1.2"
-#define DOA3_VER_FULL_STR "2.1.2"
+/* Build 3.0.0.6 (test build toward 3.0.0 on doa3-2ustages). */
+#define DOA3_VER_MAJOR  3
+#define DOA3_VER_MINOR  0
+#define DOA3_VER_UPDATE 0
+#define DOA3_VER_BUILD  6
+#define DOA3_VER_STR    "3.0.0"
+#define DOA3_VER_FULL_STR "3.0.0.6"
 #endif

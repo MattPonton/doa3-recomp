@@ -42,19 +42,20 @@ static const struct { const char *key, *label, *help; } k_dip[DIP_COUNT] = {
       "skipped (the opening silently, and only the first time; it still plays in the attract "
       "loop later). Always on in netplay." },
     { "Stages2U", "Add DOA2U's stages to the stage lists",
-      "Adds the stages of DEAD OR ALIVE 2 ULTIMATE to the stage lists (single fights: Versus, Sparring, Watch; "
+      "Adds the stages of DEAD OR ALIVE 2 ULTIMATE to the stage lists (Versus, Time Attack, Sparring, Watch, "
       "and Tag Battles where DOA2U has them), finished ports and unfinished ones alike. Needs the stages imported "
-      "from the DOA2 Ultimate disc (DEAD OR ALIVE 2 ULTIMATE, below). Applies the next time Stage Select opens or a mode starts. Offline only: always off in netplay." },
+      "from the DOA2 Ultimate disc (DEAD OR ALIVE 2 ULTIMATE, below). Takes effect at the next launch. Offline only: always off in netplay." },
     { "Bloom2U", "Bloom on DOA2U's stages",
       "The soft glow around bright areas that DEAD OR ALIVE 2 ULTIMATE draws on some of its stages, such as "
-      "Yozakura and Ray House. Turn it off for a plainer, slightly faster picture. DOA3's own stages have none." },
+      "Yozakura and Ray House. STAGE ONLY (default) keeps the stage bloom while preventing fighters from blowing out; "
+      "ON matches DOA2U's full-screen bloom; OFF disables bloom entirely. DOA3's own stages have none." },
 };
 
 /* 1.0.0: the ledge throw damage fix is to ship always on and out of the
  * menu (dip_hidden returning 1 for it). 0.2.25: listed again, on by default;
  * 0.2.28: kept listed for 1.0.0 (Matt: players may want the original). */
 int dip_hidden(dip_switch d) { (void)d; return 0; }
-static int dip_default(int i) { return i == DIP_2U_BLOOM; }   /* 0.2.29: all off, ledge fix included; the 2U stages' bloom is DOA2U's own look: on */
+static int dip_default(int i) { return i == DIP_2U_BLOOM ? DIP_2U_BLOOM_STAGE : 0; }
 
 static volatile LONG g_loaded;
 static volatile LONG g_on[DIP_COUNT];
@@ -63,9 +64,12 @@ static void dip_load(void)
 {
     int i;
     if (g_loaded) return;
-    for (i = 0; i < DIP_COUNT; i++)
-        g_on[i] = GetPrivateProfileIntA("DipSwitches", k_dip[i].key, dip_default(i),
-                                        doa3_settings_ini_path()) != 0;
+    for (i = 0; i < DIP_COUNT; i++) {
+        int v = (int)GetPrivateProfileIntA("DipSwitches", k_dip[i].key, dip_default(i),
+                                           doa3_settings_ini_path());
+        if (i == DIP_2U_BLOOM) g_on[i] = (v < 0 || v > DIP_2U_BLOOM_STAGE) ? DIP_2U_BLOOM_STAGE : v;
+        else g_on[i] = v != 0;
+    }
     /* 1.0.2: Unlock all moved here from the Debug tab ([Debug] UnlockAll);
      * an ini saved before keeps its setting until the switch is saved. */
     if (GetPrivateProfileIntA("DipSwitches", "UnlockAll", -1, doa3_settings_ini_path()) == -1)
@@ -109,7 +113,7 @@ static const unsigned char k_netplay[DIP_COUNT] = {
     [DIP_SKIP_BOOT]            = 1,
     /* rollback.480: offline only for now */
     [DIP_2U_STAGES]            = 0,
-    [DIP_2U_BLOOM]             = 1,
+    [DIP_2U_BLOOM]             = DIP_2U_BLOOM_STAGE,
 };
 
 int dip_netplay_fixed(void)
@@ -126,21 +130,22 @@ int dip_get(dip_switch d)
     if (dip_netplay_fixed()) return k_netplay[d];
     if (dip_hidden(d)) return 1;
     dip_load();
-    return g_on[d] != 0;
+    return (int)g_on[d];
 }
 
 int dip_get_own(dip_switch d)
 {
     if ((unsigned)d >= DIP_COUNT) return 0;
     dip_load();
-    return g_on[d] != 0;
+    return (int)g_on[d];
 }
 
 void dip_set(dip_switch d, int on)
 {
     if ((unsigned)d >= DIP_COUNT) return;
     dip_load();
-    g_on[d] = on ? 1 : 0;
+    if (d == DIP_2U_BLOOM) g_on[d] = (on < 0) ? 0 : (on > DIP_2U_BLOOM_STAGE ? DIP_2U_BLOOM_STAGE : on);
+    else g_on[d] = on ? 1 : 0;
 }
 
 void dip_reset(void)
@@ -155,8 +160,10 @@ int dip_save(void)
     int i, ok = 1;
     dip_load();
     for (i = 0; i < DIP_COUNT; i++)
-        if (!dip_hidden((dip_switch)i))
-            ok &= WritePrivateProfileStringA("DipSwitches", k_dip[i].key, g_on[i] ? "1" : "0",
+        if (!dip_hidden((dip_switch)i)) {
+            const char *val = g_on[i] == 2 ? "2" : (g_on[i] ? "1" : "0");
+            ok &= WritePrivateProfileStringA("DipSwitches", k_dip[i].key, val,
                                              doa3_settings_ini_path()) != 0;
+        }
     return ok;
 }

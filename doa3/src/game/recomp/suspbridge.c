@@ -49,15 +49,15 @@
 #define ST  D2S_SUSPBRIDGE
 
 /* ── DOA3 ─────────────────────────────────────────────────────────────── */
-#define A_STAGE_BANK_INDEX   0xC59865u   /* the slot being drawn */
-#define A_SLOT_FILES         0x5A0D70u   /* per slot {xpr, dat, ?} */
-#define A_WORLD_MATRIX       0x5964B0u
-#define A_PAUSED             0x5A27A0u
-#define A_PHASE              0x596A37u   /* round phase: 1 fight, 2 KO, 3 the KO replay, 4 win pose */
-#define A_TIER_DONE          0xC59862u   /* a transition was applied (DetectStageFall waits) */
-#define A_FALLING            0x9B26BCu   /* byte a fighter: 1 FALLING */
-#define A_FALLER             0x59301Cu   /* the transition's faller */
-#define A_THROW_TBL          0x2D3CD8u   /* DOA3's stage-fall throw moves: 6 rows of 24 bytes {u16 char, u16 throw, u16 moves at +4 / +6 / +8} */
+#define A_STAGE_BANK_INDEX   D2S_VA(0xC59865u)   /* the slot being drawn */
+#define A_SLOT_FILES         D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} */
+#define A_WORLD_MATRIX       D2S_VA(0x5964B0u)
+#define A_PAUSED             D2S_VA(0x5A27A0u)
+#define A_PHASE              D2S_VA(0x596A37u)   /* round phase: 1 fight, 2 KO, 3 the KO replay, 4 win pose */
+#define A_TIER_DONE          D2S_VA(0xC59862u)   /* a transition was applied (DetectStageFall waits) */
+#define A_FALLING            D2S_VA(0x9B26BCu)   /* byte a fighter: 1 FALLING */
+#define A_FALLER             D2S_VA(0x59301Cu)   /* the transition's faller */
+#define A_THROW_TBL          D2S_VA(0x2D3CD8u)   /* DOA3's stage-fall throw moves: 6 rows of 24 bytes {u16 char, u16 throw, u16 moves at +4 / +6 / +8} */
 #define N_THROW_TBL          6
 #define P_CHAR  0x01u
 #define P_X     0x04u
@@ -66,12 +66,12 @@
 #define P_ROT   0x14u
 #define P_MOVE  0x2Eu
 #define P_STATE 0x33u   /* 1 JUMPING, 4 THROWING, 6 HOLDING, 0xA / 0xB thrown / held */
-#define G_MIN_X   0x9B80E0u
-#define G_CELL    0x9B80E8u
-#define G_REF_Y   0x9B80ECu
-#define G_COUNT_X 0x9B80F4u
-#define G_MIN_Z   0x9B80FCu
-#define G_COUNT_Z 0x9B8100u
+#define G_MIN_X   D2S_VA(0x9B80E0u)
+#define G_CELL    D2S_VA(0x9B80E8u)
+#define G_REF_Y   D2S_VA(0x9B80ECu)
+#define G_COUNT_X D2S_VA(0x9B80F4u)
+#define G_MIN_Z   D2S_VA(0x9B80FCu)
+#define G_COUNT_Z D2S_VA(0x9B8100u)
 
 /* ── DOA2.xbe ─────────────────────────────────────────────────────────── */
 #define X_BR_CFG      0x6E26DCu   /* {from xyz, to xyz, width, s32 segments, segment, sag factor} */
@@ -922,7 +922,7 @@ static int sb_jump_anchor(int j, float *xyzw)
 {
     float x, z;
     if (d2s_prev_tid(ST) != 0 || j < 0 || j > 1) return 0;
-    if (MEM8(0x9B2832u) != 0xFFu) { x = MEMF(0x9B26C4u); z = MEMF(0x9B26CCu); }
+    if (MEM8(D2S_VA(0x9B2832u)) != 0xFFu) { x = MEMF(D2S_VA(0x9B26C4u)); z = MEMF(D2S_VA(0x9B26CCu)); }
     else { x = MEMF(pl(j) + P_X); z = MEMF(pl(j) + P_Z); }
     z = z > 0.0f ? -0.25f : 0.25f;
     xyzw[0] = x;

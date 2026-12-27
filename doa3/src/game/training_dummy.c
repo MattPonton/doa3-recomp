@@ -1,6 +1,6 @@
 #include "training_dummy.h"
 #include "recomp/recomp_types.h"
-#include "recomp/gen/xbe_layout.h"
+#include "xbe_layout.h"
 #include "online/netplay_session.h"
 #include "free_camera.h"
 #include "ui/doa3_ui.h"
@@ -37,15 +37,15 @@ static unsigned short s_previous;
  * each other, so the dummy's is the player's flipped). */
 static int direction_settled(unsigned side)
 {
-    unsigned rec=0x59CF58+side*0x68, mv=MEM16(rec+0x2E), st=MEM8(rec+0x33);
+    unsigned rec=DOA3_VA(0x59CF58)+side*0x68, mv=MEM16(rec+0x2E), st=MEM8(rec+0x33);
     if (mv>=0x90 && mv<=0x95) return 0;
     return st==0 || st==1 || st==2 || st==3 || st==16;
 }
 static int dummy_mirrored(void)
 {
     if (!direction_settled(s_dummy) && direction_settled(s_human))
-        return MEM8(0x4DA37C+s_human)!=1;
-    return MEM8(0x4DA37C+s_dummy)==1;
+        return MEM8(DOA3_VA(0x4DA37C)+s_human)!=1;
+    return MEM8(DOA3_VA(0x4DA37C)+s_dummy)==1;
 }
 static unsigned char s_old_port, s_old_human, s_old_analog;
 static unsigned char s_aggregate[0x2C], s_extra[8], s_bindings[20];
@@ -79,8 +79,8 @@ static float s_stagger_value[2] = { 1.0f, 1.0f };
  * Sparring with the tag flag 0xC59866 (what the input code itself checks). */
 static int sparring_is_tag(void)
 {
-    if (MEM8(0x5A2858)==11 || MEM8(0x596A33)==11) return 1;
-    return MEM8(0x5A2858)==7 && MEM8(0xC59866)!=0;
+    if (MEM8(DOA3_VA(0x5A2858))==11 || MEM8(DOA3_VA(0x596A33))==11) return 1;
+    return MEM8(DOA3_VA(0x5A2858))==7 && MEM8(DOA3_VA(0xC59866))!=0;
 }
 static int tag_sparring(void)
 {
@@ -110,30 +110,30 @@ static int coop_on(void)
 }
 static int coop_sparring(void)
 {
-    return coop_on() && (MEM8(0x5A2858)==7 || MEM8(0x5A2858)==11);
+    return coop_on() && (MEM8(DOA3_VA(0x5A2858))==7 || MEM8(DOA3_VA(0x5A2858))==11);
 }
 /* rollback.160: Time Attack Tag (3) and Survival Tag (5), by the battle mode
  * 0x596A33 and IsTagMode 0xC59866. The human side there is 0x598AF2 (set
  * by the select, 0xCA620: 0 when side 0 is human). */
 static int coop_tag_run(void)
 {
-    unsigned m=MEM8(0x596A33);
-    return coop_on() && MEM8(0xC59866) && (m==3 || m==5);
+    unsigned m=MEM8(DOA3_VA(0x596A33));
+    return coop_on() && MEM8(DOA3_VA(0xC59866)) && (m==3 || m==5);
 }
 /* the other player's port, or -1 */
 static int coop_port_for(unsigned human)
 {
     unsigned hp;
     if (human>=2) return -1;
-    hp=MEM8(0x30E3F4+human);
+    hp=MEM8(DOA3_VA(0x30E3F4)+human);
     return hp==0 ? 1 : hp==1 ? 0 : -1;
 }
-static int coop_port(void) { return coop_port_for(MEM8(0xC58E47)); }
+static int coop_port(void) { return coop_port_for(MEM8(DOA3_VA(0xC58E47))); }
 
 int training_available(void)
 {
 #if defined(DOA3_XBE_ID_JAPAN)
-    return !netplay_active() && (MEM8(0x5A2858)==7 || MEM8(0x5A2858)==11);
+    return !netplay_active() && (MEM8(DOA3_VA(0x5A2858))==7 || MEM8(DOA3_VA(0x5A2858))==11);
 #else
     return 0;
 #endif
@@ -142,12 +142,12 @@ int training_available(void)
 /* Singles Sparring with the fight running and the dummy on the CPU. */
 static int singles_ready(void)
 {
-    if (MEM8(0xC59866) || MEM8(0xC58E49) || MEM8(0xC58E3A) || free_camera_enabled()) return 0;
-    unsigned human=MEM8(0xC58E47), dummy=MEM8(0xC58E48);
-    unsigned phase=MEM8(0x596A37);
+    if (MEM8(DOA3_VA(0xC59866)) || MEM8(DOA3_VA(0xC58E49)) || MEM8(DOA3_VA(0xC58E3A)) || free_camera_enabled()) return 0;
+    unsigned human=MEM8(DOA3_VA(0xC58E47)), dummy=MEM8(DOA3_VA(0xC58E48));
+    unsigned phase=MEM8(DOA3_VA(0x596A37));
     return (phase==1 || phase==2) && human<2 && dummy==(human^1) &&
-        MEM8(0x59CF58+human*0x68)==1 &&
-        MEM8(0x59CF58+dummy*0x68)==0 && MEM8(0x30E3F4+human)<4;
+        MEM8(DOA3_VA(0x59CF58)+human*0x68)==1 &&
+        MEM8(DOA3_VA(0x59CF58)+dummy*0x68)==0 && MEM8(DOA3_VA(0x30E3F4)+human)<4;
 }
 
 /* rollback.182: Co-Op Sparring: the dummy's human flag may be set by the
@@ -156,11 +156,11 @@ static int singles_ready(void)
  * anyway. */
 static int singles_ready_coop(void)
 {
-    if (MEM8(0xC59866) || MEM8(0xC58E49) || MEM8(0xC58E3A) || free_camera_enabled()) return 0;
-    unsigned human=MEM8(0xC58E47), dummy=MEM8(0xC58E48);
-    unsigned phase=MEM8(0x596A37);
+    if (MEM8(DOA3_VA(0xC59866)) || MEM8(DOA3_VA(0xC58E49)) || MEM8(DOA3_VA(0xC58E3A)) || free_camera_enabled()) return 0;
+    unsigned human=MEM8(DOA3_VA(0xC58E47)), dummy=MEM8(DOA3_VA(0xC58E48));
+    unsigned phase=MEM8(DOA3_VA(0x596A37));
     return (phase==1 || phase==2) && human<2 && dummy==(human^1) &&
-        MEM8(0x59CF58+human*0x68)==1 && MEM8(0x30E3F4+human)<4;
+        MEM8(DOA3_VA(0x59CF58)+human*0x68)==1 && MEM8(DOA3_VA(0x30E3F4)+human)<4;
 }
 
 int training_can_record(void)
@@ -171,17 +171,17 @@ int training_can_record(void)
 static void control_end(void)
 {
     if (s_partner_main_modified) {
-        MEM8(0x30E3F4+s_partner_side)=s_partner_old_main;
+        MEM8(DOA3_VA(0x30E3F4)+s_partner_side)=s_partner_old_main;
         s_partner_main_modified=0;
     }
     if (s_partner_modified) {
-        MEM8(0x30E3F6+s_partner_side)=s_partner_old_port;
-        MEM8(0x596A40+s_partner_side)=s_partner_old_two;
+        MEM8(DOA3_VA(0x30E3F6)+s_partner_side)=s_partner_old_port;
+        MEM8(DOA3_VA(0x596A40)+s_partner_side)=s_partner_old_two;
         s_partner_modified=0;
     }
     if (!s_ctrl_modified) return;
-    MEM8(0x30E3F4+s_ctrl_dummy)=s_ctrl_old_port;
-    MEM8(0x59CF58+s_ctrl_dummy*0x68)=s_ctrl_old_human;
+    MEM8(DOA3_VA(0x30E3F4)+s_ctrl_dummy)=s_ctrl_old_port;
+    MEM8(DOA3_VA(0x59CF58)+s_ctrl_dummy*0x68)=s_ctrl_old_human;
     s_ctrl_modified=0;
 }
 
@@ -189,18 +189,18 @@ void training_input_end(void)
 {
     control_end();
     if (!s_modified) return;
-    memcpy(s_stick_extra,(void *)XBOX_PTR(0x4DA600+s_virtual_port*8),sizeof(s_stick_extra));
-    memcpy(s_filter,(void *)XBOX_PTR(0x4DA5C0+s_virtual_port*16),sizeof(s_filter));
-    memcpy((void *)XBOX_PTR(0x4DA5C0+s_virtual_port*16),s_old_filter,sizeof(s_old_filter));
-    memcpy((void *)XBOX_PTR(0x73C8D0+s_virtual_port*0x2C),s_aggregate,sizeof(s_aggregate));
-    memcpy((void *)XBOX_PTR(0x4DA600+s_virtual_port*8),s_extra,sizeof(s_extra));
-    memcpy((void *)XBOX_PTR(0x3F6308+s_virtual_port*20),s_bindings,sizeof(s_bindings));
-    MEM8(0x5A0B41+s_virtual_port)=s_old_analog;
-    MEM8(0x30E3F4+s_dummy)=s_old_port;
-    MEM8(0x59CF58+s_dummy*0x68)=s_old_human;
+    memcpy(s_stick_extra,(void *)XBOX_PTR(DOA3_VA(0x4DA600)+s_virtual_port*8),sizeof(s_stick_extra));
+    memcpy(s_filter,(void *)XBOX_PTR(DOA3_VA(0x4DA5C0)+s_virtual_port*16),sizeof(s_filter));
+    memcpy((void *)XBOX_PTR(DOA3_VA(0x4DA5C0)+s_virtual_port*16),s_old_filter,sizeof(s_old_filter));
+    memcpy((void *)XBOX_PTR(DOA3_VA(0x73C8D0)+s_virtual_port*0x2C),s_aggregate,sizeof(s_aggregate));
+    memcpy((void *)XBOX_PTR(DOA3_VA(0x4DA600)+s_virtual_port*8),s_extra,sizeof(s_extra));
+    memcpy((void *)XBOX_PTR(DOA3_VA(0x3F6308)+s_virtual_port*20),s_bindings,sizeof(s_bindings));
+    MEM8(DOA3_VA(0x5A0B41)+s_virtual_port)=s_old_analog;
+    MEM8(DOA3_VA(0x30E3F4)+s_dummy)=s_old_port;
+    MEM8(DOA3_VA(0x59CF58)+s_dummy*0x68)=s_old_human;
     if (s_record_tick) {
-        memcpy((void *)XBOX_PTR(0x73C8D0+s_port*0x2C),s_human_aggregate,sizeof(s_human_aggregate));
-        memcpy((void *)XBOX_PTR(0x4DA600+s_port*8),s_human_extra,sizeof(s_human_extra));
+        memcpy((void *)XBOX_PTR(DOA3_VA(0x73C8D0)+s_port*0x2C),s_human_aggregate,sizeof(s_human_aggregate));
+        memcpy((void *)XBOX_PTR(DOA3_VA(0x4DA600)+s_port*8),s_human_extra,sizeof(s_human_extra));
     }
     s_modified=0;
 }
@@ -225,23 +225,23 @@ int training_start(int mode, int slot, int loop)
     if (!training_can_record() || slot<0 || slot>=TRAINING_SLOTS ||
         (mode!=TRAINING_RECORD && mode!=TRAINING_PLAY)) return 0;
     if (mode==TRAINING_PLAY && !s_slots[slot].length) return 0;
-    s_human=MEM8(0xC58E47); s_dummy=s_human^1;
-    s_character=MEM8(0x59CF59+s_dummy*0x68);
-    s_port=MEM8(0x30E3F4+s_human);
+    s_human=MEM8(DOA3_VA(0xC58E47)); s_dummy=s_human^1;
+    s_character=MEM8(DOA3_VA(0x59CF59)+s_dummy*0x68);
+    s_port=MEM8(DOA3_VA(0x30E3F4)+s_human);
     s_virtual_port=(s_port+1)%4;
     s_slot=slot; s_frame=0; s_loop=loop!=0; s_mode=mode;
     memset(s_filter,0,sizeof(s_filter));
     memset(s_stick_extra,0,sizeof(s_stick_extra));
     if (mode==TRAINING_RECORD) {
         s_slots[slot].length=0;
-        memcpy(s_slots[slot].bindings,(void *)XBOX_PTR(0x3F6308+s_port*20),20);
+        memcpy(s_slots[slot].bindings,(void *)XBOX_PTR(DOA3_VA(0x3F6308)+s_port*20),20);
     }
     /* Discard old command history when taking control; do not alter the native
      * training configuration or the characters' current moves/positions. */
-    memset((void *)XBOX_PTR(0x4DA1D0+s_dummy*0x82),0,0x82);
-    MEM16(0x591F54+s_dummy*2)=0;
-    MEM16(0x5A27C4+s_dummy*2)=0;
-    MEM16(0x596A8C+s_dummy*2)=0;
+    memset((void *)XBOX_PTR(DOA3_VA(0x4DA1D0)+s_dummy*0x82),0,0x82);
+    MEM16(DOA3_VA(0x591F54)+s_dummy*2)=0;
+    MEM16(DOA3_VA(0x5A27C4)+s_dummy*2)=0;
+    MEM16(DOA3_VA(0x596A8C)+s_dummy*2)=0;
     return 1;
 }
 
@@ -261,16 +261,16 @@ void training_status(TrainingStatus *out)
 int training_human_port(void)
 {
     if (!training_available()) return -1;
-    unsigned human=MEM8(0xC58E47);
+    unsigned human=MEM8(DOA3_VA(0xC58E47));
     if (human>=2) return -1;
-    unsigned port=MEM8(0x30E3F4+human);
+    unsigned port=MEM8(DOA3_VA(0x30E3F4)+human);
     return port<4 ? (int)port : -1;
 }
 
 int training_human_side(void)
 {
     if (!training_available()) return -1;
-    unsigned human=MEM8(0xC58E47);
+    unsigned human=MEM8(DOA3_VA(0xC58E47));
     return human<2 ? (int)human : -1;
 }
 
@@ -286,17 +286,17 @@ int training_side_port(int side)
 #if defined(DOA3_XBE_ID_JAPAN)
     unsigned rec, port, partner, human;
     if (side<0 || side>1) return -1;
-    rec=0x59CF58+(unsigned)side*0x68;
-    partner=MEM8(0xC59866) && MEM8(rec+3)==(unsigned)side+2;
+    rec=DOA3_VA(0x59CF58)+(unsigned)side*0x68;
+    partner=MEM8(DOA3_VA(0xC59866)) && MEM8(rec+3)==(unsigned)side+2;
     if (coop_on()) {
-        human=coop_tag_run() ? MEM8(0x598AF2) : MEM8(0xC58E47);
+        human=coop_tag_run() ? MEM8(DOA3_VA(0x598AF2)) : MEM8(DOA3_VA(0xC58E47));
         if (human<2) {
             if (coop_tag_run() && (unsigned)side==human && partner) return coop_port_for(human);
-            if (coop_sparring() && !MEM8(0xC59866) && (unsigned)side==(human^1)) return coop_port_for(human);
+            if (coop_sparring() && !MEM8(DOA3_VA(0xC59866)) && (unsigned)side==(human^1)) return coop_port_for(human);
         }
     }
     if (MEM8(rec)!=1) return -1;
-    port=MEM8(0x30E3F4+(partner && MEM8(0x596A40+side) ? side+2 : side));
+    port=MEM8(DOA3_VA(0x30E3F4)+(partner && MEM8(DOA3_VA(0x596A40)+side) ? side+2 : side));
     return port<4 ? (int)port : -1;
 #else
     (void)side;
@@ -309,7 +309,7 @@ int training_side_port(int side)
 int training_fight_phase(void)
 {
 #if defined(DOA3_XBE_ID_JAPAN)
-    return MEM8(0x596A37);
+    return MEM8(DOA3_VA(0x596A37));
 #else
     return -1;
 #endif
@@ -347,7 +347,8 @@ int training_fight_live(void)
 int training_port_connected(int port)
 {
     /* The game's open-device mask: set while a pad is plugged into the port. */
-    return port>=0 && port<4 && (MEM32(0x73C8C8) & (1u<<port))!=0;
+    uint32_t open_mask_va = DOA3_IS_PAL() ? 0x006F7928u : 0x0073C8C8u;
+    return port>=0 && port<4 && (MEM32(open_mask_va) & (1u<<port))!=0;
 }
 
 void training_control_set(int enabled, int port)
@@ -367,7 +368,7 @@ int training_control_partner(void) { return tag_sparring(); }
 
 float training_stagger_get(int side)
 {
-    return (side==0 || side==1) ? MEMF(0x4DA2D4+side*4) : 1.0f;
+    return (side==0 || side==1) ? MEMF(DOA3_VA(0x4DA2D4)+side*4) : 1.0f;
 }
 
 void training_stagger_hold(int side, int enabled, float value)
@@ -411,7 +412,7 @@ int training_coop_stagger_side(void)
 {
     unsigned human;
     if (!coop_sparring() || !sparring_is_tag()) return -1;
-    human=MEM8(0xC58E47);
+    human=MEM8(DOA3_VA(0xC58E47));
     return human<2 ? (int)(human^1u) : -1;
 }
 static unsigned coop_stagger_byte(void)
@@ -476,7 +477,7 @@ static void stagger_apply(void)
     unsigned side;
     float v;
     for (side=0; side<2; ++side)
-        if (stagger_held(side, &v)) MEMF(0x4DA2D4+side*4)=v;
+        if (stagger_held(side, &v)) MEMF(DOA3_VA(0x4DA2D4)+side*4)=v;
 }
 
 /* The dummy is marked human and pointed at the chosen port for the input
@@ -498,27 +499,27 @@ static int partner_begin(void)
     int port, enabled=coop ? 1 : s_ctrl_enabled;
     unsigned human, phase;
     if (!run && (coop ? !sparring_is_tag() : !tag_sparring())) return 0;   /* not Tag Sparring: singles rules */
-    human=run ? MEM8(0x598AF2) : MEM8(0xC58E47); phase=MEM8(0x596A37);
+    human=run ? MEM8(DOA3_VA(0x598AF2)) : MEM8(DOA3_VA(0xC58E47)); phase=MEM8(DOA3_VA(0x596A37));
     port=coop ? coop_port_for(human) : s_ctrl_port;
     {   static unsigned s_logged_phase=99;
         if (phase!=s_logged_phase) {
             s_logged_phase=phase;
             fprintf(stderr, "[SPARRING] tag: phase %u mode %u/%u tag %u human %u ports %u %u %u %u two %u %u member %u %u on %d port %d\n",
-                    phase, MEM8(0x5A2858), MEM8(0x596A33), MEM8(0xC59866), human,
-                    MEM8(0x30E3F4), MEM8(0x30E3F5), MEM8(0x30E3F6), MEM8(0x30E3F7),
-                    MEM8(0x596A40), MEM8(0x596A41), MEM8(0x59CF5B), MEM8(0x59CFC3), enabled, port);
+                    phase, MEM8(DOA3_VA(0x5A2858)), MEM8(DOA3_VA(0x596A33)), MEM8(DOA3_VA(0xC59866)), human,
+                    MEM8(DOA3_VA(0x30E3F4)), MEM8(DOA3_VA(0x30E3F5)), MEM8(DOA3_VA(0x30E3F6)), MEM8(DOA3_VA(0x30E3F7)),
+                    MEM8(DOA3_VA(0x596A40)), MEM8(DOA3_VA(0x596A41)), MEM8(DOA3_VA(0x59CF5B)), MEM8(DOA3_VA(0x59CFC3)), enabled, port);
             fflush(stderr);
         }
     }
     if (!enabled || human>=2 || port<0 ||
-        (phase>2 && !run) || (phase==0 && !run) || port==MEM8(0x30E3F4+human) || !training_port_connected(port)) {
+        (phase>2 && !run) || (phase==0 && !run) || port==MEM8(DOA3_VA(0x30E3F4)+human) || !training_port_connected(port)) {
         s_ctrl_active=0; return 1;
     }
     s_partner_side=human;
-    s_partner_old_port=MEM8(0x30E3F6+human);
-    s_partner_old_two=MEM8(0x596A40+human);
-    MEM8(0x30E3F6+human)=(unsigned char)port;
-    MEM8(0x596A40+human)=1;
+    s_partner_old_port=MEM8(DOA3_VA(0x30E3F6)+human);
+    s_partner_old_two=MEM8(DOA3_VA(0x596A40)+human);
+    MEM8(DOA3_VA(0x30E3F6)+human)=(unsigned char)port;
+    MEM8(DOA3_VA(0x596A40)+human)=1;
     /* rollback.165: in Time Attack / Survival Tag the flag and the partner
      * port stay set (as Tag Battle keeps them): the replay and WINNER skips
      * (phases 3-5) and other checks outside the input window read the
@@ -529,9 +530,9 @@ static int partner_begin(void)
      * [TAGIN] log: tags at phase 1, no phase 2 until the round ends); the
      * swap there made the waiting slot 0 read the partner's pad too, so
      * the primary could not tag back in. */
-    if (phase==0 && MEM8(0x59CF5B+human*0x68)==human+2) {
-        s_partner_old_main=MEM8(0x30E3F4+human);
-        MEM8(0x30E3F4+human)=(unsigned char)port;
+    if (phase==0 && MEM8(DOA3_VA(0x59CF5B)+human*0x68)==human+2) {
+        s_partner_old_main=MEM8(DOA3_VA(0x30E3F4)+human);
+        MEM8(DOA3_VA(0x30E3F4)+human)=(unsigned char)port;
         s_partner_main_modified=1;
         {   static unsigned s_said_phase=99;
             if (s_said_phase!=phase) {
@@ -550,23 +551,23 @@ static int partner_begin(void)
          * flipped by 2 when 0x59CF44[side*5] == 0x588838[side*5]. Log those
          * whenever they change. */
         static unsigned s_last=0xFFFFFFFFu;
-        unsigned rec=0x59CF58+human*0x68;
-        unsigned key=MEM8(rec+3) | (MEM8(0x59CF44+human*5)<<8) | (MEM8(0x588838+human*5)<<16) |
-                     (MEM8(0x596A34)<<24);
+        unsigned rec=DOA3_VA(0x59CF58)+human*0x68;
+        unsigned key=MEM8(rec+3) | (MEM8(DOA3_VA(0x59CF44)+human*5)<<8) | (MEM8(DOA3_VA(0x588838)+human*5)<<16) |
+                     (MEM8(DOA3_VA(0x596A34))<<24);
         if (key!=s_last) {
             s_last=key;
             fprintf(stderr, "[COOP] phase %u side %u: index %u loaded %u first pick %u (588839 %u) 596A34 %u -> active slot %u, waiting slot %u; ports %u %u\n",
-                    phase, human, MEM8(rec+3), MEM8(0x59CF44+human*5), MEM8(0x588838+human*5),
-                    MEM8(0x588839+human*5), MEM8(0x596A34),
-                    MEM8(rec+3) ^ (MEM8(0x59CF44+human*5)!=MEM8(0x588838+human*5) ? 2u : 0u),
-                    MEM8(rec+3) ^ (MEM8(0x59CF44+human*5)==MEM8(0x588838+human*5) ? 2u : 0u),
-                    MEM8(0x30E3F4+human), MEM8(0x30E3F6+human));
+                    phase, human, MEM8(rec+3), MEM8(DOA3_VA(0x59CF44)+human*5), MEM8(DOA3_VA(0x588838)+human*5),
+                    MEM8(DOA3_VA(0x588839)+human*5), MEM8(DOA3_VA(0x596A34)),
+                    MEM8(rec+3) ^ (MEM8(DOA3_VA(0x59CF44)+human*5)!=MEM8(DOA3_VA(0x588838)+human*5) ? 2u : 0u),
+                    MEM8(rec+3) ^ (MEM8(DOA3_VA(0x59CF44)+human*5)==MEM8(DOA3_VA(0x588838)+human*5) ? 2u : 0u),
+                    MEM8(DOA3_VA(0x30E3F4)+human), MEM8(DOA3_VA(0x30E3F6)+human));
             fflush(stderr);
         }
     }
     if (!s_ctrl_active) {
         fprintf(stderr, "[SPARRING] %s: partner on the Player %d controller (side %u)%s\n",
-                run ? (MEM8(0x596A33)==3 ? "Time Attack Tag" : "Survival Tag") : "Tag Sparring", port+1, human,
+                run ? (MEM8(DOA3_VA(0x596A33))==3 ? "Time Attack Tag" : "Survival Tag") : "Tag Sparring", port+1, human,
                 coop ? ", Co-Op" : "");
         fflush(stderr);
     }
@@ -601,31 +602,31 @@ void training_coop_start_begin(int pause)
      * the call the dummy's side is human, its port its player's. */
     if (pause && coop_sparring() && !sparring_is_tag()) {
         unsigned dummy;
-        human=MEM8(0xC58E47); phase=MEM8(0x596A37);
+        human=MEM8(DOA3_VA(0xC58E47)); phase=MEM8(DOA3_VA(0x596A37));
         if (human>=2 || phase>2) return;
         dummy=human^1;
         port=coop_port_for(human);
         if (port<0 || !training_port_connected(port)) return;
         s_wrap_dummy=dummy;
-        s_wrap_dummy_human=MEM8(0x59CF58+dummy*0x68);
-        s_wrap_dummy_port=MEM8(0x30E3F4+dummy);
-        MEM8(0x59CF58+dummy*0x68)=1;
-        MEM8(0x30E3F4+dummy)=(unsigned char)port;
+        s_wrap_dummy_human=MEM8(DOA3_VA(0x59CF58)+dummy*0x68);
+        s_wrap_dummy_port=MEM8(DOA3_VA(0x30E3F4)+dummy);
+        MEM8(DOA3_VA(0x59CF58)+dummy*0x68)=1;
+        MEM8(DOA3_VA(0x30E3F4)+dummy)=(unsigned char)port;
         s_wrap_human_on=1;
         return;
     }
     if (!coop_tag_run()) return;
-    human=MEM8(0x598AF2); phase=MEM8(0x596A37);
+    human=MEM8(DOA3_VA(0x598AF2)); phase=MEM8(DOA3_VA(0x596A37));
     if (pause && phase>2) return;
     port=coop_port_for(human);
     if (human>=2 || port<0 || !training_port_connected(port)) return;
     s_wrap_side=human; s_wrap_port=(unsigned)port;
-    s_wrap_two=MEM8(0x596A40+human);
-    s_wrap_partner=MEM8(0x30E3F6+human);
-    s_wrap_claimed=MEM8(0xC5985C+port);
-    MEM8(0x596A40+human)=1;
-    MEM8(0x30E3F6+human)=(unsigned char)port;
-    MEM8(0xC5985C+port)=1;
+    s_wrap_two=MEM8(DOA3_VA(0x596A40)+human);
+    s_wrap_partner=MEM8(DOA3_VA(0x30E3F6)+human);
+    s_wrap_claimed=MEM8(DOA3_VA(0xC5985C)+port);
+    MEM8(DOA3_VA(0x596A40)+human)=1;
+    MEM8(DOA3_VA(0x30E3F6)+human)=(unsigned char)port;
+    MEM8(DOA3_VA(0xC5985C)+port)=1;
     s_wrap_on=1;
 }
 /* rollback.167: back to the character select from the pause in Co-Op Time
@@ -641,26 +642,26 @@ void training_coop_select_reset(void)
 {
     unsigned human;
     if (!coop_tag_run()) return;
-    human=MEM8(0x598AF2);
+    human=MEM8(DOA3_VA(0x598AF2));
     if (human>=2) return;
-    if (MEM8(0x596A40+human) || MEM8(0x30E3F6+human)!=MEM8(0x30E3F4+human)) {
+    if (MEM8(DOA3_VA(0x596A40)+human) || MEM8(DOA3_VA(0x30E3F6)+human)!=MEM8(DOA3_VA(0x30E3F4)+human)) {
         fprintf(stderr, "[COOP] back to the character select: side %u to one controller again\n", human);
         fflush(stderr);
     }
-    MEM8(0x596A40+human)=0;
-    MEM8(0x30E3F6+human)=MEM8(0x30E3F4+human);
+    MEM8(DOA3_VA(0x596A40)+human)=0;
+    MEM8(DOA3_VA(0x30E3F6)+human)=MEM8(DOA3_VA(0x30E3F4)+human);
 }
 void training_coop_start_end(void)
 {
     if (s_wrap_human_on) {
-        MEM8(0x30E3F4+s_wrap_dummy)=s_wrap_dummy_port;
-        MEM8(0x59CF58+s_wrap_dummy*0x68)=s_wrap_dummy_human;
+        MEM8(DOA3_VA(0x30E3F4)+s_wrap_dummy)=s_wrap_dummy_port;
+        MEM8(DOA3_VA(0x59CF58)+s_wrap_dummy*0x68)=s_wrap_dummy_human;
         s_wrap_human_on=0;
     }
     if (!s_wrap_on) return;
-    MEM8(0xC5985C+s_wrap_port)=s_wrap_claimed;
-    MEM8(0x30E3F6+s_wrap_side)=s_wrap_partner;
-    MEM8(0x596A40+s_wrap_side)=s_wrap_two;
+    MEM8(DOA3_VA(0xC5985C)+s_wrap_port)=s_wrap_claimed;
+    MEM8(DOA3_VA(0x30E3F6)+s_wrap_side)=s_wrap_partner;
+    MEM8(DOA3_VA(0x596A40)+s_wrap_side)=s_wrap_two;
     s_wrap_on=0;
 }
 
@@ -671,12 +672,12 @@ static void control_begin(void)
     if (partner_begin()) return;
     /* The overlay being open does not matter (0.1.14): only recording
      * stops with it, since the recorder reads the player's own pad. */
-    int want=coop ? (port>=0 && singles_ready_coop() && port!=(int)MEM8(0x30E3F4+MEM8(0xC58E47)) &&
+    int want=coop ? (port>=0 && singles_ready_coop() && port!=(int)MEM8(DOA3_VA(0x30E3F4)+MEM8(DOA3_VA(0xC58E47))) &&
                      training_port_connected(port))
                   : (s_ctrl_enabled && s_mode==TRAINING_IDLE && training_can_record() &&
                      port!=training_human_port() && training_port_connected(port));
     if (!want) { s_ctrl_active=0; return; }
-    s_ctrl_dummy=MEM8(0xC58E47)^1;
+    s_ctrl_dummy=MEM8(DOA3_VA(0xC58E47))^1;
     if (coop && !s_ctrl_active) {
         fprintf(stderr, "[SPARRING] Co-Op: dummy on the Player %d controller (side %u)\n", port+1, s_ctrl_dummy);
         fflush(stderr);
@@ -686,15 +687,15 @@ static void control_begin(void)
     if (!s_ctrl_active && !coop) {
         /* Taking over from the CPU: drop its pending command history, as
          * recording does. */
-        memset((void *)XBOX_PTR(0x4DA1D0+s_ctrl_dummy*0x82),0,0x82);
-        MEM16(0x591F54+s_ctrl_dummy*2)=0;
-        MEM16(0x5A27C4+s_ctrl_dummy*2)=0;
-        MEM16(0x596A8C+s_ctrl_dummy*2)=0;
+        memset((void *)XBOX_PTR(DOA3_VA(0x4DA1D0)+s_ctrl_dummy*0x82),0,0x82);
+        MEM16(DOA3_VA(0x591F54)+s_ctrl_dummy*2)=0;
+        MEM16(DOA3_VA(0x5A27C4)+s_ctrl_dummy*2)=0;
+        MEM16(DOA3_VA(0x596A8C)+s_ctrl_dummy*2)=0;
     }
-    s_ctrl_old_port=MEM8(0x30E3F4+s_ctrl_dummy);
-    s_ctrl_old_human=MEM8(0x59CF58+s_ctrl_dummy*0x68);
-    MEM8(0x30E3F4+s_ctrl_dummy)=(unsigned char)port;
-    MEM8(0x59CF58+s_ctrl_dummy*0x68)=1;
+    s_ctrl_old_port=MEM8(DOA3_VA(0x30E3F4)+s_ctrl_dummy);
+    s_ctrl_old_human=MEM8(DOA3_VA(0x59CF58)+s_ctrl_dummy*0x68);
+    MEM8(DOA3_VA(0x30E3F4)+s_ctrl_dummy)=(unsigned char)port;
+    MEM8(DOA3_VA(0x59CF58)+s_ctrl_dummy*0x68)=1;
     s_ctrl_modified=1;
     s_ctrl_active=1;
 }
@@ -706,8 +707,8 @@ void training_input_begin(void)
     control_begin();
     if (s_mode==TRAINING_IDLE) return;
     if (!training_can_record() || doa3_ui_visible() ||
-        MEM8(0xC58E47)!=s_human || MEM8(0x30E3F4+s_human)!=s_port ||
-        MEM8(0x59CF59+s_dummy*0x68)!=s_character) {
+        MEM8(DOA3_VA(0xC58E47))!=s_human || MEM8(DOA3_VA(0x30E3F4)+s_human)!=s_port ||
+        MEM8(DOA3_VA(0x59CF59)+s_dummy*0x68)!=s_character) {
         training_stop(); return;
     }
     Recording *clip=&s_slots[s_slot];
@@ -716,8 +717,8 @@ void training_input_begin(void)
     if (s_record_tick) {
         if (clip->length==TRAINING_MAX_FRAMES) { training_stop(); return; }
         /* Start and Back operate native menus/reset; never record them. */
-        input.buttons=MEM16(0x73C8D0+s_port*0x2C)&0xFFCF;
-        memcpy(input.sticks,(void *)XBOX_PTR(0x73C8EC+s_port*0x2C),sizeof(input.sticks));
+        input.buttons=MEM16(DOA3_VA(0x73C8D0)+s_port*0x2C)&0xFFCF;
+        memcpy(input.sticks,(void *)XBOX_PTR(DOA3_VA(0x73C8EC)+s_port*0x2C),sizeof(input.sticks));
         input.mirrored=(unsigned char)dummy_mirrored();
         clip->input[clip->length++]=input;
         s_frame=clip->length;
@@ -738,8 +739,8 @@ void training_input_begin(void)
                 ++s_logs;
                 fprintf(stderr,"[SPARRING] playback frame %d: dummy %s (dummy dir %u move %04X state %u, player dir %u move %04X state %u), clip %s\n",
                         s_frame-1, now ? "mirrored" : "normal",
-                        MEM8(0x4DA37C+s_dummy), MEM16(0x59CF86+s_dummy*0x68), MEM8(0x59CF8B+s_dummy*0x68),
-                        MEM8(0x4DA37C+s_human), MEM16(0x59CF86+s_human*0x68), MEM8(0x59CF8B+s_human*0x68),
+                        MEM8(DOA3_VA(0x4DA37C)+s_dummy), MEM16(DOA3_VA(0x59CF86)+s_dummy*0x68), MEM8(DOA3_VA(0x59CF8B)+s_dummy*0x68),
+                        MEM8(DOA3_VA(0x4DA37C)+s_human), MEM16(DOA3_VA(0x59CF86)+s_human*0x68), MEM8(DOA3_VA(0x59CF8B)+s_human*0x68),
                         input.mirrored ? "mirrored" : "normal");
             }
             s_last=now; }
@@ -750,20 +751,20 @@ void training_input_begin(void)
             input.sticks[2]=input.sticks[2]==-32768 ? 32767 : (short)-input.sticks[2];
         }
     }
-    unsigned agg=0x73C8D0+s_virtual_port*0x2C;
+    unsigned agg=DOA3_VA(0x73C8D0)+s_virtual_port*0x2C;
     unsigned short buttons=input.buttons;
     memcpy(s_aggregate,(void *)XBOX_PTR(agg),sizeof(s_aggregate));
-    memcpy(s_extra,(void *)XBOX_PTR(0x4DA600+s_virtual_port*8),sizeof(s_extra));
-    memcpy(s_bindings,(void *)XBOX_PTR(0x3F6308+s_virtual_port*20),sizeof(s_bindings));
-    memcpy(s_old_filter,(void *)XBOX_PTR(0x4DA5C0+s_virtual_port*16),sizeof(s_old_filter));
-    s_old_analog=MEM8(0x5A0B41+s_virtual_port);
-    s_old_port=MEM8(0x30E3F4+s_dummy);
-    s_old_human=MEM8(0x59CF58+s_dummy*0x68);
+    memcpy(s_extra,(void *)XBOX_PTR(DOA3_VA(0x4DA600)+s_virtual_port*8),sizeof(s_extra));
+    memcpy(s_bindings,(void *)XBOX_PTR(DOA3_VA(0x3F6308)+s_virtual_port*20),sizeof(s_bindings));
+    memcpy(s_old_filter,(void *)XBOX_PTR(DOA3_VA(0x4DA5C0)+s_virtual_port*16),sizeof(s_old_filter));
+    s_old_analog=MEM8(DOA3_VA(0x5A0B41)+s_virtual_port);
+    s_old_port=MEM8(DOA3_VA(0x30E3F4)+s_dummy);
+    s_old_human=MEM8(DOA3_VA(0x59CF58)+s_dummy*0x68);
     if (s_record_tick) {
-        memcpy(s_human_aggregate,(void *)XBOX_PTR(0x73C8D0+s_port*0x2C),sizeof(s_human_aggregate));
-        memcpy(s_human_extra,(void *)XBOX_PTR(0x4DA600+s_port*8),sizeof(s_human_extra));
-        memset((void *)XBOX_PTR(0x73C8D0+s_port*0x2C),0,sizeof(s_human_aggregate));
-        memset((void *)XBOX_PTR(0x4DA600+s_port*8),0,sizeof(s_human_extra));
+        memcpy(s_human_aggregate,(void *)XBOX_PTR(DOA3_VA(0x73C8D0)+s_port*0x2C),sizeof(s_human_aggregate));
+        memcpy(s_human_extra,(void *)XBOX_PTR(DOA3_VA(0x4DA600)+s_port*8),sizeof(s_human_extra));
+        memset((void *)XBOX_PTR(DOA3_VA(0x73C8D0)+s_port*0x2C),0,sizeof(s_human_aggregate));
+        memset((void *)XBOX_PTR(DOA3_VA(0x4DA600)+s_port*8),0,sizeof(s_human_extra));
     }
     memset((void *)XBOX_PTR(agg),0,sizeof(s_aggregate));
     MEM32(agg)=buttons;
@@ -773,12 +774,12 @@ void training_input_begin(void)
     /* 1EF20 converts these stick axes to native movement, including its
      * hysteresis and pressed/held/released edges. Keep that history per clip. */
     memcpy((void *)XBOX_PTR(agg+0x1C),input.sticks,sizeof(input.sticks));
-    memcpy((void *)XBOX_PTR(0x4DA600+s_virtual_port*8),s_stick_extra,sizeof(s_stick_extra));
-    memcpy((void *)XBOX_PTR(0x4DA5C0+s_virtual_port*16),s_filter,sizeof(s_filter));
-    memcpy((void *)XBOX_PTR(0x3F6308+s_virtual_port*20),clip->bindings,20);
-    MEM8(0x5A0B41+s_virtual_port)=0;
-    MEM8(0x30E3F4+s_dummy)=(unsigned char)s_virtual_port;
-    MEM8(0x59CF58+s_dummy*0x68)=1;
+    memcpy((void *)XBOX_PTR(DOA3_VA(0x4DA600)+s_virtual_port*8),s_stick_extra,sizeof(s_stick_extra));
+    memcpy((void *)XBOX_PTR(DOA3_VA(0x4DA5C0)+s_virtual_port*16),s_filter,sizeof(s_filter));
+    memcpy((void *)XBOX_PTR(DOA3_VA(0x3F6308)+s_virtual_port*20),clip->bindings,20);
+    MEM8(DOA3_VA(0x5A0B41)+s_virtual_port)=0;
+    MEM8(DOA3_VA(0x30E3F4)+s_dummy)=(unsigned char)s_virtual_port;
+    MEM8(DOA3_VA(0x59CF58)+s_dummy*0x68)=1;
     s_previous=buttons;
     s_modified=1;
 }
@@ -794,22 +795,22 @@ static float s_cpu_base, s_cpu_value;
 static int s_cpu_side = -1;
 void training_stagger_cpu_before(void)
 {
-    unsigned side=MEM8(0x4DA2DD), fighter=MEM32(0x4DA1C4);
+    unsigned side=MEM8(DOA3_VA(0x4DA2DD)), fighter=MEM32(DOA3_VA(0x4DA1C4));
     s_cpu_side=-1;
     if (side>1 || !fighter || !stagger_held(side, &s_cpu_value)) return;
     s_cpu_side=(int)side;
-    s_cpu_base=MEM8(fighter+0x59)==1 ? 1.0f : MEMF(0x4DA2D4+side*4);
+    s_cpu_base=MEM8(fighter+0x59)==1 ? 1.0f : MEMF(DOA3_VA(0x4DA2D4)+side*4);
 }
 void training_stagger_cpu_after(void)
 {
     unsigned fighter;
     float v;
     if (s_cpu_side<0) return;
-    fighter=MEM32(0x4DA1C4);
-    v=s_cpu_value+(MEMF(0x4DA2D4+s_cpu_side*4)-s_cpu_base);
+    fighter=MEM32(DOA3_VA(0x4DA1C4));
+    v=s_cpu_value+(MEMF(DOA3_VA(0x4DA2D4)+s_cpu_side*4)-s_cpu_base);
     if (v<1.0f) v=1.0f;
     if (v>2.0f) v=2.0f;
-    MEMF(0x4DA2D4+s_cpu_side*4)=v;
+    MEMF(DOA3_VA(0x4DA2D4)+s_cpu_side*4)=v;
     if (fighter) MEMF(fighter+0x10)=v;
     s_cpu_side=-1;
 }
@@ -825,15 +826,15 @@ void training_stagger_cpu_after(void)
 void training_stagger_dummy(void)
 {
     static int s_set[2], s_log;
-    unsigned side=MEM8(0x4DA2DD), fighter;
+    unsigned side=MEM8(DOA3_VA(0x4DA2DD)), fighter;
     float v;
     int held, offline=training_available();
     if (side>1 || (!offline && (int)side!=training_coop_stagger_side())) return;
-    fighter=MEM32(0x4DA1C4);
+    fighter=MEM32(DOA3_VA(0x4DA1C4));
     if (!fighter) return;
     held=stagger_held(side, &v);
     if (held && MEM8(fighter+0x33)==8) {
-        MEMF(0x4DA2D4+side*4)=v;
+        MEMF(DOA3_VA(0x4DA2D4)+side*4)=v;
         MEMF(fighter+0x10)=v;
         if (!s_set[side] && s_log<8) {
             s_log++;

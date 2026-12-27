@@ -1,6 +1,6 @@
 #include "combat_debug.h"
 #include "recomp/recomp_types.h"
-#include "recomp/gen/xbe_layout.h"
+#include "xbe_layout.h"
 #include "online/netplay_session.h"
 #include "training_dummy.h"
 #include <windows.h>
@@ -513,11 +513,11 @@ static int move_is_catch_throw(unsigned side, unsigned move_id)
 {
     /* DOA3.1 ai_IsCatchThrow (0xB2E90) scans ai_gCatchThrowTable (0x2D2D80):
      * { uint16_t char_id, uint16_t move_id } pairs terminated by move_id == 0xFFFF. */
-    unsigned char_id = MEM8(0x59CF58u + side * 0x68u + 1u);
+    unsigned char_id = MEM8(DOA3_VA(0x59CF58u) + side * 0x68u + 1u);
     for (unsigned k = 0u; k < 64u; ++k) {
-        unsigned mv = MEM16(0x2D2D82u + k * 4u);
+        unsigned mv = MEM16(DOA3_VA(0x2D2D82u) + k * 4u);
         if (mv == 0xFFFFu) break;
-        if (MEM16(0x2D2D80u + k * 4u) == char_id && mv == move_id) return 1;
+        if (MEM16(DOA3_VA(0x2D2D80u) + k * 4u) == char_id && mv == move_id) return 1;
     }
     return 0;
 }
@@ -529,12 +529,12 @@ static int move_is_jump_hold_move(unsigned side, unsigned move_id, unsigned st)
      * any), uint8_t player_state, uint16_t move_id } entries at 0x2D3074
      * (file 0x2C7014), ended by move_id 0xFFFF. All 11 JAPAN entries are
      * state 2 (jumping strike): Tengu, Zack, Christie and Bass moves. */
-    unsigned char_id = MEM8(0x59CF58u + side * 0x68u + 1u);
+    unsigned char_id = MEM8(DOA3_VA(0x59CF58u) + side * 0x68u + 1u);
     for (unsigned k = 0u; k < 64u; ++k) {
-        unsigned mv = MEM16(0x2D3076u + k * 4u);
+        unsigned mv = MEM16(DOA3_VA(0x2D3076u) + k * 4u);
         if (mv == 0xFFFFu) break;
-        unsigned c = MEM8(0x2D3074u + k * 4u);
-        if ((c == 0xFFu || c == char_id) && MEM8(0x2D3075u + k * 4u) == st && mv == move_id) return 1;
+        unsigned c = MEM8(DOA3_VA(0x2D3074u) + k * 4u);
+        if ((c == 0xFFu || c == char_id) && MEM8(DOA3_VA(0x2D3075u) + k * 4u) == st && mv == move_id) return 1;
     }
     return 0;
 }
@@ -579,11 +579,11 @@ static int move_is_knockdown(unsigned st, unsigned mv)
  * command checks test the other fighter's +0x4A. */
 static int move_is_airborne(unsigned side)
 {
-    return MEM8(0x9B2728u + side) != 0u || MEM8(0x59CF58u + side * 0x68u + 0x4Bu) == 3u;
+    return MEM8(DOA3_VA(0x9B2728u) + side) != 0u || MEM8(DOA3_VA(0x59CF58u) + side * 0x68u + 0x4Bu) == 3u;
 }
 static int move_is_grounded(unsigned side)
 {
-    unsigned p = 0x59CF58u + side * 0x68u;
+    unsigned p = DOA3_VA(0x59CF58u) + side * 0x68u;
     return MEM8(p + 0x4Bu) == 1u || MEM8(p + 0x4Au) != 0u;
 }
 static unsigned move_char_root(unsigned side, int follow_paired);
@@ -595,12 +595,12 @@ static int move_critical_hold_locked(unsigned side, unsigned mv)
      *   2) PlayerIsBackturned (0x9B23DC + side) != 0, OR
      *   3) ai_gFighterAnimFrameScaled (0x9B272C + side*2) < hold_delay,
      *      where hold_delay = ai_GetReactionRecord(mv)[4] (0xFF defaults to 7). */
-    if (MEM8(0x59C5B8u + side) != 0u) return 1;
-    if (MEM8(0x9B23DCu + side) != 0u) return 1;
+    if (MEM8(DOA3_VA(0x59C5B8u) + side) != 0u) return 1;
+    if (MEM8(DOA3_VA(0x9B23DCu) + side) != 0u) return 1;
     unsigned hold_delay = 7u;
     unsigned rec_addr = 0u;
     if (mv >= 0x401Eu && mv <= 0x42B0u) {
-        rec_addr = 0x2C94E0u + (mv - 0x401Eu) * 0x10u;
+        rec_addr = DOA3_VA(0x2C94E0u) + (mv - 0x401Eu) * 0x10u;
     } else if (mv >= 0x4000u) {
         unsigned root = move_char_root(side, 1);
         if (root) {
@@ -614,7 +614,7 @@ static int move_critical_hold_locked(unsigned side, unsigned mv)
         unsigned b = MEM8(rec_addr + 4u);
         hold_delay = (b == 0xFFu) ? 7u : b;
     }
-    return MEM16(0x9B272Cu + side * 2u) < hold_delay ? 1 : 0;
+    return MEM16(DOA3_VA(0x9B272Cu) + side * 2u) < hold_delay ? 1 : 0;
 }
 static unsigned char move_counter_tag(unsigned level)
 {
@@ -637,11 +637,11 @@ static unsigned char move_fighter_status(unsigned st, unsigned crouching, unsign
 }
 static unsigned move_char_root(unsigned side, int follow_paired)
 {
-    unsigned data_side = (follow_paired && MEM8(0x59CF58u + side * 0x68u + 0x32u) == 1u)
+    unsigned data_side = (follow_paired && MEM8(DOA3_VA(0x59CF58u) + side * 0x68u + 0x32u) == 1u)
         ? (side ^ 1u) : side;
-    unsigned slot = MEM8(0x59CF58u + data_side * 0x68u + 3u);
+    unsigned slot = MEM8(DOA3_VA(0x59CF58u) + data_side * 0x68u + 3u);
     if (slot >= 4u) return 0u;
-    unsigned root = MEM32(0x5A0CF4u + slot * 0x1Cu);
+    unsigned root = MEM32(DOA3_VA(0x5A0CF4u) + slot * 0x1Cu);
     return guest_range(root, 0x54u) ? root : 0u;
 }
 static int move_read_record(unsigned side, unsigned move_id, unsigned out[3])
@@ -654,11 +654,11 @@ static int move_read_record(unsigned side, unsigned move_id, unsigned out[3])
     unsigned offset = move_id * 12u;
     if (!guest_range(table, offset + 12u)) return 0;
     double scale = 1.0, rounding = 0.0;
-    if (MEM8(0xC59867u)) {
-        float speed = MEMF(0x30E3FCu);
+    if (MEM8(DOA3_VA(0xC59867u))) {
+        float speed = MEMF(DOA3_VA(0x30E3FCu));
         if (!isfinite(speed) || speed <= 0.0f) return 0;
-        scale = (double)MEMF(0x250EF4u) / speed;
-        rounding = MEMF(0x250ED0u);
+        scale = (double)MEMF(DOA3_VA(0x250EF4u)) / speed;
+        rounding = MEMF(DOA3_VA(0x250ED0u));
     }
     for (unsigned i = 0u; i < 3u; ++i) {
         double v = MEM16(table + offset + i * 2u) * scale + rounding;
@@ -848,7 +848,7 @@ static void move_begin(unsigned side, unsigned move_id, unsigned frame, unsigned
             pt->base_startup = pt->base_active = pt->base_recovery = 0u;
             pt->first_tick = 1;
             pt->prev_strike = pt->settle_prev = 0;
-            pt->strike_byte = MEM8(0x59CF58u + side * 0x68u + 0x39u);
+            pt->strike_byte = MEM8(DOA3_VA(0x59CF58u) + side * 0x68u + 0x39u);
             pt->strike_frame = frame;
             pt->ticks = 0u;
             return;
@@ -905,7 +905,7 @@ static void move_begin(unsigned side, unsigned move_id, unsigned frame, unsigned
     tr->seq = s_move_next_seq;
     tr->hit_connected = 0;
     tr->first_tick = 1;
-    tr->strike_byte = MEM8(0x59CF58u + side * 0x68u + 0x39u);
+    tr->strike_byte = MEM8(DOA3_VA(0x59CF58u) + side * 0x68u + 0x39u);
     tr->strike_frame = frame;
     tr->ticks = 0u;
 }
@@ -1006,7 +1006,7 @@ static void move_record_contact(unsigned attacker, unsigned defender,
     w->frame0 = clock_now;
     {
         unsigned base_tot = tr->base_startup + tr->base_active + tr->base_recovery;
-        unsigned cur_fr = MEM16(0x9B28A0u + attacker * 2u);
+        unsigned cur_fr = MEM16(DOA3_VA(0x9B28A0u) + attacker * 2u);
         unsigned rem = (base_tot > cur_fr) ? (base_tot - cur_fr) : 0u;
         w->attacker_expected_free = clock_now + rem + 1u;
     }
@@ -1050,8 +1050,8 @@ static void move_watch_tick(MoveWatch *w)
     if (!w->active) return;
     if (s_move_clock == w->frame0) return;
     if (s_move_clock - w->frame0 > 600u) { w->active = 0; return; }
-    unsigned a = 0x59CF58u + w->attacker * 0x68u;
-    unsigned d = 0x59CF58u + w->defender * 0x68u;
+    unsigned a = DOA3_VA(0x59CF58u) + w->attacker * 0x68u;
+    unsigned d = DOA3_VA(0x59CF58u) + w->defender * 0x68u;
     unsigned a_cat = MEM8(a + 0x33u), a_move = MEM16(a + 0x2Eu);
     unsigned d_cat = MEM8(d + 0x33u), d_move = MEM16(d + 0x2Eu);
     if (!w->synced) {
@@ -1303,14 +1303,14 @@ static void move_watch_tick(MoveWatch *w)
             m->counter = (unsigned char)w->counter;
             m->advantage = move_watch_live_advantage(w);
             m->ends_crouching = (unsigned char)(w->attacker_done ? w->attacker_crouch
-                : MEM8(0x59CF58u + w->attacker * 0x68u + 0x34u) != 0u);
+                : MEM8(DOA3_VA(0x59CF58u) + w->attacker * 0x68u + 0x34u) != 0u);
         }
         if (w->attacker_done && w->defender_done) w->active = 0;
     }
 }
 static CombatMeterPhase move_action_phase(unsigned side, unsigned st, unsigned mv, unsigned fr)
 {
-    unsigned p = 0x59CF58u + side * 0x68u;
+    unsigned p = DOA3_VA(0x59CF58u) + side * 0x68u;
     if (st == 2u || st == 3u) {
         /* DOA3.1 sets the strike phase byte (+0x39) one frame late: on frame N
          * it holds frame N-1's phase, and a string follow-up's first frame
@@ -1426,8 +1426,8 @@ static int move_scan_grab_category(unsigned attacker_side, unsigned cat,
         }
     }
     /* Global fallback table (PTR_PTR_002c9420): holds Neutral Throw Escape (0x84 -> 0x86) in cat 0x10. */
-    if (guest_range(0x002C9420u + cat * 4u, 4u)) {
-        int r = move_scan_cmd_list(MEM32(0x002C9420u + cat * 4u), self_move, atk_move, out_other_win);
+    if (guest_range(DOA3_VA(0x002C9420u) + cat * 4u, 4u)) {
+        int r = move_scan_cmd_list(MEM32(DOA3_VA(0x002C9420u) + cat * 4u), self_move, atk_move, out_other_win);
         if (r) return r;
     }
     return 0;
@@ -1440,17 +1440,17 @@ static int move_scan_grab_category(unsigned attacker_side, unsigned cat,
 static int move_grab_window_open(unsigned side, unsigned st, unsigned mv)
 {
     unsigned opp = side ^ 1u;
-    unsigned p = 0x59CF58u + side * 0x68u;
-    unsigned op = 0x59CF58u + opp * 0x68u;
+    unsigned p = DOA3_VA(0x59CF58u) + side * 0x68u;
+    unsigned op = DOA3_VA(0x59CF58u) + opp * 0x68u;
     /* Window closes for this player once they have already buffered NextMove. */
     if (MEM16(p + 0x30u) != 0xFFFFu) return 0;
     /* Battle::HandleMoves maintains per-side eligibility in 0x4DA338[2], window start in
      * 0x4DA190[2], window end in 0x4DA314, and move elapsed frame counter in 0x4DA378[2]. */
-    if (MEM8(0x004DA338u + side) != 1u) return 0;
+    if (MEM8(DOA3_VA(0x004DA338u) + side) != 1u) return 0;
 
-    int ws = (int)(int16_t)MEM16(0x004DA190u + side * 2u);
-    int we = (int)(int16_t)MEM16(0x004DA314u);
-    int fr = (int)MEM16(0x004DA378u + side * 2u);
+    int ws = (int)(int16_t)MEM16(DOA3_VA(0x004DA190u) + side * 2u);
+    int we = (int)(int16_t)MEM16(DOA3_VA(0x004DA314u));
+    int fr = (int)MEM16(DOA3_VA(0x004DA378u) + side * 2u);
 
     if (st == 4u || st == 6u) {
         if (fr < ws || fr > we) return 0;
@@ -1467,8 +1467,8 @@ static int move_grab_window_open(unsigned side, unsigned st, unsigned mv)
         if (kind == 2) {
             /* Opcode 0x17 escape (Neutral Throw 0x84->0x86, Hayate 0x18a->0x86):
              * FUN_0001ddb0 checks attacker elapsed frame in [1, 1 + scaled(other_win)]. */
-            int scaled = MEM8(0x00C59867u) ? ((other_win * 5 + 3) / 6) : other_win;
-            int atk_fr = (int)MEM16(0x004DA378u + opp * 2u);
+            int scaled = MEM8(DOA3_VA(0x00C59867u)) ? ((other_win * 5 + 3) / 6) : other_win;
+            int atk_fr = (int)MEM16(DOA3_VA(0x004DA378u) + opp * 2u);
             return (atk_fr >= 1 && atk_fr <= 1 + scaled) ? 1 : 0;
         }
         /* Standard 0x14 Combo Throw / Combo Hold escape (e.g. Bass 214F+P Kitchen Sink). */
@@ -1479,7 +1479,7 @@ static int move_grab_window_open(unsigned side, unsigned st, unsigned mv)
 
 static CombatMeterPhase move_meter_phase(unsigned side)
 {
-    unsigned p = 0x59CF58u + side * 0x68u;
+    unsigned p = DOA3_VA(0x59CF58u) + side * 0x68u;
     unsigned st = MEM8(p + 0x33u);
     unsigned mv = MEM16(p + 0x2Eu);
     int stun_ended = (MEM8(p + 0x3Cu) == 0u && MEM8(p + 0x48u) != 0u);
@@ -1503,7 +1503,7 @@ static CombatMeterPhase move_meter_phase(unsigned side)
         if (!tr->fall_down)
             return stun_ended ? COMBAT_METER_IDLE : COMBAT_METER_UNHOLDABLE_STUN;
     } else if (!move_is_knockdown(st, mv)) {
-        return move_action_phase(side, st, mv, MEM16(0x9B28A0u + side * 2u));
+        return move_action_phase(side, st, mv, MEM16(DOA3_VA(0x9B28A0u) + side * 2u));
     }
     return MEM8(p + 0x4Au) != 0u ? COMBAT_METER_KNOCKDOWN_GROUND : COMBAT_METER_KNOCKDOWN;
 }
@@ -1517,7 +1517,7 @@ CombatContact combat_debug_contact_begin(void)
 #if defined(DOA3_XBE_ID_JAPAN)
     if (!(combat_debug_flags() & (COMBAT_FRAMES | COMBAT_FRAME_METER))) return c;
     for (unsigned i=0; i<2; ++i) {
-        unsigned p = 0x59CF58 + i*0x68, category = MEM8(p+0x33);
+        unsigned p = DOA3_VA(0x59CF58) + i*0x68, category = MEM8(p+0x33);
         c.move[i] = MEM16(p+0x2E);
         if (MEM8(p+0x3E) == 1 && (category == 2 || category == 3)) c.mask |= 1u<<i;
     }
@@ -1533,7 +1533,7 @@ void combat_debug_contact_end(CombatContact c)
     tracker_frame();   /* 2.0.1.9 */
     for (unsigned i=0; i<2; ++i) if (c.mask & (1u<<i)) {
         unsigned def = i ^ 1u;
-        unsigned p = 0x59CF58 + def*0x68, category = MEM8(p+0x33);
+        unsigned p = DOA3_VA(0x59CF58) + def*0x68, category = MEM8(p+0x33);
         unsigned def_move = MEM16(p+0x2E);
         /* B8650 picks the reaction kind (fighter +0x45, stored by B8BE0):
          * 2 / 7 are a standing / crouching guard. Most guard reactions are
@@ -1555,11 +1555,11 @@ void combat_debug_contact_end(CombatContact c)
 
         if (c.mask != 3u && MEM8(p+0x3C) != 0u && move_is_reaction_state(category)) {
             if (!s_move_track[i].tracking || s_move_track[i].move != c.move[i]) {
-                unsigned ap = 0x59CF58u + i * 0x68u;
-                move_begin(i, c.move[i], MEM16(0x9B28A0u + i * 2u), MEM8(ap + 0x33u),
+                unsigned ap = DOA3_VA(0x59CF58u) + i * 0x68u;
+                move_begin(i, c.move[i], MEM16(DOA3_VA(0x9B28A0u) + i * 2u), MEM8(ap + 0x33u),
                     s_move_track[i].tracking ? 1 : 0);
             }
-            move_record_contact(i, def, category, def_move, MEM8(0x9B26FCu + def), s_move_clock + 1u);
+            move_record_contact(i, def, category, def_move, MEM8(DOA3_VA(0x9B26FCu) + def), s_move_clock + 1u);
         }
     }
     ReleaseSRWLockExclusive(&s_lock);
@@ -1573,13 +1573,13 @@ void combat_debug_logic_tick(void)
 #if defined(DOA3_XBE_ID_JAPAN)
     AcquireSRWLockExclusive(&s_lock);
     if (combat_debug_flags() & (COMBAT_FRAMES | COMBAT_FRAME_METER)) tracker_frame();   /* 2.0.1.9 */
-    unsigned phase = MEM8(0x596A37);
-    unsigned identity = MEM8(0x59CF59) | (MEM8(0x59CFC1)<<8) |
-        (MEM8(0xC59865)<<16) | (MEM8(0x5A2858)<<24);
+    unsigned phase = MEM8(DOA3_VA(0x596A37));
+    unsigned identity = MEM8(DOA3_VA(0x59CF59)) | (MEM8(DOA3_VA(0x59CFC1))<<8) |
+        (MEM8(DOA3_VA(0xC59865))<<16) | (MEM8(DOA3_VA(0x5A2858))<<24);
     ULONGLONG now = GetTickCount64();
     unsigned flags = combat_debug_flags();
     int frames_on = (flags & (COMBAT_FRAMES | COMBAT_FRAME_METER)) != 0;
-    int enabled = frames_on && !MEM8(0xC59866);
+    int enabled = frames_on && !MEM8(DOA3_VA(0xC59866));
     if (!enabled || (phase != 1 && phase != 2) || identity != s_exchange_identity ||
         (s_logic_time && now-s_logic_time > 1000))
         memset(s_exchange, 0, sizeof(s_exchange));
@@ -1591,10 +1591,10 @@ void combat_debug_logic_tick(void)
     s_logic_time = now;
     if (enabled && (phase == 1 || phase == 2)) {
         for (unsigned i=0; i<2; ++i) {
-            unsigned a=0x59CF58+i*0x68, d=0x59CF58+(i^1)*0x68;
+            unsigned a=DOA3_VA(0x59CF58)+i*0x68, d=DOA3_VA(0x59CF58)+(i^1)*0x68;
             CombatExchange *e = &s_exchange[i];
             if (e->status != COMBAT_EXCHANGE_PENDING) continue;
-            unsigned attack_frame=MEM16(0x9B28A0+i*2), defend_frame=MEM16(0x9B28A0+(i^1)*2);
+            unsigned attack_frame=MEM16(DOA3_VA(0x9B28A0)+i*2), defend_frame=MEM16(DOA3_VA(0x9B28A0)+(i^1)*2);
             if (!MEM16(a+0x20) || !MEM16(d+0x20)) {
                 e->status = COMBAT_EXCHANGE_UNSUPPORTED;
                 continue;
@@ -1613,11 +1613,11 @@ void combat_debug_logic_tick(void)
         ++s_move_clock;
         for (unsigned i = 0u; i < 2u; ++i) {
             unsigned opp = i ^ 1u;
-            unsigned p = 0x59CF58u + i * 0x68u;
-            unsigned op = 0x59CF58u + opp * 0x68u;
+            unsigned p = DOA3_VA(0x59CF58u) + i * 0x68u;
+            unsigned op = DOA3_VA(0x59CF58u) + opp * 0x68u;
             unsigned st = MEM8(p + 0x33u);
             unsigned mv = MEM16(p + 0x2Eu);
-            unsigned fr = MEM16(0x9B28A0u + i * 2u);
+            unsigned fr = MEM16(DOA3_VA(0x9B28A0u) + i * 2u);
             unsigned opp_st = MEM8(op + 0x33u);
             CombatMoveInfo *m = &s_move_info[i];
             MoveTrack *tr = &s_move_track[i];
@@ -1721,7 +1721,7 @@ void combat_debug_logic_tick(void)
                     if (!tr->in_grab) {
                         if (!tr->tracking) move_begin_grab(i, mv, st);
                         tr->in_grab = 1;
-                        move_record_grab(i, opp, MEM16(op + 0x2Eu), MEM8(0x9B26FCu + opp), s_move_clock);
+                        move_record_grab(i, opp, MEM16(op + 0x2Eu), MEM8(DOA3_VA(0x9B26FCu) + opp), s_move_clock);
                     }
                 } else if (st != 4u && st != 6u) {
                     tr->in_grab = 0;
@@ -1734,15 +1734,15 @@ void combat_debug_logic_tick(void)
             m->status = move_fighter_status(tr->guard_rx ? 7u : st, MEM8(p + 0x34u), airborne);
             if (!airborne && !tr->guard_rx && move_is_grounded(i) && move_is_reaction_state(st))
                 m->status = COMBAT_STATUS_DOWNED;
-            m->facing = MEM8(0x9B23DCu + i) != 0u ? 1u : 0u;
-            if (MEM8(0x9B2434u + opp) == 1u) {
-                m->crit_damage = MEM16(0x9B2454u + opp * 2u);
-                m->crit_limit = MEM16(0x9B2740u + opp * 2u);
+            m->facing = MEM8(DOA3_VA(0x9B23DCu) + i) != 0u ? 1u : 0u;
+            if (MEM8(DOA3_VA(0x9B2434u) + opp) == 1u) {
+                m->crit_damage = MEM16(DOA3_VA(0x9B2454u) + opp * 2u);
+                m->crit_limit = MEM16(DOA3_VA(0x9B2740u) + opp * 2u);
             } else {
                 m->crit_damage = 0u;
                 m->crit_limit = 0u;
             }
-            unsigned combo = MEM32(0x9B3788u + opp * 4u);
+            unsigned combo = MEM32(DOA3_VA(0x9B3788u) + opp * 4u);
             if (combo > 0xFFFFu) combo = 0xFFFFu;
             if (combo > 0u) {
                 m->combo_damage = (unsigned short)combo;
@@ -1753,8 +1753,8 @@ void combat_debug_logic_tick(void)
                  MEM8(op + 0x3Cu) != 0u && move_is_reaction_state(opp_st)))
                 tr->hit_connected = 1;
             if (m->valid && tr->hit_connected) {
-                unsigned info_dmg = MEM16(0x5CB466u + i * 0x30u);
-                float info_scale = MEMF(0x5CB46Cu + i * 0x30u);
+                unsigned info_dmg = MEM16(DOA3_VA(0x5CB466u) + i * 0x30u);
+                float info_scale = MEMF(DOA3_VA(0x5CB46Cu) + i * 0x30u);
                 if (info_dmg > 0u) m->damage = (unsigned short)info_dmg;
                 if (isfinite(info_scale) && info_scale > 0.0f && info_scale < 10.0f)
                     m->damage_pct = (unsigned short)(info_scale * 100.0f + 0.5f);
@@ -1827,8 +1827,8 @@ static int guest_range(unsigned address, unsigned bytes)
 
 static unsigned hazard_stage(void)
 {
-    unsigned slot = MEM8(0xC59865);
-    return slot | (MEM8(0x59D084 + slot) << 8) | (MEM8(0x591F50) << 16);
+    unsigned slot = MEM8(DOA3_VA(0xC59865));
+    return slot | (MEM8(DOA3_VA(0x59D084) + slot) << 8) | (MEM8(DOA3_VA(0x591F50)) << 16);
 }
 
 void combat_debug_hazard_disabled(unsigned index, int disabled)
@@ -1879,13 +1879,13 @@ void combat_debug_hazard_object(unsigned index, unsigned address, int valid)
  * finite collision ceiling. Heights are packed in the lower 12 bits. */
 static float hazard_floor(float x, float z)
 {
-    unsigned grid = MEM32(0x9B8110), nx = MEM32(0x9B80F4), nz = MEM32(0x9B8100);
-    float base = MEMF(0x9B80EC), step = MEMF(0x9B80E8);
+    unsigned grid = MEM32(DOA3_VA(0x9B8110)), nx = MEM32(DOA3_VA(0x9B80F4)), nz = MEM32(DOA3_VA(0x9B8100));
+    float base = MEMF(DOA3_VA(0x9B80EC)), step = MEMF(DOA3_VA(0x9B80E8));
     if (!grid) return 1.f;
     if (!isfinite(base)) return 1.f;
     if (!isfinite(step) || step <= 0 || nx < 2 || nz < 2 || nx > 2048 || nz > 2048 ||
         !guest_range(grid, nx * nz * 2)) return base + 1.f;
-    float fx = (x - MEMF(0x9B80E0)) / step, fz = (z - MEMF(0x9B80FC)) / step;
+    float fx = (x - MEMF(DOA3_VA(0x9B80E0))) / step, fz = (z - MEMF(DOA3_VA(0x9B80FC))) / step;
     if (!isfinite(fx) || !isfinite(fz) || fx < 0 || fz < 0 || fx >= nx-1 || fz >= nz-1)
         return base + 1.f;
     unsigned ix = (unsigned)fx, iz = (unsigned)fz;
@@ -1893,7 +1893,7 @@ static float hazard_floor(float x, float z)
     unsigned a = grid + (ix * nz + iz) * 2;
     float lo = (MEM16(a) & 0xFFF) * (1-fz) + (MEM16(a+2) & 0xFFF) * fz;
     float hi = (MEM16(a+nz*2) & 0xFFF) * (1-fz) + (MEM16(a+nz*2+2) & 0xFFF) * fz;
-    return (lo * (1-fx) + hi * fx) * MEMF(0x2511BC) + base + 1.f;
+    return (lo * (1-fx) + hi * fx) * MEMF(DOA3_VA(0x2511BC)) + base + 1.f;
 }
 
 /* A9AD0 / DC6E0: material 6 changes hit reactions on slippery ground.
@@ -1909,14 +1909,14 @@ static int slippery_cell(unsigned grid, unsigned index, unsigned stage)
 
 static void capture_floors(ULONGLONG now, unsigned stage)
 {
-    unsigned grid = MEM32(0x9B8110), nx = MEM32(0x9B80F4), nz = MEM32(0x9B8100);
+    unsigned grid = MEM32(DOA3_VA(0x9B8110)), nx = MEM32(DOA3_VA(0x9B80F4)), nz = MEM32(DOA3_VA(0x9B8100));
     s_snapshot.floor_count = 0;
     if (s_floors.updated && now - s_floors.updated < 250 &&
         s_floors.stage == stage && s_floors.grid == grid) goto copy;
     s_floors.count = 0; s_floors.truncated = 0;
     s_floors.stage = stage; s_floors.grid = grid; s_floors.updated = now;
-    float step = MEMF(0x9B80E8), base = MEMF(0x9B80EC), scale = MEMF(0x2511BC);
-    float x0 = MEMF(0x9B80E0), z0 = MEMF(0x9B80FC);
+    float step = MEMF(DOA3_VA(0x9B80E8)), base = MEMF(DOA3_VA(0x9B80EC)), scale = MEMF(DOA3_VA(0x2511BC));
+    float x0 = MEMF(DOA3_VA(0x9B80E0)), z0 = MEMF(DOA3_VA(0x9B80FC));
     if (nx < 2 || nz < 2 || nx > 2048 || nz > 2048 ||
         !guest_range(grid, nx * nz * 2) || !isfinite(step) || step <= 0 || step > 100 ||
         !isfinite(base) || !isfinite(scale) || scale <= 0 || scale > 1 ||
@@ -1975,7 +1975,7 @@ static void capture_hazards(ULONGLONG now)
             s_objects[i].stage == stage && !s_objects[i].disabled)
             s_snapshot.objects[s_snapshot.object_count++] = s_objects[i].shape;
     if (!(s_flags & (COMBAT_WALLS | COMBAT_SPECIAL_BOUNDARIES))) return;
-    unsigned vertices = MEM32(0x9B80F8), edges = MEM32(0x9B8104), count = MEM32(0x9B810C);
+    unsigned vertices = MEM32(DOA3_VA(0x9B80F8)), edges = MEM32(DOA3_VA(0x9B8104)), count = MEM32(DOA3_VA(0x9B810C));
     if (!count || count > 4096 || !guest_range(edges, count * 8) || !guest_range(vertices, 8)) return;
     for (unsigned i = 0; i < count; ++i) {
         unsigned edge = edges + i * 8, type = MEM8(edge + 6);
@@ -2013,17 +2013,17 @@ static void base_timing(CombatTiming *t, unsigned player)
     if (!t->valid || t->base_valid) return;
     unsigned slot = MEM8(player + 3);
     if (slot >= 4) return;
-    unsigned root = MEM32(0x5A0CF4 + slot * 0x1C);
+    unsigned root = MEM32(DOA3_VA(0x5A0CF4) + slot * 0x1C);
     if (!guest_range(root, 0x54)) return;
     unsigned table = MEM32(root + 0x50);
     unsigned offset = t->move * 12;
     if (!guest_range(table, offset + 12)) return;
     double scale = 1.0, rounding = 0.0;
-    if (MEM8(0xC59867)) {
-        float speed = MEMF(0x30E3FC);
+    if (MEM8(DOA3_VA(0xC59867))) {
+        float speed = MEMF(DOA3_VA(0x30E3FC));
         if (!isfinite(speed) || speed <= 0) return;
-        scale = (double)MEMF(0x250EF4) / speed;
-        rounding = MEMF(0x250ED0);
+        scale = (double)MEMF(DOA3_VA(0x250EF4)) / speed;
+        rounding = MEMF(DOA3_VA(0x250ED0));
     }
     unsigned values[3];
     for (unsigned i = 0; i < 3; ++i) {
@@ -2062,7 +2062,7 @@ static void volume(unsigned side, unsigned attack, unsigned cylinder,
 static int combat_debug_paused(void)
 {
 #if defined(DOA3_XBE_ID_JAPAN)
-    return MEM8(0x5A27A0) == 1 && MEM8(0x596A37) == 1;
+    return MEM8(DOA3_VA(0x5A27A0)) == 1 && MEM8(DOA3_VA(0x596A37)) == 1;
 #else
     return 0;
 #endif
@@ -2070,8 +2070,8 @@ static int combat_debug_paused(void)
 
 static unsigned combat_debug_context(void)
 {
-    return MEM8(0x59CF59) | (MEM8(0x59CFC1) << 8) |
-        (MEM8(0xC59865) << 16) | (MEM8(0x5A2858) << 24);
+    return MEM8(DOA3_VA(0x59CF59)) | (MEM8(DOA3_VA(0x59CFC1)) << 8) |
+        (MEM8(DOA3_VA(0xC59865)) << 16) | (MEM8(DOA3_VA(0x5A2858)) << 24);
 }
 
 static void combat_debug_capture_state(int frozen)
@@ -2079,7 +2079,7 @@ static void combat_debug_capture_state(int frozen)
 #if defined(DOA3_XBE_ID_JAPAN)
     if (!combat_debug_flags()) return;
     AcquireSRWLockExclusive(&s_lock);
-    unsigned characters = MEM8(0x59CF59) | (MEM8(0x59CFC1) << 8);
+    unsigned characters = MEM8(DOA3_VA(0x59CF59)) | (MEM8(DOA3_VA(0x59CFC1)) << 8);
     ULONGLONG now = GetTickCount64();
     if (characters != s_characters || now - s_captured > 1000)
         memset(&s_snapshot, 0, sizeof(s_snapshot));
@@ -2090,14 +2090,14 @@ static void combat_debug_capture_state(int frozen)
     /* 7F220/7F270 remap the type arrays for mirrored stances. Position and
      * radius arrays are already transformed and indexed in collision order. */
     for (unsigned side = 0; side < 2; ++side) {
-        unsigned player = 0x59CF58 + side * 0x68;
-        unsigned map = MEM16(0x5A2618 + side * 2) == 1 ? 0x30E41C : 0x30E404;
+        unsigned player = DOA3_VA(0x59CF58) + side * 0x68;
+        unsigned map = MEM16(DOA3_VA(0x5A2618) + side * 2) == 1 ? DOA3_VA(0x30E41C) : DOA3_VA(0x30E404);
         int active = MEM8(player + 0x39) == 1;
-        unsigned spent = MEM8(0x5A28E4 + side) != 0;
+        unsigned spent = MEM8(DOA3_VA(0x5A28E4) + side) != 0;
         CombatFighter *f = &s_snapshot.fighter[side];
         if (!frozen)
             combat_debug_timing_update(f, MEM16(player + 0x2E),
-                MEM16(0x9B28A0 + side * 2), MEM8(player + 0x33), MEM8(player + 0x39));
+                MEM16(DOA3_VA(0x9B28A0) + side * 2), MEM8(player + 0x33), MEM8(player + 0x39));
         base_timing(&f->current, player);
         f->health = MEM16(player + 0x20);
         f->contact = MEM8(player + 0x3E) == 1;
@@ -2105,15 +2105,15 @@ static void combat_debug_capture_state(int frozen)
             unsigned mapped = MEM8(map + i);
             if (mapped >= 16) continue;
             unsigned index = side * 16 + i;
-            unsigned type = MEM8(0x5A2818 + (side * 16 + mapped) * 2);
+            unsigned type = MEM8(DOA3_VA(0x5A2818) + (side * 16 + mapped) * 2);
             if (type == 1)
-                volume(side, 0, 0, 0x598C80 + index * 16, 0x5969A0 + index * 4, 0, i);
+                volume(side, 0, 0, DOA3_VA(0x598C80) + index * 16, DOA3_VA(0x5969A0) + index * 4, 0, i);
             else if (type == 3)
-                volume(side, 0, 1, 0x596590 + index * 32, 0x59CE78 + index * 4, 0, i);
+                volume(side, 0, 1, DOA3_VA(0x596590) + index * 32, DOA3_VA(0x59CE78) + index * 4, 0, i);
             if (active && i < 15 && mapped < 15 &&
-                MEM8(0x5A2638 + (side * 15 + mapped) * 2) == 1) {
+                MEM8(DOA3_VA(0x5A2638) + (side * 15 + mapped) * 2) == 1) {
                 index = side * 15 + i;
-                volume(side, 1, 0, 0x593040 + index * 16, 0x5A2728 + index * 4, spent, i);
+                volume(side, 1, 0, DOA3_VA(0x593040) + index * 16, DOA3_VA(0x5A2728) + index * 4, spent, i);
             }
         }
     }
@@ -2142,9 +2142,9 @@ int combat_debug_snapshot(CombatSnapshot *out)
         memcpy(out->exchange, s_exchange, sizeof(s_exchange));
         memcpy(out->move_info, s_move_info, sizeof(s_move_info));
         combat_frame_meter_snapshot(&out->meter);
-        out->hide_move_hud = (MEM8(0x5A27A0) != 0) || (MEM8(0xC58E49) != 0);
+        out->hide_move_hud = (MEM8(DOA3_VA(0x5A27A0)) != 0) || (MEM8(DOA3_VA(0xC58E49)) != 0);
         /* Activated view-projection survives the free-camera source restore. */
-        for (unsigned i = 0; i < 16; ++i) out->matrix[i] = MEMF(0x598C30 + i * 4);
+        for (unsigned i = 0; i < 16; ++i) out->matrix[i] = MEMF(DOA3_VA(0x598C30) + i * 4);
     }
     ReleaseSRWLockShared(&s_lock);
     return valid;

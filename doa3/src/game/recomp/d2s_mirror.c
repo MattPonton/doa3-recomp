@@ -49,12 +49,12 @@
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 
-#define A_VIEW        0x598B30u
-#define A_PROJ        0x5A2680u
-#define A_LIGHT_DESCS 0x9B3048u   /* g_abActiveLightDescs, 4 x 0x58 */
-#define D3S(a2u)      ((uint32_t)(a2u) - 0x16A2F0u)   /* DOA2U's D3D state cache address in DOA3 */
+#define A_VIEW        D2S_VA(0x598B30u)
+#define A_PROJ        D2S_VA(0x5A2680u)
+#define A_LIGHT_DESCS D2S_VA(0x9B3048u)   /* g_abActiveLightDescs, 4 x 0x58 */
+#define D3S(a2u)      D2S_VA((uint32_t)(a2u) - 0x16A2F0u)   /* DOA2U's D3D state cache address in DOA3 */
 #define A_DIRTY       D3S(0x355058u)                   /* 0x1EAD68 */
-#define TSS(st, i)    (0x1EAD70u + (uint32_t)(st) * 0x80u + (uint32_t)(i) * 4u)
+#define TSS(st, i)    (D2S_VA(0x1EAD70u) + (uint32_t)(st) * 0x80u + (uint32_t)(i) * 4u)
 #define TSS_ADDRU 0
 #define TSS_ADDRV 1
 #define TSS_MAG   3
@@ -66,17 +66,17 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 #define TSS_AOP   16
 #define TSS_AA1   18
 #define TSS_AA2   19
-#define RS_FOG        0x1EB0B8u   /* deferred FOGENABLE */
-#define RS_LIGHTING   0x1EB0E0u
-#define RS_SPECULAR   0x1EB0E4u
-#define RS_TFACTOR    0x1EB174u
-#define RS_ZENABLE    0x1EB160u
-#define RS_STENCIL_ON 0x1EB164u
-#define RS_STENCIL_FAIL 0x1EB168u
-#define RS_CULL       0x1EB170u
-#define RS_POLY_FILL  0x1EB0B4u   /* 0x40338 (DOA2U 0x3553A4) */
-#define RS_POLY_BIAS  0x1EB0A8u   /* 0x40388 */
-#define RS_POLY_SCALE 0x1EB0A4u   /* 0x40384 */
+#define RS_FOG        D2S_VA(0x1EB0B8u)   /* deferred FOGENABLE */
+#define RS_LIGHTING   D2S_VA(0x1EB0E0u)
+#define RS_SPECULAR   D2S_VA(0x1EB0E4u)
+#define RS_TFACTOR    D2S_VA(0x1EB174u)
+#define RS_ZENABLE    D2S_VA(0x1EB160u)
+#define RS_STENCIL_ON D2S_VA(0x1EB164u)
+#define RS_STENCIL_FAIL D2S_VA(0x1EB168u)
+#define RS_CULL       D2S_VA(0x1EB170u)
+#define RS_POLY_FILL  D2S_VA(0x1EB0B4u)   /* 0x40338 (DOA2U 0x3553A4) */
+#define RS_POLY_BIAS  D2S_VA(0x1EB0A8u)   /* 0x40388 */
+#define RS_POLY_SCALE D2S_VA(0x1EB0A4u)   /* 0x40384 */
 /* the guest scratch: +0 surface out, +4 / +8 the saved target / depth,
  * +0x10 a vertex constant (4 floats), +0x40 a matrix (16 floats), +0x80 a
  * zero material (0x44) */
@@ -242,15 +242,15 @@ static uint32_t s_q_saved[3];
 static int s_q_held;
 static void queues_hold(void)
 {
-    s_q_saved[0] = MEM32(0xAD38FCu); s_q_saved[1] = MEM32(0xAD38F8u); s_q_saved[2] = MEM32(0xB58A84u);
+    s_q_saved[0] = MEM32(D2S_VA(0xAD38FCu)); s_q_saved[1] = MEM32(D2S_VA(0xAD38F8u)); s_q_saved[2] = MEM32(D2S_VA(0xB58A84u));
     s_q_held = 1;
 }
 static void queues_back(void)
 {
     if (!s_q_held) return;
     s_q_held = 0;
-    MEM32(0xAD38FCu) = s_q_saved[0]; MEM32(0xAD38F8u) = s_q_saved[1]; MEM32(0xB58A84u) = s_q_saved[2];
-    MEM32(0xAD38F0u) += 1;
+    MEM32(D2S_VA(0xAD38FCu)) = s_q_saved[0]; MEM32(D2S_VA(0xAD38F8u)) = s_q_saved[1]; MEM32(D2S_VA(0xB58A84u)) = s_q_saved[2];
+    MEM32(D2S_VA(0xAD38F0u)) += 1;
 }
 void d2s_mirror_begin(D2SMirror *m, float y, uint32_t clear, int kind)
 {
@@ -287,14 +287,14 @@ void d2s_mirror_begin(D2SMirror *m, float y, uint32_t clear, int kind)
     PUSH32(esp, 0); sub_001DC8E0();                                         /* SetRenderTarget(target, its depth) */
     PUSH32(esp, MEM32(m->g + G_SURF)); PUSH32(esp, 0); sub_001E08B0();      /* Release */
     m->on = 1;
-    rs(0x40358, 0x1EB07Cu, 0x01010101u);                                    /* colour mask all */
+    rs(0x40358, D2S_VA(0x1EB07Cu), 0x01010101u);                                    /* colour mask all */
     PUSH32(esp, kind == D2S_MIRROR_WATER ? 0xFFu : 0u); PUSH32(esp, 0x3F800000u); PUSH32(esp, clear);
     PUSH32(esp, 0xF3u); PUSH32(esp, 0); PUSH32(esp, 0);
     PUSH32(esp, 0); sub_001DF010();                                         /* Clear */
-    if (kind == D2S_MIRROR_WATER) rs(0x40358, 0x1EB07Cu, 0x00010101u);
+    if (kind == D2S_MIRROR_WATER) rs(0x40358, D2S_VA(0x1EB07Cu), 0x00010101u);
     set_view(m->view);
     PUSH32(esp, 0); PUSH32(esp, 0); sub_001DECE0();                          /* StencilEnable 0 */
-    rs(0x4035C, 0x1EB070u, 1);                                              /* z writes */
+    rs(0x4035C, D2S_VA(0x1EB070u), 1);                                              /* z writes */
     rs(0x40354, D3S(0x355344u), 0x203);                                    /* ZFUNC LESSEQUAL */
     if (kind == D2S_MIRROR_FLOOR) {
         m->saved_poly[0] = MEM32(RS_POLY_BIAS); m->saved_poly[1] = MEM32(RS_POLY_SCALE);
@@ -320,12 +320,12 @@ void d2s_mirror_fighters(D2SMirror *m, uint32_t list)
     if (!m->on || !list) return;
     if (!s_tq && !(s_tq = xbox_HeapAllocHigh(MIRROR_TQ_SIZE, 16))) return;
     edx = list; PUSH32(esp, 0); sub_00181400();
-    MEM32(0xAD38FCu) = s_tq;
+    MEM32(D2S_VA(0xAD38FCu)) = s_tq;
     eax = 1;    PUSH32(esp, 0); sub_0004AD60();
     eax = list; PUSH32(esp, 0); sub_00180B80();
-    MEM32(0xAD38FCu) = MEM32(0xAD38F4u);
-    MEM32(0xAD38F8u) = MEM32(0xA497A4u);
-    MEM32(0xB58A84u) = 0;
+    MEM32(D2S_VA(0xAD38FCu)) = MEM32(D2S_VA(0xAD38F4u));
+    MEM32(D2S_VA(0xAD38F8u)) = MEM32(D2S_VA(0xA497A4u));
+    MEM32(D2S_VA(0xB58A84u)) = 0;
 }
 
 /* 0x27A690: the frame's target, view and lights back */
@@ -341,7 +341,7 @@ void d2s_mirror_end(D2SMirror *m)
         if (MEM32(m->g + G_DS)) { PUSH32(esp, MEM32(m->g + G_DS)); PUSH32(esp, 0); sub_001E08B0(); }
     }
     MEM32(m->g + G_RT) = 0; MEM32(m->g + G_DS) = 0;
-    rs(0x40358, 0x1EB07Cu, 0x01010101u);
+    rs(0x40358, D2S_VA(0x1EB07Cu), 0x01010101u);
     if (m->kind == D2S_MIRROR_FLOOR) {
         rs(0x40338, RS_POLY_FILL, 0);
         rs(0x40388, RS_POLY_BIAS, m->saved_poly[0]);
@@ -367,35 +367,35 @@ typedef struct { uint32_t zen, cmask, sten, zw2, s74, s78, sfail, s6c, s64, s60,
 static Saved s_sv;
 static void save_states(void)
 {
-    s_sv.zen = MEM32(RS_ZENABLE); s_sv.cmask = MEM32(0x1EB07Cu); s_sv.sten = MEM32(RS_STENCIL_ON);
-    s_sv.zw2 = MEM32(0x1EB08Cu); s_sv.s74 = MEM32(0x1EB080u); s_sv.s78 = MEM32(0x1EB084u);
-    s_sv.sfail = MEM32(RS_STENCIL_FAIL); s_sv.s6c = MEM32(0x1EB090u); s_sv.s64 = MEM32(0x1EB088u);
-    s_sv.s60 = MEM32(0x1EB094u); s_sv.zw = MEM32(0x1EB070u); s_sv.cull = MEM32(RS_CULL);
-    s_sv.blend = MEM32(0x1EB05Cu); s_sv.afunc = MEM32(0x1EB058u);
-    s_sv.tci0 = MEM32(0x1EADE0u); s_sv.tcc0 = MEM32(0x1EADC4u); s_sv.tci1 = MEM32(0x1EAE60u); s_sv.tcc1 = MEM32(0x1EAE44u);
+    s_sv.zen = MEM32(RS_ZENABLE); s_sv.cmask = MEM32(D2S_VA(0x1EB07Cu)); s_sv.sten = MEM32(RS_STENCIL_ON);
+    s_sv.zw2 = MEM32(D2S_VA(0x1EB08Cu)); s_sv.s74 = MEM32(D2S_VA(0x1EB080u)); s_sv.s78 = MEM32(D2S_VA(0x1EB084u));
+    s_sv.sfail = MEM32(RS_STENCIL_FAIL); s_sv.s6c = MEM32(D2S_VA(0x1EB090u)); s_sv.s64 = MEM32(D2S_VA(0x1EB088u));
+    s_sv.s60 = MEM32(D2S_VA(0x1EB094u)); s_sv.zw = MEM32(D2S_VA(0x1EB070u)); s_sv.cull = MEM32(RS_CULL);
+    s_sv.blend = MEM32(D2S_VA(0x1EB05Cu)); s_sv.afunc = MEM32(D2S_VA(0x1EB058u));
+    s_sv.tci0 = MEM32(D2S_VA(0x1EADE0u)); s_sv.tcc0 = MEM32(D2S_VA(0x1EADC4u)); s_sv.tci1 = MEM32(D2S_VA(0x1EAE60u)); s_sv.tcc1 = MEM32(D2S_VA(0x1EAE44u));
     s_sv.tf = MEM32(RS_TFACTOR);
 }
 static void restore_states(void)
 {
     int st;
     PUSH32(esp, s_sv.zen); PUSH32(esp, 0); sub_001DEC40();
-    rs(0x40358, 0x1EB07Cu, s_sv.cmask);
+    rs(0x40358, D2S_VA(0x1EB07Cu), s_sv.cmask);
     PUSH32(esp, s_sv.sten); PUSH32(esp, 0); sub_001DECE0();
-    rs(0x40368, 0x1EB08Cu, s_sv.zw2);
-    rs(0x40374, 0x1EB080u, s_sv.s74);
-    rs(0x40378, 0x1EB084u, s_sv.s78);
+    rs(0x40368, D2S_VA(0x1EB08Cu), s_sv.zw2);
+    rs(0x40374, D2S_VA(0x1EB080u), s_sv.s74);
+    rs(0x40378, D2S_VA(0x1EB084u), s_sv.s78);
     PUSH32(esp, s_sv.sfail); PUSH32(esp, 0); sub_001DED70();
-    rs(0x4036C, 0x1EB090u, s_sv.s6c);
-    rs(0x40364, 0x1EB088u, s_sv.s64);
-    rs(0x40360, 0x1EB094u, s_sv.s60);
-    rs(0x4035C, 0x1EB070u, s_sv.zw);
+    rs(0x4036C, D2S_VA(0x1EB090u), s_sv.s6c);
+    rs(0x40364, D2S_VA(0x1EB088u), s_sv.s64);
+    rs(0x40360, D2S_VA(0x1EB094u), s_sv.s60);
+    rs(0x4035C, D2S_VA(0x1EB070u), s_sv.zw);
     PUSH32(esp, s_sv.cull); PUSH32(esp, 0); sub_001DE150();
-    rs(0x40304, 0x1EB05Cu, s_sv.blend);
-    rs(0x4033C, 0x1EB058u, s_sv.afunc);
+    rs(0x40304, D2S_VA(0x1EB05Cu), s_sv.blend);
+    rs(0x4033C, D2S_VA(0x1EB058u), s_sv.afunc);
     PUSH32(esp, s_sv.tci0); PUSH32(esp, 0); PUSH32(esp, 0); sub_001DE5E0();
-    MEM32(A_DIRTY) |= 0x400u; MEM32(0x1EADC4u) = s_sv.tcc0;
+    MEM32(A_DIRTY) |= 0x400u; MEM32(D2S_VA(0x1EADC4u)) = s_sv.tcc0;
     PUSH32(esp, s_sv.tci1); PUSH32(esp, 1); PUSH32(esp, 0); sub_001DE5E0();
-    MEM32(A_DIRTY) |= 0x400u; MEM32(0x1EAE44u) = s_sv.tcc1;
+    MEM32(A_DIRTY) |= 0x400u; MEM32(D2S_VA(0x1EAE44u)) = s_sv.tcc1;
     PUSH32(esp, s_sv.tf); PUSH32(esp, 0); sub_001DE240();
     for (st = 0; st < 4; st++) set_texture((uint32_t)st, 0);
     MEM32(A_DIRTY) |= 0x801u;
@@ -430,7 +430,7 @@ void d2s_mirror_object(uint32_t obj, const D2SMat *world)
      * and floor at full strength; its glare cone 0x22 too. A vertex program
      * (bit 0 set) keeps its own declaration. DOA3's current shader is the
      * device's +0x384 (SetVertexShader 0x1E0310, device at 0x1EDE80). */
-    dev = MEM32(0x1EDE80u);
+    dev = MEM32(D2S_VA(0x1EDE80u));
     cur = dev ? MEM32(dev + 0x384u) : 0u;
     fvf = stride == 0x18u ? 0x142u : 0x112u;
     if (!cur || (cur & 1u) || cur == fvf) fvf = 0;
@@ -475,8 +475,8 @@ void d2s_mirror_floor_begin(const D2SMirror *m, uint32_t vsh, const D2SMat *worl
     vs_vec(m, 16, 1, 1, 1, 1);
     vs_vec(m, 17, 1, 1, 1, 1);
     PUSH32(esp, 1); PUSH32(esp, 0); sub_001DE390();                         /* ZBias 1 */
-    rs(0x40304, 0x1EB05Cu, 1);
-    rs(0x4033C, 0x1EB058u, 0x204);
+    rs(0x40304, D2S_VA(0x1EB05Cu), 1);
+    rs(0x4033C, D2S_VA(0x1EB058u), 0x204);
     {
         float x = alpha * 255.0f;
         uint32_t t = (uint32_t)(x < 0 ? 0 : x > 255 ? 255 : (int)x) << 24;
@@ -494,17 +494,17 @@ void d2s_mirror_floor_begin(const D2SMirror *m, uint32_t vsh, const D2SMat *worl
     PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, 0); sub_001DE770();         /* BorderColor(0, 0) */
     MEM32(A_DIRTY) |= 0x3200u;
     MEM32(RS_FOG) = 0; MEM32(RS_LIGHTING) = 0; MEM32(RS_SPECULAR) = 0;
-    rs(0x40358, 0x1EB07Cu, 0x01010101u);
-    rs(0x4035C, 0x1EB070u, 0);
+    rs(0x40358, D2S_VA(0x1EB07Cu), 0x01010101u);
+    rs(0x4035C, D2S_VA(0x1EB070u), 0);
     PUSH32(esp, 0); PUSH32(esp, 0); sub_001DE150();                         /* CullMode none */
     rs(0x40350, D3S(0x355388u), 0x8006);
     d2s_set_blend(0x302, 0x303);
     MEM32(A_DIRTY) |= 1u;
     MEM32(TSS(0, TSS_MAG)) = 2; MEM32(TSS(0, TSS_MIN)) = 2;
     PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, 0); sub_001DE5E0();         /* TexCoordIndex(0, 0) */
-    MEM32(A_DIRTY) |= 0x400u; MEM32(0x1EADC4u) = 0;
+    MEM32(A_DIRTY) |= 0x400u; MEM32(D2S_VA(0x1EADC4u)) = 0;
     PUSH32(esp, 0); PUSH32(esp, 1); PUSH32(esp, 0); sub_001DE5E0();         /* TexCoordIndex(1, 0) */
-    MEM32(A_DIRTY) |= 0x400u; MEM32(0x1EAE44u) = 0;
+    MEM32(A_DIRTY) |= 0x400u; MEM32(D2S_VA(0x1EAE44u)) = 0;
     d2s_set_rs(0x40100, 0xAF000001u);
 }
 /* rollback.494: 0x27BE10's stage 1 (after d2s_mirror_floor_begin, with a
@@ -569,7 +569,7 @@ void d2s_mirror_water(const D2SMirror *m, uint32_t vsh, uint32_t obj, const D2SM
     wvp(world, m->saved_view, 1, a); vs_matrix(m, 0, a);
     wvp(world, m->saved_view, 0, a); vs_matrix(m, 4, a);
     wvp(world, m->view, 1, a); vs_matrix(m, 20, a);
-    rs(0x40304, 0x1EB05Cu, 1);
+    rs(0x40304, D2S_VA(0x1EB05Cu), 1);
     MEM32(A_DIRTY) |= 0x800u;
     MEM32(TSS(0, TSS_COP)) = 2; MEM32(TSS(0, TSS_CA1)) = 2; MEM32(TSS(0, TSS_CA2)) = 0;
     MEM32(TSS(1, TSS_COP)) = 2; MEM32(TSS(1, TSS_CA1)) = 1; MEM32(TSS(1, TSS_CA2)) = 0;
@@ -581,17 +581,17 @@ void d2s_mirror_water(const D2SMirror *m, uint32_t vsh, uint32_t obj, const D2SM
     for (st = 1; st < 4; st++) set_texture((uint32_t)st, 0);
     MEM32(A_DIRTY) |= 0x3200u;
     MEM32(RS_FOG) = 0; MEM32(RS_LIGHTING) = 0; MEM32(RS_SPECULAR) = 0;
-    rs(0x40358, 0x1EB07Cu, 0x01010101u);
-    rs(0x4035C, 0x1EB070u, 0);
-    rs(0x4033C, 0x1EB058u, 0x204);
+    rs(0x40358, D2S_VA(0x1EB07Cu), 0x01010101u);
+    rs(0x4035C, D2S_VA(0x1EB070u), 0);
+    rs(0x4033C, D2S_VA(0x1EB058u), 0x204);
     PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, 0); sub_001DE5E0();
-    MEM32(A_DIRTY) |= 0x400u; MEM32(0x1EADC4u) = 0;
+    MEM32(A_DIRTY) |= 0x400u; MEM32(D2S_VA(0x1EADC4u)) = 0;
     PUSH32(esp, 0); PUSH32(esp, 1); PUSH32(esp, 0); sub_001DE5E0();
-    MEM32(A_DIRTY) |= 0x403u; MEM32(0x1EAE44u) = 0;
+    MEM32(A_DIRTY) |= 0x403u; MEM32(D2S_VA(0x1EAE44u)) = 0;
     MEM32(TSS(0, TSS_ADDRU)) = 1; MEM32(TSS(0, TSS_ADDRV)) = 1;
     MEM32(TSS(1, TSS_ADDRU)) = 1; MEM32(TSS(1, TSS_ADDRV)) = 1;
     MEM32(TSS(0, TSS_AKILL)) = 0; MEM32(TSS(1, TSS_AKILL)) = 0;
-    rs(0x40368, 0x1EB08Cu, 0);
+    rs(0x40368, D2S_VA(0x1EB08Cu), 0);
     PUSH32(esp, 0x48FFFFFFu); PUSH32(esp, 0); sub_001DE240();
     d2s_set_rs(0x40100, 0xAF000002u);   /* the program's o[0].w is w (instruction 23; nv2a_pgraph_state.h) */
     d2s_mirror_object(obj, world);
@@ -633,8 +633,7 @@ void d2s_mirror_water(const D2SMirror *m, uint32_t vsh, uint32_t obj, const D2SM
 #define RW_SIZE   0x400u
 #define RW_LIST_SIZE 0x40000u
 #define RW_OBJ_ROOM  0x400u
-#define A_LIST_END   0xB58A78u
-void sub_00180730_gen(void);
+#define A_LIST_END   D2S_VA(0xB58A78u)
 static const uint32_t k_psdef[60] = {   /* 0x26BD20's D3DPIXELSHADERDEF */
     0x00000000u, 0x1D1D1010u, 0xDDDD1010u, 0xDDDD1010u, 0x00000000u, 0x00000000u, 0xDBD41010u, 0x00000000u,   /* alpha inputs */
     0x130C0300u, 0x00001C80u,                                                                                /* final ABCD, EFG */
@@ -684,7 +683,7 @@ void d2s_rwater_params(D2SRWater *w, const D2SRWaterParams *p) { w->p = *p; }
 static int rw_textures(D2SRWater *w)
 {
     uint32_t i;
-    unsigned slot = MEM8(0xC59865u) & 1u, ep = d2s_slot_epoch(slot);
+    unsigned slot = MEM8(D2S_VA(0xC59865u)) & 1u, ep = d2s_slot_epoch(slot);
     if (w->tex_ok && w->tex_slot == slot && w->tex_epoch == ep) return w->tex_ok > 0;
     w->tex_slot = slot; w->tex_epoch = ep;
     w->tex_ok = -1;
@@ -819,8 +818,8 @@ void d2s_rwater_draw_on(D2SRWater *w, const D2SMirror *target, uint32_t obj, con
     vs_vec(&w->m, 94, -L[0] * 0.5f + 0.5f, L[2] * 0.5f + 0.5f, L[1] * 0.5f + 0.5f, 0.49699998f);
     vs_vec(&w->m, 95, L[0], L[1], L[2], w->p.light[3]);
     PUSH32(esp, 1); PUSH32(esp, 0); sub_001DE390();                          /* ZBias 1 */
-    rs(0x40304, 0x1EB05Cu, 1);
-    rs(0x4033C, 0x1EB058u, 0x204);
+    rs(0x40304, D2S_VA(0x1EB05Cu), 1);
+    rs(0x4033C, D2S_VA(0x1EB058u), 0x204);
     PUSH32(esp, 0x46000000u); PUSH32(esp, 0); sub_001DE240();                /* TFACTOR */
     memset((void *)XBOX_PTR(w->g + RW_MATL), 0, 0x44);
     PUSH32(esp, w->g + RW_MATL); PUSH32(esp, 0); sub_001DC530();             /* SetMaterial(0s) */
@@ -835,14 +834,14 @@ void d2s_rwater_draw_on(D2SRWater *w, const D2SMirror *target, uint32_t obj, con
     rw_bump(3, w->bm3);
     MEM32(A_DIRTY) |= 0x3A00u;
     MEM32(RS_FOG) = 0;
-    rs(0x40358, 0x1EB07Cu, 0x01010101u);
-    rs(0x4035C, 0x1EB070u, 1);
+    rs(0x40358, D2S_VA(0x1EB07Cu), 0x01010101u);
+    rs(0x4035C, D2S_VA(0x1EB070u), 1);
     PUSH32(esp, 0); PUSH32(esp, 0); sub_001DE150();                          /* CullMode none */
     rs(0x40350, D3S(0x355388u), 0x8006);
     d2s_set_blend(0x302, 0x303);
     for (st = 0; st < 4; st++) {
         PUSH32(esp, st); PUSH32(esp, st); PUSH32(esp, 0); sub_001DE5E0();     /* TexCoordIndex(st, st) */
-        MEM32(0x1EADC4u + st * 0x80u) = st;
+        MEM32(D2S_VA(0x1EADC4u) + st * 0x80u) = st;
     }
     MEM32(A_DIRTY) |= 0x40Fu;
     d2s_set_rs(0x40100, 0xB6000001u);

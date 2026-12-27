@@ -28,20 +28,20 @@ uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);        /* the low heap: GPU-visible */
 
 /* ── guest addresses (DOA3.1, Ghidra names) ─────────────────────────────── */
-#define A_STAGE_BANK_INDEX   0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES         0x5A0D70u   /* per slot {xpr, dat, ?} buffers */
-#define A_SLOT_DAT          (0x5A0D70u + 4u)   /* rollback.491: the slot's dat, {xpr, dat, ?} a slot (12 bytes), set at its load (0xC590DC, SetupFloorAndWalls' copy, is 0 or stale before a fight's floor setup: the Stage Select reel) */
-#define A_WORLD_MATRIX       0x5964B0u
-#define A_PAUSED             0x5A27A0u   /* 1 in the pause */
-#define A_RS_STENCILENABLE   0x1EB164u   /* D3D__RenderState[STENCILENABLE] */
+#define A_STAGE_BANK_INDEX   D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES         D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} buffers */
+#define A_SLOT_DAT          (D2S_VA(0x5A0D70u) + 4u)   /* rollback.491: the slot's dat, {xpr, dat, ?} a slot (12 bytes), set at its load (0xC590DC, SetupFloorAndWalls' copy, is 0 or stale before a fight's floor setup: the Stage Select reel) */
+#define A_WORLD_MATRIX       D2S_VA(0x5964B0u)
+#define A_PAUSED             D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_RS_STENCILENABLE   D2S_VA(0x1EB164u)   /* D3D__RenderState[STENCILENABLE] */
 /* the camera (d2s_camera_update; test_camera writes them) */
-#define A_EYE_X   0x59C5B4u
-#define A_EYE_Y   0x5A27BCu
-#define A_EYE_Z   0x596AD8u
-#define A_TGT_X   0x5A26C4u
-#define A_TGT_Y   0x591F58u
-#define A_TGT_Z   0x5964F4u
-#define A_VIEW    0x598B30u
+#define A_EYE_X   D2S_VA(0x59C5B4u)
+#define A_EYE_Y   D2S_VA(0x5A27BCu)
+#define A_EYE_Z   D2S_VA(0x596AD8u)
+#define A_TGT_X   D2S_VA(0x5A26C4u)
+#define A_TGT_Y   D2S_VA(0x591F58u)
+#define A_TGT_Z   D2S_VA(0x5964F4u)
+#define A_VIEW    D2S_VA(0x598B30u)
 
 static uint32_t s_fx_list;   /* guest: the effects' render list (see fx_begin) */
 #define FX_LIST_SIZE     0x200000u
@@ -350,7 +350,7 @@ static void draw_fade_props(void)
  * lights (X_PROP_LIGHTS, 4 sets of 4 lights of 20 dwords), drawn through
  * DOA3's light descs (0x9B3048, 0x58 bytes each: ApplyActiveLight is
  * 0xBBF20, CommitLights 0x180060). */
-#define A_LIGHT_DESCS 0x9B3048u
+#define A_LIGHT_DESCS D2S_VA(0x9B3048u)
 static void apply_lights(const uint32_t *src)
 {
     static const uint8_t to[20] = { 0, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 };
@@ -485,9 +485,8 @@ static void wind_step(void)
  * pointed there for the while) and run by the list executor right after
  * the frame's opaque list (recomp_manual.c, 0x180730): after the stage and
  * the fighters, as 2U's FlushRenderQueue effect slots run. */
-#define A_LIST_END     0xB58A78u   /* the opaque list's write pointer */
+#define A_LIST_END     D2S_VA(0xB58A78u)   /* the opaque list's write pointer */
 #define FX_OBJ_ROOM    0x400u      /* an object header (0x290) and its commands */
-void sub_00180730_gen(void);
 static uint32_t s_fx_end, s_fx_saved;
 static int fx_begin(void)
 {
@@ -711,7 +710,7 @@ static void floaters_step(void)
  * matrices its shadow pass reads (0x51330): 0x590850 + 0x5C0 a fighter,
  * 0x40 a bone, the position in the last row; a fighter is shown while
  * byte +0x52 of its Player record is set. */
-#define A_SKELETONS 0x590850u
+#define A_SKELETONS D2S_VA(0x590850u)
 #define SKEL_STRIDE 0x5C0u
 typedef struct { float p[3], v[3], grav, damp; uint16_t rx, ry, sx, sy; int life; } GPetal;
 static GPetal s_gp[128];

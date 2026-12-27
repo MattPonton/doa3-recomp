@@ -415,10 +415,9 @@ void d2s_fx_sfx_update_b(D2SFx *s, int cut, int cam_index, const D2SMat *stage, 
  * go to the list at 0xB58A78's end; between begin and end they go to ours
  * instead, run when the stage says (DOA3's 0x180730), so a burst of many
  * objects does not fill the frame's last list (0xAD8A78). */
-#define A_LIST_END   0xB58A78u
+#define A_LIST_END   D2S_VA(0xB58A78u)
 #define LIST_OBJ     0x400u     /* an object's room (kokuan.c's reflection list) */
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
-void sub_00180730_gen(void);
 int d2s_fx_list_create(D2SFxList *l, unsigned objects)
 {
     memset(l, 0, sizeof *l);
@@ -623,7 +622,7 @@ void d2s_fx_locators_build(uint32_t list, int k)
             }
         }
     }
-    slot = MEM8(0xC59865u) & 1u;
+    slot = MEM8(D2S_VA(0xC59865u)) & 1u;
     s_loc[k].ptr = MEM32(list + 0xC);
     s_loc[k].owner = d2s_current();
     s_loc[k].ngroups = n;
@@ -634,7 +633,7 @@ void d2s_fx_locators_build(uint32_t list, int k)
 static int loc_valid(int group, int k)
 {
     int idx = k & 3;
-    unsigned slot = MEM8(0xC59865u) & 1u;
+    unsigned slot = MEM8(D2S_VA(0xC59865u)) & 1u;
     return s_loc[idx].ptr != 0 && s_loc[idx].owner == d2s_current() &&
            s_loc[idx].slot == slot && s_loc[idx].epoch == d2s_slot_epoch(slot) &&
            group >= 0 && group < s_loc[idx].ngroups;

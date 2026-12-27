@@ -61,10 +61,9 @@ if(DEFINED ENV{DOA3_LOBBY_SERVER} AND NOT "$ENV{DOA3_LOBBY_SERVER}" STREQUAL "")
     add_compile_definitions(DOA3_LOBBY_SERVER="$ENV{DOA3_LOBBY_SERVER}")
 endif()
 
-# Version-specific XBE layout (xbe_layout.h), generated next to the recompiled
-# code by `py -3 -m tools.xbe_layout --header src/game/recomp/gen/xbe_layout.h`.
-include_directories(${CMAKE_SOURCE_DIR}/src/game/recomp/gen)
-include_directories(${CMAKE_SOURCE_DIR}/src)
+# Runtime-switched XBE layout (src/kernel/xbe_layout.h) is included first so
+# every target sees the single-EXE multi-region layout descriptors.
+include_directories(${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/kernel)
 
 # ── OpenAL Soft (LGPL-2.1): the game's sound, linked static into DOA3 ──
 # Only the library: no utilities, examples, install rules or legacy EAX.

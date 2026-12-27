@@ -89,7 +89,7 @@ static int idx(int r, int c) { return r * s_d.cols + c; }
  * only the stage, slot and slot load it was set up for. */
 static int owned_here(void)
 {
-    unsigned slot = MEM8(0xC59865u) & 1u;   /* StageBankIndex: the slot being drawn (the fight's) */
+    unsigned slot = MEM8(D2S_VA(0xC59865u)) & 1u;   /* StageBankIndex: the slot being drawn (the fight's) */
     return s_d.cfg && s_d.owner == d2s_current() && s_d.slot == slot && s_d.epoch == d2s_slot_epoch(slot);
 }
 static int active(void) { return s_d.ok && owned_here(); }
@@ -149,7 +149,7 @@ int d2s_deform_setup(uint32_t cfg_va)
     free_all();
     s_d.cfg = cfg_va;   /* a failed setup is this owner's too: not retried each frame */
     s_d.owner = d2s_current();
-    s_d.slot = MEM8(0xC59865u) & 1u;
+    s_d.slot = MEM8(D2S_VA(0xC59865u)) & 1u;
     s_d.epoch = d2s_slot_epoch(s_d.slot);
     if (!c) return 0;
     memcpy(&objs_va, c, 4); memcpy(&n, c + 4, 4);

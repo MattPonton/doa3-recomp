@@ -105,6 +105,7 @@ enum MenuScreen { SCR_MAIN, SCR_DISPLAY, SCR_SOUND, SCR_GAME, SCR_QUIT,
                   SCR_LOBBY, SCR_DEBUG };
 MenuScreen g_screen = SCR_MAIN;
 int g_quit_confirm;   /* 1.0.4.29: the Quit row's question (pm::Confirm) */
+int g_restart_confirm; /* Main menu Restart row's question (pm::Confirm) */
 pm::State g_pm_main, g_pm_display, g_pm_sound, g_pm_game, g_pm_quit,
           g_pm_controls, g_pm_player, g_pm_device, g_pm_photo, g_pm_sparring, g_pm_online, g_pm_replays,
           g_pm_lobby, g_pm_debug;
@@ -374,32 +375,8 @@ extern "C" int g_doa3_state_request, g_doa3_state_status;
 /* rollback_fight_window.c, DOA3_STATE_TEST */
 extern "C" volatile LONG g_doa3_texdump_request;  /* nv2a_pgraph_d3d11.c */
 
-/* 0.2.16: a newer release: a notice at the top for 12 seconds, or until the
- * menu is opened (the General tab has the details and the link). */
-ULONGLONG g_update_banner_until;
-bool UpdateBannerPending()
-{
-    if (update_check_state() != 3) return false;
-    if (!g_update_banner_until) g_update_banner_until = GetTickCount64() + 12000;
-    return !g_visible && GetTickCount64() < g_update_banner_until;
-}
-void DrawUpdateBanner()
-{
-    if (!UpdateBannerPending()) return;
-    char text[160];
-    _snprintf_s(text, sizeof text, _TRUNCATE, DOA3_GAME_TITLE " recomp %s is available. Esc > Game to update.",
-                update_check_latest());
-    const ImGuiViewport *vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + 24.0f),
-                            ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-    ImGui::SetNextWindowBgAlpha(0.75f);
-    if (ImGui::Begin("##update_banner", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
-                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
-                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize))
-        ImGui::TextUnformatted(text);
-    ImGui::End();
-}
+/* Update availability is shown via the top-center notification toast
+ * system with chime (TOAST_TOP_CENTER in PollToasts below). */
 
 /* 1.0.2: DOA3.exe's folder refused a test write at boot (main.c): say so
  * over the game for 20 seconds, or until the menu is opened, and on the
@@ -526,7 +503,7 @@ void PollControllerHotkeys()
  * oldest waiting one goes). A notice's sound plays when it shows.
  * Replaces 1.0.2's screenshot notice and rollback.244's lobby one. */
 enum { TOAST_SUCCESS = 0, TOAST_ERROR, TOAST_WARNING, TOAST_INFO };
-enum { TOAST_CENTER = 0, TOAST_RIGHT, TOAST_PLACES };
+enum { TOAST_CENTER = 0, TOAST_RIGHT, TOAST_TOP_CENTER, TOAST_PLACES };
 struct Toast {
     char text[200];
     int sev, place;
@@ -618,6 +595,19 @@ static void PollToasts()
         PushToast(TOAST_CENTER, TOAST_ERROR, "You were kicked from the room.", 5000);
     if (doa2u_take_notice(b, sizeof b))   /* rollback.393: a DOA2U test file loaded (DOA3_DOA2U_DEV) */
         PushToast(TOAST_RIGHT, TOAST_INFO, b);
+    {   /* Newer release available: top-center info alert with chime. */
+        static bool s_update_toasted;
+        if (!s_update_toasted && update_check_state() == 3) {
+            if (menu && g_screen == SCR_GAME) {
+                s_update_toasted = true;
+            } else if (!menu) {
+                s_update_toasted = true;
+                _snprintf_s(b, sizeof b, _TRUNCATE, "New update %s can be installed from the GAME menu.",
+                            update_check_latest());
+                PushToast(TOAST_TOP_CENTER, TOAST_INFO, b, 8000, true);
+            }
+        }
+    }
     {   /* offline: someone made a public room of a version this game has (server 6).
          * 2.1.0.48 (Matt): every one, queued (was the first in 15 s); the server's
          * announce_gap_seconds keeps one player from flooding them */
@@ -716,9 +706,12 @@ void DrawToasts()
             ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, wrap, t.text);
             float w = pad + ts.x + pad + 4.0f * s, h = pad + (ts.y > 26.0f * s ? ts.y : 26.0f * s) + pad;
             if (w < 280.0f * s) w = 280.0f * s;
-            const float top = vp->Pos.y + vp->Size.y - lift - h;
-            const float x = place == TOAST_CENTER ? vp->Pos.x + (vp->Size.x - w) * 0.5f : vp->Pos.x + vp->Size.x - 24.0f * s - w;
-            const float y = top + (1.0f - in_e) * 16.0f * s + (1.0f - out) * 8.0f * s;
+            const bool is_top = place == TOAST_TOP_CENTER;
+            const bool is_center = place == TOAST_CENTER || is_top;
+            const float top = is_top ? vp->Pos.y + 24.0f * s : vp->Pos.y + vp->Size.y - lift - h;
+            const float x = is_center ? vp->Pos.x + (vp->Size.x - w) * 0.5f : vp->Pos.x + vp->Size.x - 24.0f * s - w;
+            const float y = is_top ? top - (1.0f - in_e) * 16.0f * s - (1.0f - out) * 8.0f * s
+                                   : top + (1.0f - in_e) * 16.0f * s + (1.0f - out) * 8.0f * s;
             const ImVec2 a(x, y), b(x + w, y + h);
             const auto &sc = kSev[t.sev & 3];
             auto sev_col = [&](float f) { return IM_COL32(sc.r, sc.g, sc.b, (int)(255.0f * sc.a * f * alpha)); };
@@ -740,7 +733,7 @@ void DrawToasts()
             {   /* 2.0.1.39 (Matt): a room notice's text centered, line by line */
                 const ImU32 tc = IM_COL32(0xEC, 0xF0, 0xF1, (int)(255 * alpha));
                 float ty = a.y + (h - ts.y) * 0.5f - bar * 0.5f;
-                if (place != TOAST_CENTER) dl->AddText(font, fs, ImVec2(a.x + pad, ty), tc, t.text, nullptr, wrap);
+                if (!is_center) dl->AddText(font, fs, ImVec2(a.x + pad, ty), tc, t.text, nullptr, wrap);
                 else for (const char *p = t.text, *end = t.text + strlen(t.text); p < end;) {
                     const char *e = font->CalcWordWrapPosition(fs, p, end, wrap);
                     if (e == p) e = p + 1;
@@ -1211,12 +1204,14 @@ void MenuToMain()
     g_screenshot_listening = false;
 }
 
+static void GameScreenOnOpen();
 void OpenScreen(MenuScreen scr, pm::State &st)
 {
     g_screen = scr;
     g_screen_dirty = false;
     if (scr == SCR_SOUND) g_sound_devices_dirty = true;
     if (scr == SCR_ONLINE) OnlineResetSubpage();
+    if (scr == SCR_GAME) GameScreenOnOpen();
     st.Reset();
 }
 
@@ -1249,6 +1244,22 @@ void DrawMainScreen()
         OpenScreen(SCR_DEBUG, g_pm_debug);
     /* 1.0.4.29: asks on the row itself (red, "< NO >" / "< YES >") rather
      * than on a screen of its own */
+    {
+        const bool online = netboot_active() || netplay_active();
+        if (!online) {
+            if (pm::Confirm("Restart", "Are you sure you want to restart?", g_restart_confirm,
+                            g_restart_confirm ? "Left / Right picks Yes or No. Progress is kept only as far as the game itself last saved."
+                                              : "Restart " DOA3_GAME_TITLE ".")) {
+                g_restart_confirm = 0;
+                if (g_screen_dirty) { SaveScreen(g_screen); g_screen_dirty = false; }
+                int ver = doa3_version_forced() ? doa3_version_running() : doa3_version_setting();
+                netboot_restart_as(ver);
+            }
+        } else {
+            g_restart_confirm = 0;
+            pm::Action("Restart", "Restart " DOA3_GAME_TITLE ". Unavailable during online play.", false);
+        }
+    }
     if (pm::Confirm("Quit", "Are you sure you want to quit?", g_quit_confirm,
                     g_quit_confirm ? "Left / Right picks Yes or No. Progress is kept only as far as the game itself last saved."
                                    : "Close " DOA3_GAME_TITLE ".")) {
@@ -1502,40 +1513,27 @@ void DrawSoundScreen()
 
 /* 1.0.4: DOA2 Ultimate costume import (Game screen). The file dialog and
  * the copy run on a worker thread, so the game keeps running; the row shows
- * the progress. */
-namespace d2imp {
+/* Additional Content: DOA2 Ultimate costumes (datahdd2.afs, datadvd.afs)
+ * imported into HDD\D\2U, independently of the DOA2U stages. */
+namespace d2cos {
 enum { IDLE, PICKING, COPYING, DONE, FAILED, REMOVED };
 volatile LONG g_state = IDLE;
-int g_remove_confirm;   /* the "Remove imported costumes" row's question (pm::Confirm), as Quit's */
+int g_remove_confirm;
+int g_choice = -1;
 XisoProgress g_prog;
 char g_err[512];
-int g_imported = -1;   /* Imported(), cached; -1 = not checked yet */
-int g_costumes;        /* doa2u_imported(), cached by Imported() (rollback.480) */
+int g_imported = -1;
 
-/* rollback.480: the costumes' two archives and the stages' (datahdd.afs,
- * DOA2U's Yozakura and Koku An): imported means all three are there. */
-int Imported() { g_costumes = doa2u_imported(); return g_costumes && doa2u_stage_imported() && doa2u_audio_imported(); }   /* 2026-12-20: + music, voices */
+bool IsBusy() { return g_state == PICKING || g_state == COPYING; }
 
 DWORD WINAPI Worker(LPVOID)
 {
     WCHAR file[MAX_PATH] = { 0 };
     OPENFILENAMEW ofn;
-    static const XisoWanted kAll[6] = {
+    static const XisoWanted kWant[2] = {
         { DOA2U_DISC_DIR "\\" DOA2U_HDD2_NAME, DOA2U_HDD2_SIZE, DOA2U_HDD2_FNV },
         { DOA2U_DISC_DIR "\\" DOA2U_DVD_NAME,  DOA2U_DVD_SIZE,  DOA2U_DVD_FNV },
-        { DOA2U_DISC_DIR "\\" DOA2U_HDD_NAME,  DOA2U_HDD_SIZE,  DOA2U_HDD_FNV },   /* rollback.480 */
-        { DOA2U_XBE_NAME, DOA2U_XBE_SIZE, DOA2U_XBE_FNV },   /* rollback.480: DOA2U's tables, read at run time */
-        { DOA2U_DISC_DIR "\\" DOA2U_BGM_NAME,   DOA2U_BGM_SIZE,   DOA2U_BGM_FNV },     /* 2026-12-20: Ray House's remixes (d2s_audio.c) */
-        { DOA2U_DISC_DIR "\\" DOA2U_VOICE_NAME, DOA2U_VOICE_SIZE, DOA2U_VOICE_FNV },   /* 2026-12-20: its announcer */
     };
-    /* rollback.480: only what is missing, so costumes imported before the
-     * stage was added take just datahdd.afs (267 MB) and DOA2.xbe */
-    XisoWanted want[6];
-    int nwant = 0;
-    if (!doa2u_imported()) { want[nwant++] = kAll[0]; want[nwant++] = kAll[1]; }
-    if (!doa2u_stage_archive_imported()) want[nwant++] = kAll[2];
-    if (!doa2u_xbe_imported()) want[nwant++] = kAll[3];
-    if (!doa2u_audio_imported()) { want[nwant++] = kAll[4]; want[nwant++] = kAll[5]; }
     HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     memset(&ofn, 0, sizeof ofn);
     ofn.lStructSize = sizeof ofn;
@@ -1544,7 +1542,7 @@ DWORD WINAPI Worker(LPVOID)
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrTitle = L"Select your DEAD OR ALIVE 2 ULTIMATE disc image";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-    doa3_host_dialog_begin();   /* 2.0.1.29: in front of the game window every time */
+    doa3_host_dialog_begin();
     const BOOL picked = GetOpenFileNameW(&ofn);
     doa3_host_dialog_end();
     if (!picked) {
@@ -1553,10 +1551,149 @@ DWORD WINAPI Worker(LPVOID)
         int ok;
         memset(&g_prog, 0, sizeof g_prog);
         InterlockedExchange(&g_state, COPYING);
-        CreateDirectoryW(xbox_path_doa2u_dir(), NULL);   /* rollback.436: HDD\\D_2U */
+        CreateDirectoryW(xbox_path_doa2u_dir(), NULL);
+        ok = xiso_import(file, kWant, 2, xbox_path_doa2u_dir(), "DEAD OR ALIVE 2 ULTIMATE",
+                         &g_prog, g_err, sizeof g_err);
+        fprintf(stderr, "[DOA2U] costumes import: %s%s\n", ok ? "done" : "failed: ", ok ? "" : g_err);
+        fflush(stderr);
+        if (ok) doa2u_costumes_set_enabled(1);
+        g_imported = doa2u_imported();
+        InterlockedExchange(&g_state, ok ? DONE : FAILED);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+    return 0;
+}
+
+void Start()
+{
+    HANDLE t;
+    if (g_state == PICKING || g_state == COPYING) return;
+    g_err[0] = 0;
+    InterlockedExchange(&g_state, PICKING);
+    t = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    else InterlockedExchange(&g_state, IDLE);
+}
+
+void Draw(bool busy)
+{
+    char value[64];
+    LONG st = g_state;
+    const bool online = netboot_active() || netplay_active();
+    if (g_imported < 0) g_imported = doa2u_imported();
+    if (g_imported && st != PICKING && st != COPYING) {
+        static const char *const kOpts[3] = { "ON", "OFF", "REMOVE" };
+        int live = doa2u_costumes_enabled() ? 0 : 1;
+        if (g_choice < 0 || g_choice > 2) g_choice = live;
+        bool changed = false, focused = false;
+        const char *help = g_remove_confirm
+            ? "Left / Right picks Yes or No."
+            : g_choice == 2
+                ? "Press Enter / A to delete the imported DEAD OR ALIVE 2 ULTIMATE costumes from storage (about 760 MB). "
+                  "Imported stages are not touched. Takes effect at the next launch."
+                : st == DONE
+                    ? "Imported (Requires Restart). Enables or disables DEAD OR ALIVE 2 ULTIMATE costumes. "
+                      "Select REMOVE and press Enter / A to delete them from storage."
+                    : "Enables or disables the imported DEAD OR ALIVE 2 ULTIMATE costumes. Takes effect at the next launch. "
+                      "Select REMOVE and press Enter / A to delete them from storage (about 760 MB).";
+        if (pm::ChoiceConfirm("DEAD OR ALIVE 2 ULTIMATE costumes", g_choice, kOpts, 3, 2,
+                              "Are you sure you want to remove DEAD OR ALIVE 2 ULTIMATE costumes?",
+                              g_remove_confirm, help, !online && !busy, &changed, &focused)) {
+            g_remove_confirm = 0;
+            g_err[0] = 0;
+            if (doa2u_remove(g_err, sizeof g_err)) {
+                fprintf(stderr, "[DOA2U] imported costumes removed\n");
+                g_imported = 0;
+                g_choice = -1;
+                InterlockedExchange(&g_state, REMOVED);
+            } else {
+                fprintf(stderr, "[DOA2U] removing imported costumes failed: %s\n", g_err);
+                g_imported = doa2u_imported();
+                InterlockedExchange(&g_state, FAILED);
+            }
+            fflush(stderr);
+        } else {
+            if (changed && g_choice != 2) {
+                doa2u_costumes_set_enabled(g_choice == 0 ? 1 : 0);
+                g_screen_dirty = true;
+            }
+            if (!focused && !g_remove_confirm) g_choice = doa2u_costumes_enabled() ? 0 : 1;
+        }
+    } else {
+        g_remove_confirm = 0;
+        g_choice = -1;
+        if (st == COPYING) {
+            LONG64 t = g_prog.bytes_total, d = g_prog.bytes_done;
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Importing (%d%%)", t > 0 ? (int)(d * 100 / t) : 0);
+        } else if (st == PICKING) {
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Choosing the disc image...");
+        } else if (st == REMOVED) {
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Removed (Requires Restart)");
+        } else {
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Not imported");
+        }
+        if (pm::Action("Import DEAD OR ALIVE 2 ULTIMATE costumes",
+                       "Imports the playable costumes from a valid DEAD OR ALIVE 2 ULTIMATE disc image into HDD\\D\\2U. "
+                       "They are listed after your unlocked DEAD OR ALIVE 3 costumes. Requires 760 MB of free space in storage.",
+                       !online && !busy && st != PICKING && st != COPYING, value))
+            Start();
+    }
+    if (st == COPYING && pm::Action("Cancel the import", "Stops copying; nothing is kept."))
+        InterlockedExchange(&g_prog.cancel, 1);
+    if (st == FAILED && g_err[0]) pm::Note(g_err, IM_COL32(255, 140, 115, 255));
+}
+}   /* namespace d2cos */
+
+/* Additional Content: DOA2 Ultimate stages + audio (datahdd.afs, DOA2.xbe,
+ * bgm.afs, voice.afs) imported into HDD\D\2U, independently of costumes. */
+namespace d2stg {
+enum { IDLE, PICKING, COPYING, DONE, FAILED, REMOVED };
+volatile LONG g_state = IDLE;
+int g_remove_confirm;
+int g_choice = -1;
+XisoProgress g_prog;
+char g_err[512];
+int g_imported = -1;
+
+bool IsBusy() { return g_state == PICKING || g_state == COPYING; }
+int Imported() { return doa2u_stage_imported() && doa2u_audio_imported(); }
+
+DWORD WINAPI Worker(LPVOID)
+{
+    WCHAR file[MAX_PATH] = { 0 };
+    OPENFILENAMEW ofn;
+    static const XisoWanted kAll[4] = {
+        { DOA2U_DISC_DIR "\\" DOA2U_HDD_NAME,   DOA2U_HDD_SIZE,   DOA2U_HDD_FNV },
+        { DOA2U_XBE_NAME,                       DOA2U_XBE_SIZE,   DOA2U_XBE_FNV },
+        { DOA2U_DISC_DIR "\\" DOA2U_BGM_NAME,   DOA2U_BGM_SIZE,   DOA2U_BGM_FNV },
+        { DOA2U_DISC_DIR "\\" DOA2U_VOICE_NAME, DOA2U_VOICE_SIZE, DOA2U_VOICE_FNV },
+    };
+    XisoWanted want[4];
+    int nwant = 0;
+    if (!doa2u_stage_archive_imported()) want[nwant++] = kAll[0];
+    if (!doa2u_xbe_imported())           want[nwant++] = kAll[1];
+    if (!doa2u_audio_imported()) { want[nwant++] = kAll[2]; want[nwant++] = kAll[3]; }
+    HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.lpstrFilter = L"Xbox disc image (*.xiso, *.iso)\0*.xiso;*.iso\0All files (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = L"Select your DEAD OR ALIVE 2 ULTIMATE disc image";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    doa3_host_dialog_begin();
+    const BOOL picked = GetOpenFileNameW(&ofn);
+    doa3_host_dialog_end();
+    if (!picked) {
+        InterlockedExchange(&g_state, IDLE);
+    } else {
+        int ok;
+        memset(&g_prog, 0, sizeof g_prog);
+        InterlockedExchange(&g_state, COPYING);
+        CreateDirectoryW(xbox_path_doa2u_dir(), NULL);
         ok = !nwant || xiso_import(file, want, nwant, xbox_path_doa2u_dir(), "DEAD OR ALIVE 2 ULTIMATE",
                                    &g_prog, g_err, sizeof g_err);
-        fprintf(stderr, "[DOA2U] import of %d file(s) from the disc image: %s%s\n", nwant,
+        fprintf(stderr, "[DOA2U] stages import (%d file(s)): %s%s\n", nwant,
                 ok ? "done" : "failed: ", ok ? "" : g_err);
         fflush(stderr);
         g_imported = Imported();
@@ -1577,91 +1714,109 @@ void Start()
     else InterlockedExchange(&g_state, IDLE);
 }
 
-void Draw()
+static int LiveChoice(bool fixed)
+{
+    int on = fixed ? dip_get(DIP_2U_STAGES) : dip_get_own(DIP_2U_STAGES);
+    return on ? 0 : 1;          /* ON / OFF */
+}
+
+void Draw(bool busy)
 {
     char value[64];
     LONG st = g_state;
     const bool online = netboot_active() || netplay_active();
+    const bool fixed = dip_netplay_fixed() != 0;
     if (g_imported < 0) g_imported = Imported();
-    pm::Heading("DEAD OR ALIVE 2 ULTIMATE");
-    if (st == COPYING) {
-        LONG64 t = g_prog.bytes_total, d = g_prog.bytes_done;
-        _snprintf_s(value, sizeof value, _TRUNCATE, "Importing (%d%%)", t > 0 ? (int)(d * 100 / t) : 0);
-    } else if (st == PICKING) {
-        _snprintf_s(value, sizeof value, _TRUNCATE, "Choosing the disc image...");
-    } else if (st == DONE) {
-        _snprintf_s(value, sizeof value, _TRUNCATE, "Imported (Requires Restart)");
-    } else {
-        _snprintf_s(value, sizeof value, _TRUNCATE, "%s", g_imported ? "Imported" : "Not imported");
-    }
-    if (st == REMOVED) _snprintf_s(value, sizeof value, _TRUNCATE, "Removed (Requires Restart)");
     if (g_imported && st != PICKING && st != COPYING) {
-        /* 1.0.4: once imported, the row removes them, asking first as Quit
-         * does (red, the question, "< NO >" / "< YES >") */
-        static const char kRemoveHelp[] =
-            "Deletes the imported DEAD OR ALIVE 2 ULTIMATE costumes, stages, music and voices from storage (about 1.4 GB). "
-            "They stay in the game until it restarts.";
-        if (online) {
-            g_remove_confirm = 0;
-            pm::Action("Remove imported costumes and stage", kRemoveHelp, false, value);
-        } else if (pm::Confirm("Remove imported costumes and stage",
-                               "Are you sure you want to remove the imported costumes and stage?", g_remove_confirm,
-                               g_remove_confirm ? "Left / Right picks Yes or No." : kRemoveHelp)) {
+        static const char *const kOpts[3] = { "ON", "OFF", "REMOVE" };
+        int live = LiveChoice(fixed);
+        if (fixed || g_choice < 0 || g_choice > 2) g_choice = live;
+        bool changed = false, focused = false;
+        const char *help = g_remove_confirm
+            ? "Left / Right picks Yes or No."
+            : fixed
+                ? "Offline only: always off in netplay."
+                : g_choice == 2
+                    ? "Press Enter / A to delete the imported DEAD OR ALIVE 2 ULTIMATE stages, music and voices "
+                      "from storage (about 650 MB). Imported costumes are not touched. Takes effect at the next launch."
+                    : st == DONE
+                        ? "Imported (Requires Restart). Adds the stages of DEAD OR ALIVE 2 ULTIMATE to the stage lists "
+                          "(Versus, Time Attack, Sparring, Watch, and Tag Battles where DOA2U has them). "
+                          "Offline only. Select REMOVE and press Enter / A to delete the stage files."
+                        : "Adds the stages of DEAD OR ALIVE 2 ULTIMATE to the stage lists (Versus, Time Attack, "
+                          "Sparring, Watch, and Tag Battles where DOA2U has them). Takes effect at the next launch. "
+                          "Offline only. Select REMOVE and press Enter / A to delete the stage files.";
+        if (pm::ChoiceConfirm("DEAD OR ALIVE 2 ULTIMATE stages", g_choice, kOpts, 3, 2,
+                              "Are you sure you want to remove DEAD OR ALIVE 2 ULTIMATE stages?",
+                              g_remove_confirm, help, !online && !fixed && !busy, &changed, &focused)) {
             g_remove_confirm = 0;
             g_err[0] = 0;
-            if (doa2u_remove(g_err, sizeof g_err) && doa2u_stage_remove(g_err, sizeof g_err)) {   /* rollback.480 */
-                fprintf(stderr, "[DOA2U] imported costumes and stage removed\n");
+            if (doa2u_stage_remove(g_err, sizeof g_err)) {
+                fprintf(stderr, "[DOA2U] imported stages removed\n");
+                dip_set(DIP_2U_STAGES, 0);
+                g_screen_dirty = true;
                 g_imported = 0;
+                g_choice = -1;
                 InterlockedExchange(&g_state, REMOVED);
             } else {
-                fprintf(stderr, "[DOA2U] removing the imported costumes and stage failed: %s\n", g_err);
+                fprintf(stderr, "[DOA2U] removing imported stages failed: %s\n", g_err);
                 g_imported = Imported();
                 InterlockedExchange(&g_state, FAILED);
             }
             fflush(stderr);
+        } else {
+            if (changed && g_choice != 2) {
+                dip_set(DIP_2U_STAGES, g_choice == 0 ? 1 : 0);
+                g_screen_dirty = true;
+            }
+            if (!focused && !g_remove_confirm) g_choice = LiveChoice(fixed);
+        }
+        if (g_imported) {
+            static const char *const kBloomOpts[3] = { "ON", "STAGE ONLY", "OFF" };
+            int bloom_val = fixed ? dip_get(DIP_2U_BLOOM) : dip_get_own(DIP_2U_BLOOM);
+            int bloom_idx = bloom_val == DIP_2U_BLOOM_ON ? 0 : (bloom_val == DIP_2U_BLOOM_STAGE ? 1 : 2);
+            if (pm::Choice("Bloom effect for DEAD OR ALIVE 2 ULTIMATE stages", bloom_idx, kBloomOpts, 3,
+                           dip_help(DIP_2U_BLOOM), !fixed)) {
+                int next_val = bloom_idx == 0 ? DIP_2U_BLOOM_ON : (bloom_idx == 1 ? DIP_2U_BLOOM_STAGE : DIP_2U_BLOOM_OFF);
+                dip_set(DIP_2U_BLOOM, next_val);
+                g_screen_dirty = true;
+            }
         }
     } else {
         g_remove_confirm = 0;
-        /* rollback.480: and the stage archive; with the costumes already
-         * there, only the stage (267 MB) is copied */
-        const bool costumes = g_costumes != 0;
-        /* 2026-12-20: costumes and stages already there: only DOA2U's music
-         * and voices (bgm.afs, voice.afs; Ray House's remixes and announcer) */
-        const bool audio_only = costumes && doa2u_stage_imported() && !doa2u_audio_imported();
-        if (audio_only) {
-            if (pm::Action("Import music and voices",
-                           "Imports DEAD OR ALIVE 2 ULTIMATE's music and voices from a valid DEAD OR ALIVE 2 ULTIMATE "
-                           "disc image, for the imported stages that play their own (Ray House's remixes and "
-                           "announcer). Requires 360 MB of free space in storage.",
-                           !online && st != PICKING && st != COPYING, value))
-                Start();
-        } else
-        if (pm::Action(costumes ? "Import stage" : "Import costumes and stage",
-                       costumes ?
-                       "Imports THE YOZAKURA and KOKU AN stages from a valid DEAD OR ALIVE 2 ULTIMATE disc image. "
-                       "The dip switches \"Add DOA2U's Yozakura to the stage list\" and \"Add DOA2U's Koku An "
-                       "to the stage list\" add them to the stage list. With DOA2U's music and voices: requires 650 MB of free space in storage." :
-                       "Imports the playable costumes and THE YOZAKURA and KOKU AN stages from a valid DEAD OR "
-                       "ALIVE 2 ULTIMATE disc image. The costumes are listed after your unlocked DEAD OR ALIVE 3 "
-                       "costumes; the dip switches \"Add DOA2U's Yozakura to the stage list\" and \"Add DOA2U's "
-                       "Koku An to the stage list\" add the stages. "
-                       "With DOA2U's music and voices: requires 1.5 GB of free space in storage.",
-                       !online && st != PICKING && st != COPYING, value))
+        g_choice = -1;
+        if (st == COPYING) {
+            LONG64 t = g_prog.bytes_total, d = g_prog.bytes_done;
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Importing (%d%%)", t > 0 ? (int)(d * 100 / t) : 0);
+        } else if (st == PICKING) {
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Choosing the disc image...");
+        } else if (st == REMOVED) {
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Removed (Requires Restart)");
+        } else {
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Not imported");
+        }
+        const bool audio_only = doa2u_stage_imported() && !doa2u_audio_imported();
+        if (pm::Action("Import DEAD OR ALIVE 2 ULTIMATE stages",
+                       audio_only
+                           ? "Completes your DEAD OR ALIVE 2 ULTIMATE stage import by copying DOA2U's music and "
+                             "voices (bgm.afs, voice.afs) from a valid disc image. Requires 360 MB of free space."
+                           : "Imports the stages, music and voices from a valid DEAD OR ALIVE 2 ULTIMATE disc image "
+                             "into HDD\\D\\2U. Requires 650 MB of free space in storage.",
+                       !online && !busy && st != PICKING && st != COPYING, value))
             Start();
     }
     if (st == COPYING && pm::Action("Cancel the import", "Stops copying; nothing is kept."))
         InterlockedExchange(&g_prog.cancel, 1);
     if (st == FAILED && g_err[0]) pm::Note(g_err, IM_COL32(255, 140, 115, 255));
 }
-}   /* namespace d2imp */
+}   /* namespace d2stg */
 
-/* rollback.474 (Matt): GAME > DEAD OR ALIVE 3++ > Import costumes: the
- * release's costumes.afs, from its disc image or the loose file, into
- * HDD\\D_3PP (doa3pp_costumes.c), as the DOA2U import (worker thread). */
+/* Additional Content: DEAD OR ALIVE 3++ costumes (costumes.afs) in HDD\D\PP. */
 namespace pp3cos {
 enum { IDLE, PICKING, COPYING, DONE, FAILED, REMOVED };
 volatile LONG g_state = IDLE;
 int g_remove_confirm;
+int g_choice = -1;
 XisoProgress g_prog;
 char g_err[512];
 int g_imported = -1;
@@ -1678,7 +1833,7 @@ DWORD WINAPI Worker(LPVOID)
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrTitle = L"Select your DEAD OR ALIVE 3++ disc image, release archive (.rar) or its costumes.afs";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-    doa3_host_dialog_begin();   /* 2.0.1.29: in front of the game window every time */
+    doa3_host_dialog_begin();
     const BOOL picked = GetOpenFileNameW(&ofn);
     doa3_host_dialog_end();
     if (!picked) {
@@ -1690,6 +1845,7 @@ DWORD WINAPI Worker(LPVOID)
         ok = doa3pp_costumes_import(file, &g_prog, g_err, sizeof g_err);
         fprintf(stderr, "[DOA3++] costumes import: %s%s\n", ok ? "done" : "failed: ", ok ? "" : g_err);
         fflush(stderr);
+        if (ok) doa3pp_costumes_set_enabled(1);
         g_imported = ok ? 1 : doa3pp_costumes_imported();
         InterlockedExchange(&g_state, ok ? DONE : FAILED);
     }
@@ -1714,46 +1870,60 @@ void Draw(bool busy)
     LONG st = g_state;
     const bool online = netboot_active() || netplay_active();
     if (g_imported < 0) g_imported = doa3pp_costumes_imported();
-    if (st == COPYING) {
-        LONG64 t = g_prog.bytes_total, d = g_prog.bytes_done;
-        _snprintf_s(value, sizeof value, _TRUNCATE, "Importing (%d%%)", t > 0 ? (int)(d * 100 / t) : 0);
-    } else if (st == PICKING) {
-        _snprintf_s(value, sizeof value, _TRUNCATE, "Choosing the file...");
-    } else if (st == DONE) {
-        _snprintf_s(value, sizeof value, _TRUNCATE, "Imported (Requires Restart)");
-    } else if (st == REMOVED) {
-        _snprintf_s(value, sizeof value, _TRUNCATE, "Removed (Requires Restart)");
-    } else {
-        _snprintf_s(value, sizeof value, _TRUNCATE, "%s", g_imported ? "Imported" : "Not imported");
-    }
     if (g_imported && st != PICKING && st != COPYING) {
-        static const char kRemoveHelp[] =
-            "Deletes the imported DEAD OR ALIVE 3++ costumes from storage (about 150 MB). "
-            "They stay in the costume lists until the game restarts.";
-        if (online || busy) {
-            g_remove_confirm = 0;
-            pm::Action("Remove imported costumes", kRemoveHelp, false, value);
-        } else if (pm::Confirm("Remove imported costumes", "Are you sure you want to remove imported costumes?", g_remove_confirm,
-                               g_remove_confirm ? "Left / Right picks Yes or No." : kRemoveHelp)) {
+        static const char *const kOpts[3] = { "ON", "OFF", "REMOVE" };
+        int live = doa3pp_costumes_enabled() ? 0 : 1;
+        if (g_choice < 0 || g_choice > 2) g_choice = live;
+        bool changed = false, focused = false;
+        const char *help = g_remove_confirm
+            ? "Left / Right picks Yes or No."
+            : g_choice == 2
+                ? "Press Enter / A to delete the imported DEAD OR ALIVE 3++ costumes from storage (about 150 MB). "
+                  "Takes effect at the next launch."
+                : st == DONE
+                    ? "Imported (Requires Restart). Enables or disables DEAD OR ALIVE 3++ costumes. "
+                      "Select REMOVE and press Enter / A to delete them from storage."
+                    : "Enables or disables the imported DEAD OR ALIVE 3++ costumes (costumes.afs). Takes effect "
+                      "at the next launch. Select REMOVE and press Enter / A to delete them from storage (about 150 MB).";
+        if (pm::ChoiceConfirm("DEAD OR ALIVE 3++ costumes", g_choice, kOpts, 3, 2,
+                              "Are you sure you want to remove DEAD OR ALIVE 3++ costumes?",
+                              g_remove_confirm, help, !online && !busy, &changed, &focused)) {
             g_remove_confirm = 0;
             g_err[0] = 0;
             if (doa3pp_costumes_remove(g_err, sizeof g_err)) {
                 fprintf(stderr, "[DOA3++] imported costumes removed\n");
                 g_imported = 0;
+                g_choice = -1;
                 InterlockedExchange(&g_state, REMOVED);
             } else {
-                fprintf(stderr, "[DOA3++] removing the imported costumes failed: %s\n", g_err);
+                fprintf(stderr, "[DOA3++] removing imported costumes failed: %s\n", g_err);
                 g_imported = doa3pp_costumes_imported();
                 InterlockedExchange(&g_state, FAILED);
             }
             fflush(stderr);
+        } else {
+            if (changed && g_choice != 2) {
+                doa3pp_costumes_set_enabled(g_choice == 0 ? 1 : 0);
+                g_screen_dirty = true;
+            }
+            if (!focused && !g_remove_confirm) g_choice = doa3pp_costumes_enabled() ? 0 : 1;
         }
     } else {
         g_remove_confirm = 0;
-        if (pm::Action("Import costumes",
+        g_choice = -1;
+        if (st == COPYING) {
+            LONG64 t = g_prog.bytes_total, d = g_prog.bytes_done;
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Importing (%d%%)", t > 0 ? (int)(d * 100 / t) : 0);
+        } else if (st == PICKING) {
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Choosing the file...");
+        } else if (st == REMOVED) {
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Removed (Requires Restart)");
+        } else {
+            _snprintf_s(value, sizeof value, _TRUNCATE, "Not imported");
+        }
+        if (pm::Action("Import DEAD OR ALIVE 3++ costumes",
                        "Imports the DEAD OR ALIVE 3++ costumes (costumes.afs) from its disc image, its release "
-                       "archive (.rar) or the file itself. They are added to the costume lists of both game versions, after any DEAD OR ALIVE 2 "
-                       "ULTIMATE costumes. Requires 150 MB of free space in storage.",
+                       "archive (.rar) or the file itself. Requires 150 MB of free space in storage.",
                        !online && !busy && st != PICKING && st != COPYING, value))
             Start();
     }
@@ -1763,18 +1933,22 @@ void Draw(bool busy)
 }
 }   /* namespace pp3cos */
 
-/* rollback.437 (Matt): GAME > DEAD OR ALIVE 3++: installs the mod's own
- * files (Default.xbe, loadfile.afs) from a 3++ disc image into HDD\\D_3PP,
- * as the DOA2U import does (the file dialog and the copy on a worker
- * thread). doa3pp.c checks the image is a known 3++ release on a 3.1 disc. */
+/* Game version installer for DEAD OR ALIVE 3++ (HDD\D\PP). */
 namespace pp3imp {
 enum { IDLE, PICKING, COPYING, DONE, FAILED, REMOVED };
 volatile LONG g_state = IDLE;
 int g_remove_confirm;
 XisoProgress g_prog;
 char g_err[512];
-const char *g_ver;     /* doa3pp_installed(), cached */
+const char *g_ver;
 bool g_checked;
+
+bool IsBusy() { return g_state == PICKING || g_state == COPYING; }
+bool IsInstalled()
+{
+    if (!g_checked) { g_ver = doa3pp_installed(); g_checked = true; }
+    return g_ver != NULL;
+}
 
 DWORD WINAPI Worker(LPVOID)
 {
@@ -1788,7 +1962,7 @@ DWORD WINAPI Worker(LPVOID)
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrTitle = L"Select your DEAD OR ALIVE 3++ disc image or release archive (.rar)";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-    doa3_host_dialog_begin();   /* 2.0.1.29: in front of the game window every time */
+    doa3_host_dialog_begin();
     const BOOL picked = GetOpenFileNameW(&ofn);
     doa3_host_dialog_end();
     if (!picked) {
@@ -1801,7 +1975,8 @@ DWORD WINAPI Worker(LPVOID)
         fprintf(stderr, "[DOA3++] install: %s%s\n", ok ? "done" : "failed: ", ok ? "" : g_err);
         fflush(stderr);
         g_ver = doa3pp_installed();
-        pp3cos::g_imported = doa3pp_costumes_imported();   /* rollback.474: the image's costumes came along */
+        g_checked = true;
+        pp3cos::g_imported = doa3pp_costumes_imported();
         InterlockedExchange(&g_state, ok ? DONE : FAILED);
     }
     if (SUCCEEDED(co)) CoUninitialize();
@@ -1819,13 +1994,12 @@ void Start()
     else InterlockedExchange(&g_state, IDLE);
 }
 
-void Draw()
+void DrawAction()
 {
     char value[64];
     LONG st = g_state;
     const bool online = netboot_active() || netplay_active();
-    if (!g_checked) { g_ver = doa3pp_installed(); g_checked = true; }
-    pm::Heading("DEAD OR ALIVE 3++");
+    IsInstalled();
     if (st == COPYING) {
         LONG64 t = g_prog.bytes_total, d = g_prog.bytes_done;
         _snprintf_s(value, sizeof value, _TRUNCATE, "Installing (%d%%)", t > 0 ? (int)(d * 100 / t) : 0);
@@ -1841,11 +2015,11 @@ void Draw()
     if (g_ver && st != PICKING && st != COPYING) {
         static const char kRemoveHelp[] =
             "Deletes the DEAD OR ALIVE 3++ files from storage (about 450 MB). Its imported costumes, your "
-            "DEAD OR ALIVE 3 (JAPAN) files and saves are not touched.";
-        if (online || doa3_version_running() == DOA3_VERSION_PLUS) {   /* rollback.441: not while it runs */
+            "base game files and saves are not touched.";
+        if (online || doa3_version_running() == DOA3_VERSION_PLUS) {
             g_remove_confirm = 0;
             pm::Action("Remove DEAD OR ALIVE 3++", online ? kRemoveHelp :
-                       "DEAD OR ALIVE 3++ is running. Start DEAD OR ALIVE 3 (JAPAN) to remove it.", false, value);
+                       "DEAD OR ALIVE 3++ is running. Switch to another version first to remove it.", false, value);
         } else if (pm::Confirm("Remove DEAD OR ALIVE 3++", "Are you sure you want to remove DEAD OR ALIVE 3++?", g_remove_confirm,
                                g_remove_confirm ? "Left / Right picks Yes or No." : kRemoveHelp)) {
             g_remove_confirm = 0;
@@ -1853,7 +2027,8 @@ void Draw()
             if (doa3pp_remove(g_err, sizeof g_err)) {
                 fprintf(stderr, "[DOA3++] removed\n");
                 g_ver = NULL;
-                doa3_version_set_setting(DOA3_VERSION_JAPAN);   /* rollback.441 */
+                if (doa3_version_setting() == DOA3_VERSION_PLUS)
+                    doa3_version_set_setting(doa3_version_running());
                 InterlockedExchange(&g_state, REMOVED);
             } else {
                 fprintf(stderr, "[DOA3++] removing failed: %s\n", g_err);
@@ -1874,49 +2049,264 @@ void Draw()
     if (st == COPYING && pm::Action("Cancel the install", "Stops copying; nothing is kept."))
         InterlockedExchange(&g_prog.cancel, 1);
     if (st == FAILED && g_err[0]) pm::Note(g_err, IM_COL32(255, 140, 115, 255));
-    pp3cos::Draw(st == PICKING || st == COPYING);   /* rollback.474; rollback.475: for 3.1 too */
 }
 }   /* namespace pp3imp */
+
+/* Game version installer for base regions (JAPAN in HDD\D\JP, EUROPE in HDD\D\EU). */
+namespace regimp {
+enum { IDLE, PICKING, COPYING, DONE, FAILED, REMOVED };
+struct Slot {
+    int version;
+    const char *heading;
+    const char *region;
+    volatile LONG state;
+    int remove_confirm;
+    XisoProgress prog;
+    char err[512];
+    int installed;
+    bool checked;
+};
+static Slot g_slots[2] = {
+    { DOA3_VERSION_PAL,   "DEAD OR ALIVE 3 (EUROPE)", "EUROPE", IDLE, 0, {}, {}, 0, false },
+    { DOA3_VERSION_JAPAN, "DEAD OR ALIVE 3 (JAPAN)",  "JAPAN",  IDLE, 0, {}, {}, 0, false },
+};
+
+Slot *FindSlot(int ver)
+{
+    return ver == DOA3_VERSION_PAL ? &g_slots[0] : &g_slots[1];
+}
+
+bool IsInstalled(int ver)
+{
+    Slot *s = FindSlot(ver);
+    if (!s->checked) { s->installed = doa3_version_installed(s->version); s->checked = true; }
+    return s->installed != 0;
+}
+
+bool AnyConfirmArmed() { return g_slots[0].remove_confirm != 0 || g_slots[1].remove_confirm != 0; }
+void DisarmAll() { g_slots[0].remove_confirm = 0; g_slots[1].remove_confirm = 0; }
+
+DWORD WINAPI Worker(LPVOID arg)
+{
+    Slot *s = (Slot *)arg;
+    WCHAR file[MAX_PATH] = { 0 };
+    WCHAR title[128];
+    OPENFILENAMEW ofn;
+    HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.lpstrFilter = L"Xbox disc image (*.xiso, *.iso)\0*.xiso;*.iso\0All files (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    _snwprintf_s(title, _countof(title), _TRUNCATE, L"Select your DEAD OR ALIVE 3 (%S) disc image", s->region);
+    ofn.lpstrTitle = title;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    doa3_host_dialog_begin();
+    const BOOL picked = GetOpenFileNameW(&ofn);
+    doa3_host_dialog_end();
+    if (!picked) {
+        InterlockedExchange(&s->state, IDLE);
+    } else {
+        int ok;
+        memset(&s->prog, 0, sizeof s->prog);
+        InterlockedExchange(&s->state, COPYING);
+        ok = doa3_region_install(s->version, file, &s->prog, s->err, sizeof s->err);
+        fprintf(stderr, "[%s] install: %s%s\n", s->region, ok ? "done" : "failed: ", ok ? "" : s->err);
+        fflush(stderr);
+        s->installed = doa3_version_installed(s->version);
+        s->checked = true;
+        InterlockedExchange(&s->state, ok ? DONE : FAILED);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+    return 0;
+}
+
+void Start(Slot *s)
+{
+    HANDLE t;
+    if (s->state == PICKING || s->state == COPYING) return;
+    s->err[0] = 0;
+    InterlockedExchange(&s->state, PICKING);
+    t = CreateThread(NULL, 0, Worker, s, 0, NULL);
+    if (t) CloseHandle(t);
+    else InterlockedExchange(&s->state, IDLE);
+}
+
+void DrawAction(int ver)
+{
+    Slot *s = FindSlot(ver);
+    char value[64], lbl[96], help[256];
+    LONG st = s->state;
+    const bool online = netboot_active() || netplay_active();
+    IsInstalled(ver);
+    if (st == COPYING) {
+        LONG64 t = s->prog.bytes_total, d = s->prog.bytes_done;
+        _snprintf_s(value, sizeof value, _TRUNCATE, "Installing (%d%%)", t > 0 ? (int)(d * 100 / t) : 0);
+    } else if (st == PICKING) {
+        _snprintf_s(value, sizeof value, _TRUNCATE, "Choosing the file...");
+    } else if (st == REMOVED) {
+        _snprintf_s(value, sizeof value, _TRUNCATE, "Removed");
+    } else if (s->installed) {
+        _snprintf_s(value, sizeof value, _TRUNCATE, "Installed");
+    } else {
+        _snprintf_s(value, sizeof value, _TRUNCATE, "Not installed");
+    }
+    const int other_ver = (s->version == DOA3_VERSION_PAL) ? DOA3_VERSION_JAPAN : DOA3_VERSION_PAL;
+    if (s->installed && st != PICKING && st != COPYING) {
+        _snprintf_s(lbl, sizeof lbl, _TRUNCATE, "Remove %s", s->heading);
+        _snprintf_s(help, sizeof help, _TRUNCATE,
+                    "Deletes the %s files from storage (about 450 MB). Shared disc files and saves are not touched.",
+                    s->heading);
+        if (online || doa3_version_running() == s->version || !IsInstalled(other_ver)) {
+            s->remove_confirm = 0;
+            pm::Action(lbl,
+                       online ? help
+                       : doa3_version_running() == s->version ? "This version is currently running. Switch to another version first to remove it."
+                       : "At least one base version (JAPAN or EUROPE) must remain installed.",
+                       false, value);
+        } else {
+            char q[128];
+            _snprintf_s(q, sizeof q, _TRUNCATE, "Are you sure you want to remove %s?", s->heading);
+            if (pm::Confirm(lbl, q, s->remove_confirm,
+                            s->remove_confirm ? "Left / Right picks Yes or No." : help)) {
+                s->remove_confirm = 0;
+                s->err[0] = 0;
+                if (doa3_region_remove(s->version, s->err, sizeof s->err)) {
+                    fprintf(stderr, "[%s] removed\n", s->region);
+                    s->installed = 0;
+                    if (doa3_version_setting() == s->version)
+                        doa3_version_set_setting(other_ver);
+                    InterlockedExchange(&s->state, REMOVED);
+                } else {
+                    fprintf(stderr, "[%s] removing failed: %s\n", s->region, s->err);
+                    s->installed = doa3_version_installed(s->version);
+                    InterlockedExchange(&s->state, FAILED);
+                }
+                fflush(stderr);
+            }
+        }
+    } else {
+        s->remove_confirm = 0;
+        _snprintf_s(lbl, sizeof lbl, _TRUNCATE, "Install %s", s->heading);
+        _snprintf_s(help, sizeof help, _TRUNCATE,
+                    "Installs %s from its disc image (.xiso or .iso) into HDD\\D\\%s (about 450 MB; shares movies and audio with HDD\\D).",
+                    s->heading, s->version == DOA3_VERSION_PAL ? "EU" : "JP");
+        if (pm::Action(lbl, help, !online && st != PICKING && st != COPYING, value))
+            Start(s);
+    }
+    if (st == COPYING && pm::Action("Cancel the install", "Stops copying; nothing is kept."))
+        InterlockedExchange(&s->prog.cancel, 1);
+    if (st == FAILED && s->err[0]) pm::Note(s->err, IM_COL32(255, 140, 115, 255));
+}
+}   /* namespace regimp */
+
+static int g_ver_browse = -1;
+static int g_ver_restart_armed = 0;
+
+static int g_content_restart_armed;
+static int g_boot_content_snap;
+static int g_boot_pp3_cos, g_boot_d2u_cos, g_boot_d2u_stg;
+
+static void ResetGameConfirms()
+{
+    g_ver_restart_armed = 0;
+    g_content_restart_armed = 0;
+    d2cos::g_remove_confirm = 0;
+    d2stg::g_remove_confirm = 0;
+    pp3cos::g_remove_confirm = 0;
+    pp3imp::g_remove_confirm = 0;
+    regimp::DisarmAll();
+}
+
+static void GameScreenOnOpen()
+{
+    g_ver_browse = -1;
+    ResetGameConfirms();
+}
+
+static bool AnyGameConfirmArmed()
+{
+    return g_ver_restart_armed || g_content_restart_armed || d2cos::g_remove_confirm ||
+           d2stg::g_remove_confirm || pp3cos::g_remove_confirm || pp3imp::g_remove_confirm ||
+           regimp::AnyConfirmArmed();
+}
 
 void DrawGameScreen()
 {
     pm::Begin(g_pm_game, kMenuTitle, "Game");
     if (g_doa3_folder_write_error) pm::Note(kFolderWarning, IM_COL32(255, 140, 115, 255));
-    {   /* rollback.441 (Matt): which version boots, when more than one is installed */
-        static int s_restart_armed;
-        if (!pp3imp::g_checked) { pp3imp::g_ver = doa3pp_installed(); pp3imp::g_checked = true; }
-        if (pp3imp::g_ver || doa3_version_running() != DOA3_VERSION_JAPAN) {
-            static const char *const kVer[2] = { "DEAD OR ALIVE 3 (JAPAN)", "DEAD OR ALIVE 3++" };
-            const bool online = netboot_active() || netplay_active();
-            const bool forced = doa3_version_forced() != 0;
-            int idx = (forced ? doa3_version_running() : doa3_version_setting()) == DOA3_VERSION_PLUS ? 1 : 0;
-            if (pm::Choice("Game version", idx, kVer, 2,
-                           "The game version to start: DEAD OR ALIVE 3 (JAPAN), or the DEAD OR ALIVE 3++ mod. "
-                           "Each keeps its own save.", !online && !forced))
-                doa3_version_set_setting(idx ? DOA3_VERSION_PLUS : DOA3_VERSION_JAPAN);
-            const int chosen = idx ? DOA3_VERSION_PLUS : DOA3_VERSION_JAPAN;
-            if (forced) {
-                s_restart_armed = 0;
-                pm::Note("Set by the --version launch option for this run.");
-            } else if (chosen != doa3_version_running() && !online) {
-                char q[96];
-                _snprintf_s(q, sizeof q, _TRUNCATE, "Restart now as %s?", doa3_version_title(chosen));
-                if (pm::Confirm("Restart now", q, s_restart_armed,
-                                s_restart_armed ? "Left / Right picks Yes or No." :
-                                "Restarts the game as the chosen version. Otherwise it starts at the next launch."))
-                    netboot_restart_as(chosen);
-            } else {
-                s_restart_armed = 0;
+    {   /* Unified Game version selector: always lists JAPAN, EUROPE, and 3++
+         * with contextual Install / Restart now / Remove directly underneath. */
+        static const char *const kVerLabels[3] = {
+            "DEAD OR ALIVE 3 (JAPAN)",
+            "DEAD OR ALIVE 3 (EUROPE)",
+            "DEAD OR ALIVE 3++",
+        };
+        static const int kVerIds[3] = {
+            DOA3_VERSION_JAPAN,
+            DOA3_VERSION_PAL,
+            DOA3_VERSION_PLUS,
+        };
+        const bool online = netboot_active() || netplay_active();
+        const bool forced = doa3_version_forced() != 0;
+        const bool jp_inst = regimp::IsInstalled(DOA3_VERSION_JAPAN) || doa3_version_running() == DOA3_VERSION_JAPAN;
+        const bool eu_inst = regimp::IsInstalled(DOA3_VERSION_PAL)   || doa3_version_running() == DOA3_VERSION_PAL;
+        const bool pp_inst = pp3imp::IsInstalled()                   || doa3_version_running() == DOA3_VERSION_PLUS;
+        const int n_installed = (jp_inst ? 1 : 0) + (eu_inst ? 1 : 0) + (pp_inst ? 1 : 0);
+
+        if (g_ver_browse < 0)
+            g_ver_browse = forced ? doa3_version_running() : doa3_version_setting();
+        int idx = 0;
+        for (int k = 0; k < 3; k++) if (kVerIds[k] == g_ver_browse) { idx = k; break; }
+        auto version_installed = [&](int v) -> bool {
+            return v == DOA3_VERSION_JAPAN ? jp_inst : v == DOA3_VERSION_PAL ? eu_inst : pp_inst;
+        };
+        auto version_runnable = [&](int v) -> bool {
+            if (!version_installed(v)) return false;
+            if (v == DOA3_VERSION_PAL && !doa3_europe_runtime_supported() && doa3_version_running() != DOA3_VERSION_PAL)
+                return false;
+            return true;
+        };
+        if (pm::Choice("Game version", idx, kVerLabels, 3,
+                       "Choose which version to launch, install or remove (JAPAN, EUROPE, or DEAD OR ALIVE 3++). "
+                       "Each keeps its own save.", !online && !forced)) {
+            g_ver_browse = kVerIds[idx];
+            g_ver_restart_armed = 0;
+            regimp::DisarmAll();
+            pp3imp::g_remove_confirm = 0;
+            if (version_runnable(g_ver_browse))
+                doa3_version_set_setting(g_ver_browse);
+        }
+        const int chosen = kVerIds[idx];
+        if (forced) {
+            g_ver_restart_armed = 0;
+            pm::Note("Set by the --version launch option for this run.");
+        } else if (version_runnable(chosen) && chosen != doa3_version_running() && !online) {
+            char q[96];
+            _snprintf_s(q, sizeof q, _TRUNCATE, "Restart now as %s?", doa3_version_title(chosen));
+            if (pm::Confirm("Restart now", q, g_ver_restart_armed,
+                            g_ver_restart_armed ? "Left / Right picks Yes or No." :
+                            "Restarts the game as the chosen version. Otherwise it starts at the next launch.")) {
+                if (g_screen_dirty) { SaveScreen(g_screen); g_screen_dirty = false; }
+                doa3_version_set_setting(chosen);
+                netboot_restart_as(chosen);
             }
-            {
-                bool sync_saves = doa3_save_sync_enabled() != 0;
-                if (pm::Toggle("Sync saves across versions", sync_saves,
-                               "At boot, if another installed game version (JAPAN, EUROPE or DEAD OR ALIVE 3++) has "
-                               "the most recently modified save, copies that whole save (unlocks, records and "
-                               "settings) over this version's and re-signs it. Takes effect at the next launch.")) {
-                    doa3_save_sync_set_enabled(sync_saves ? 1 : 0);
-                    g_screen_dirty = true;
-                }
+        } else {
+            g_ver_restart_armed = 0;
+        }
+        if (chosen == DOA3_VERSION_PLUS)
+            pp3imp::DrawAction();
+        else
+            regimp::DrawAction(chosen);
+
+        if (n_installed > 1) {
+            bool sync_saves = doa3_save_sync_enabled() != 0;
+            if (pm::Toggle("Sync saves across versions", sync_saves,
+                           "At boot, if another installed game version (JAPAN, EUROPE or DEAD OR ALIVE 3++) has "
+                           "the most recently modified save, copies that whole save (unlocks, records and "
+                           "settings) over this version's and re-signs it. Takes effect at the next launch.")) {
+                doa3_save_sync_set_enabled(sync_saves ? 1 : 0);
+                g_screen_dirty = true;
             }
         }
     }
@@ -1998,6 +2388,7 @@ void DrawGameScreen()
     const bool fixed = dip_netplay_fixed() != 0;   /* rollback.67 */
     if (fixed) pm::Note("Set by the netplay profile, the same for both players.");
     for (int i = 0; i < DIP_COUNT; i++) {
+        if (i == DIP_2U_STAGES || i == DIP_2U_BLOOM) continue;
         if (dip_hidden((dip_switch)i)) continue;
         bool d = dip_get((dip_switch)i) != 0;
         if (pm::Toggle(dip_label((dip_switch)i), d, dip_help((dip_switch)i), !fixed)) {
@@ -2006,8 +2397,35 @@ void DrawGameScreen()
         }
     }
 
-    pp3imp::Draw();  /* rollback.437 */
-    d2imp::Draw();   /* 1.0.4 */
+    pm::Heading("Additional Content");
+    if (!g_boot_content_snap) {
+        g_boot_pp3_cos = (doa3pp_costumes_imported() && doa3pp_costumes_enabled()) ? 1 : 0;
+        g_boot_d2u_cos = (doa2u_imported() && doa2u_costumes_enabled()) ? 1 : 0;
+        g_boot_d2u_stg = (d2stg::Imported() && dip_get_own(DIP_2U_STAGES)) ? 1 : 0;
+        g_boot_content_snap = 1;
+    }
+    pp3cos::Draw(pp3imp::IsBusy());
+    d2cos::Draw(d2stg::IsBusy());
+    d2stg::Draw(d2cos::IsBusy());
+    {
+        const bool online = netboot_active() || netplay_active();
+        const int cur_pp3 = (pp3cos::g_imported > 0 && doa3pp_costumes_enabled()) ? 1 : 0;
+        const int cur_d2c = (d2cos::g_imported  > 0 && doa2u_costumes_enabled()) ? 1 : 0;
+        const int cur_d2s = (d2stg::g_imported  > 0 && dip_get_own(DIP_2U_STAGES)) ? 1 : 0;
+        if (!online && !fixed &&
+            (cur_pp3 != g_boot_pp3_cos || cur_d2c != g_boot_d2u_cos || cur_d2s != g_boot_d2u_stg)) {
+            if (pm::Confirm("Restart now", "Restart now to apply changes?", g_content_restart_armed,
+                            g_content_restart_armed ? "Left / Right picks Yes or No." :
+                            "Restarts the game to apply your Additional Content changes. Otherwise they take effect at the next launch.")) {
+                g_content_restart_armed = 0;
+                if (g_screen_dirty) { SaveScreen(g_screen); g_screen_dirty = false; }
+                int ver = doa3_version_forced() ? doa3_version_running() : doa3_version_setting();
+                netboot_restart_as(ver);
+            }
+        } else {
+            g_content_restart_armed = 0;
+        }
+    }
 
     pm::Heading("Logging");
     bool on = doa3_log_enabled() != 0;
@@ -2019,7 +2437,7 @@ void DrawGameScreen()
     }
     /* 2.1.0.72 (Matt): Create a trace file moved to Debug > Diagnostics. */
 
-    if (pm::Action("Reset to defaults", "Pausing off, save sync off, update checks on, dip switches at their defaults (only bloom on), log files off.")) {
+    if (pm::Action("Reset to defaults", "Pausing off, save sync off, update checks on, dip switches at their defaults, log files off.")) {
         g_pause_in_menu = false;
         SetMenuPause(false);
         doa3_save_sync_set_enabled(0);
@@ -5353,7 +5771,8 @@ extern "C" void doa3_ui_toggle(void)
 {
     LoadMenuSettings();
     g_quit_confirm = 0;
-    d2imp::g_remove_confirm = 0;
+    g_restart_confirm = 0;
+    ResetGameConfirms();
     if (g_visible && g_screen_dirty) SaveScreen(g_screen);   /* closed from a list screen */
     g_screen_dirty = false;
     g_visible = !g_visible;
@@ -5415,12 +5834,11 @@ extern "C" int doa3_ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_listening = -1;
             g_armed = false;
             SetStatus("Rebind cancelled");
-        } else if (g_visible && g_screen == SCR_MAIN && g_quit_confirm) {
-            g_quit_confirm = 0;   /* 1.0.4.29: Esc answers the Quit question with No */
-        } else if (g_visible && g_screen == SCR_GAME && d2imp::g_remove_confirm) {
-            d2imp::g_remove_confirm = 0;   /* 1.0.4: and the Remove imported costumes question */
-        } else if (g_visible && g_screen == SCR_GAME && (pp3cos::g_remove_confirm || pp3imp::g_remove_confirm)) {
-            pp3cos::g_remove_confirm = pp3imp::g_remove_confirm = 0;   /* rollback.475: the 3++ rows' questions too */
+        } else if (g_visible && g_screen == SCR_MAIN && (g_quit_confirm || g_restart_confirm)) {
+            g_quit_confirm = 0;   /* 1.0.4.29: Esc answers the Quit / Restart question with No */
+            g_restart_confirm = 0;
+        } else if (g_visible && g_screen == SCR_GAME && AnyGameConfirmArmed()) {
+            ResetGameConfirms();
         } else if (g_visible && g_screen != SCR_MAIN) {
             MenuBack();   /* 1.0.4: Esc goes back a screen */
         } else {
@@ -5654,7 +6072,7 @@ extern "C" void doa3_ui_render(void)
     /* Nothing to do on a normal frame unless the menu is open or online play
      * has something to say over the game. */
     if (!g_visible && !NetplayBannerPending() && !(netboot_active() && g_net_hud) && !NameTagsPending() && !combat_debug_flags() && !PerformanceOverlayEnabled() && training.mode==TRAINING_IDLE &&
-        !UpdateBannerPending() && !ToastsPending() && !FolderBannerPending() &&
+        !ToastsPending() && !FolderBannerPending() &&
         !g_doa3_frame_paused) return;
     if (!g_ready && !doa3_ui_init()) return;
 
@@ -5704,7 +6122,6 @@ extern "C" void doa3_ui_render(void)
     DrawCombatDebugOverlay();
     DrawPerformanceOverlay();
     DrawTrainingBanner();
-    DrawUpdateBanner();
     DrawFolderBanner();
     DrawPausedBanner();
     if (g_visible) DrawPauseMenu();

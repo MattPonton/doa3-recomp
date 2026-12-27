@@ -14,7 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-const wchar_t *xbox_path_disc_dir(void);   /* kernel_path.c: HDD\D, the JAPAN files */
+const wchar_t *xbox_path_disc_dir(void);   /* kernel_path.c: HDD\D (shared) */
+const wchar_t *xbox_path_jp_dir(void);     /* kernel_path.c: HDD\D\JP */
+const wchar_t *xbox_path_eu_dir(void);     /* kernel_path.c: HDD\D\EU */
 
 #define COIN_ID 0x2D
 
@@ -77,12 +79,17 @@ static int coin_load(void)
     uint32_t off = 0, size = 0, count, at, len;
     uint8_t h[32], c[4], *data = NULL;
     int ok = 0, frames;
-    /* the JAPAN files also under 3++: its fight_se.wva has one sound more
-     * and no copy of this one */
-    if (!xbox_path_disc_dir() ||
-        _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\loadfile.afs", xbox_path_disc_dir()) <= 0 ||
-        _wfopen_s(&f, path, L"rb") || !f)
-        return 0;
+    /* Use JAPAN or EUROPE loadfile.afs (also under 3++, since 3++'s
+     * fight_se.wva has one sound more and no copy of this coin sound). */
+    {
+        const wchar_t *dirs[3] = { xbox_path_jp_dir(), xbox_path_eu_dir(), xbox_path_disc_dir() };
+        for (int di = 0; di < 3 && !f; di++) {
+            if (!dirs[di]) continue;
+            if (_snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\loadfile.afs", dirs[di]) > 0)
+                _wfopen_s(&f, path, L"rb");
+        }
+        if (!f) return 0;
+    }
     if (!afs_find(f, "fight_se.wva", &off, &size) || size < 8) goto done;
     if (!read_at(f, off, c, 4)) goto done;
     count = rd32(c);

@@ -185,7 +185,6 @@ set(GAME_SOURCES
     main.c
     ../perf_capture.c
     ../perf_frame_log.c
-    $<$<PLATFORM_ID:Windows>:doa3.rc>   # window/taskbar/exe icon
     movie_present.c
     video_settings.c
     audio_settings.c
@@ -273,7 +272,57 @@ set(GAME_SOURCES
     ${RECOMP_GEN_SOURCES}
 )
 
-add_executable(doa3 ${GAME_SOURCES})
+# ── EUROPE (3.2) recompiled sources, symbol-prefixed (eu_sub_*) ──────────────
+set(RECOMP_GEN_EU_SOURCES "")
+set(_eu_dir "${CMAKE_CURRENT_BINARY_DIR}/gen_eu_local")
+set(_eu_header "")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/recomp/gen_eu/xbe_layout.h")
+    file(MAKE_DIRECTORY "${_eu_dir}")
+    set(_prefix_script "${CMAKE_SOURCE_DIR}/tools/recomp/prefix_eu.py")
+    set(_eu_header "${_eu_dir}/eu_recomp_funcs.h")
+    add_custom_command(OUTPUT "${_eu_header}"
+        COMMAND "${Python3_EXECUTABLE}" "${_prefix_script}"
+            --out "${_eu_header}" "${CMAKE_CURRENT_SOURCE_DIR}/recomp/gen_eu/recomp_funcs.h"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/recomp/gen_eu/recomp_funcs.h" "${_prefix_script}"
+        COMMENT "Prefixing EU header: eu_recomp_funcs.h"
+        VERBATIM)
+    file(GLOB _eu_raw_sources CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/recomp/gen_eu/recomp_*.c"
+    )
+    foreach(_src ${_eu_raw_sources})
+        get_filename_component(_name "${_src}" NAME)
+        set(_out "${_eu_dir}/${_name}")
+        set(_extra_flags "")
+        set(_extra_deps "")
+        if(_name MATCHES "^recomp_[0-9]+\\.c$" AND DOA3_LOCAL_REGS_ACTIVE)
+            list(APPEND _extra_flags --localize)
+            list(APPEND _extra_deps "${CMAKE_SOURCE_DIR}/tools/recomp/localize_regs.py")
+        elseif(_name STREQUAL "recomp_dispatch.c")
+            list(APPEND _extra_flags --dispatch)
+        endif()
+        add_custom_command(OUTPUT "${_out}"
+            COMMAND "${Python3_EXECUTABLE}" "${_prefix_script}" ${_extra_flags} --out "${_out}" "${_src}"
+            DEPENDS "${_src}" "${_prefix_script}" "${_eu_header}" ${_extra_deps}
+            COMMENT "Prefixing EU source: ${_name}"
+            VERBATIM)
+        list(APPEND RECOMP_GEN_EU_SOURCES "${_out}")
+    endforeach()
+    list(APPEND GAME_SOURCES
+        recomp/recomp_manual_eu.c
+        ${_eu_header}
+        ${RECOMP_GEN_EU_SOURCES}
+    )
+endif()
+
+# Rename JAPAN's dispatch entry so recomp_manual.c routes recomp_lookup() by region.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/recomp/gen/recomp_dispatch.c"
+    PROPERTIES COMPILE_DEFINITIONS "recomp_lookup=jp_recomp_lookup")
+
+# ── Single monolithic DOA3 executable (JAPAN + DOA3++ + EUROPE) ──────────────
+add_executable(doa3
+    ${GAME_SOURCES}
+    $<$<PLATFORM_ID:Windows>:doa3.rc>   # window/taskbar/exe icon
+)
 
 # Link compatibility layers (mirrors burnout3)
 target_link_libraries(doa3 PRIVATE
@@ -304,11 +353,14 @@ if(WIN32)
     )
 endif()
 
-# Include paths
+# Include paths — src/kernel MUST precede recomp/gen so xbe_layout.h resolves
+# to the single-EXE runtime-switched layout header.
 target_include_directories(doa3 PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/src/kernel
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp
     ${CMAKE_CURRENT_SOURCE_DIR}/recomp/gen
+    ${_eu_dir}
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/third_party
     ${NV2A_DIR}
@@ -337,7 +389,8 @@ if(MSVC)
     set_property(TARGET doa3 PROPERTY MSVC_RUNTIME_CHECKS "")
     # Generated/recompiled code is mechanical: silence its warnings, and allow
     # the huge translation units (/bigobj).
-    set_source_files_properties(${RECOMP_GEN_SOURCES} ${ROLLBACK_TASK_SOURCE} recomp/recomp_manual.c
+    set_source_files_properties(${RECOMP_GEN_SOURCES} ${RECOMP_GEN_EU_SOURCES} ${ROLLBACK_TASK_SOURCE}
+        recomp/recomp_manual.c recomp/recomp_manual_eu.c
         recomp/recomp_dsound.c recomp/d2s.c recomp/d2s_deform.c recomp/d2s_mirror.c recomp/d2s_audio.c recomp/d2s_fx_curves.c recomp/d2s_fx_texanim.c recomp/d2s_fx_wind.c recomp/d2s_fx_stagefx.c recomp/d2s_fx_lensflare.c recomp/d2s_fx_water.c recomp/d2s_fx_shimmer.c recomp/d2s_fx_morph.c recomp/d2s_fx_emitter.c recomp/d2s_fx_motion.c recomp/d2s_fx_spray.c recomp/d2s_fx_shake.c recomp/d2s_fx_rumble.c recomp/d2s_tiers.c recomp/d2s_vault.c recomp/d2s_tumble.c recomp/yozakura.c recomp/kokuan.c
         recomp/aquarium.c recomp/biolab.c recomp/buraizenin.c recomp/cyclotron.c recomp/dangerzone.c recomp/downtown.c recomp/island.c recomp/miyama.c recomp/rayhouse.c recomp/shrine.c recomp/safari.c recomp/safari_actors.c recomp/prairie.c recomp/greatwall.c recomp/suspbridge.c recomp/crimson.c recomp/demonschurch.c recomp/dragonhill.c recomp/whitestorm.c recomp/opera.c recomp/aerialgardens.c
         PROPERTIES COMPILE_FLAGS "/w /bigobj")
@@ -364,7 +417,8 @@ else()
         -Wno-unused-variable
         -Wno-sign-compare
     )
-    set_source_files_properties(${RECOMP_GEN_SOURCES} ${ROLLBACK_TASK_SOURCE} recomp/recomp_manual.c
+    set_source_files_properties(${RECOMP_GEN_SOURCES} ${RECOMP_GEN_EU_SOURCES} ${ROLLBACK_TASK_SOURCE}
+        recomp/recomp_manual.c recomp/recomp_manual_eu.c
         recomp/recomp_dsound.c ${NV2A_SOURCES}
         PROPERTIES COMPILE_FLAGS "-w")
     target_link_options(doa3 PRIVATE
@@ -381,7 +435,6 @@ else()
     )
 endif()
 
-# Keep configuration outputs separate.
 set_target_properties(doa3 PROPERTIES
     OUTPUT_NAME "DOA3"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"

@@ -35,15 +35,15 @@
 #define DOA2U_GREATWALL 0x35u
 
 /* ── DOA3 ──────────────────────────────────────────────────────────────── */
-#define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES       0x5A0D70u   /* per slot {xpr, dat, ?} */
-#define A_WORLD_MATRIX     0x5964B0u
-#define A_PAUSED           0x5A27A0u
-#define A_TIER_DONE        0xC59862u   /* DOA2U's StageTransitionPhase: a transition is on */
-#define A_FALLING          0x9B26BCu   /* byte a fighter: 1 FALLING, 2 LANDED (DOA2U's FallingState) */
-#define A_FALLER           0x59301Cu   /* the transition's faller */
-#define A_JUMP_START       0x9B26C4u   /* the other fighter's jump start {x, y, z, w} (DOA2U 0xDF3BF8) */
-#define A_JUMP_START_ON    0x9B2832u   /* 0xFF none (DOA2U 0xDF3DBA) */
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES       D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} */
+#define A_WORLD_MATRIX     D2S_VA(0x5964B0u)
+#define A_PAUSED           D2S_VA(0x5A27A0u)
+#define A_TIER_DONE        D2S_VA(0xC59862u)   /* DOA2U's StageTransitionPhase: a transition is on */
+#define A_FALLING          D2S_VA(0x9B26BCu)   /* byte a fighter: 1 FALLING, 2 LANDED (DOA2U's FallingState) */
+#define A_FALLER           D2S_VA(0x59301Cu)   /* the transition's faller */
+#define A_JUMP_START       D2S_VA(0x9B26C4u)   /* the other fighter's jump start {x, y, z, w} (DOA2U 0xDF3BF8) */
+#define A_JUMP_START_ON    D2S_VA(0x9B2832u)   /* 0xFF none (DOA2U 0xDF3DBA) */
 
 /* ── DOA2.xbe: Great Wall's tables (GreatWall_* there) ────────────────── */
 #define X_SUNS          0x737350u   /* the lens flare's suns (TestLensFlareSuns) */

@@ -480,9 +480,11 @@ void xbox_vfile_set_provider(xbox_vfile_provider fn);
 int xbox_vfile_in_use(const unsigned char *data);
 /* rollback.67: 1 in the netplay profile (E: is HDD\\NETPLAY, emptied at boot) */
 int xbox_path_netplay_profile(void);
-const WCHAR *xbox_path_disc_dir(void);   /* host folder for D: (HDD\\D) */
-const WCHAR *xbox_path_doa2u_dir(void);  /* rollback.436: HDD\\D_2U, the DOA2U archives */
-const WCHAR *xbox_path_3pp_dir(void);    /* rollback.437: HDD\\D_3PP, the DOA3++ files */
+const WCHAR *xbox_path_disc_dir(void);   /* host folder for D: (HDD\\D, shared disc files) */
+const WCHAR *xbox_path_jp_dir(void);     /* HDD\\D\\JP: JAPAN unique files (Default.xbe, loadfile.afs) */
+const WCHAR *xbox_path_eu_dir(void);     /* HDD\\D\\EU: EUROPE unique files (Default.xbe, loadfile.afs) */
+const WCHAR *xbox_path_doa2u_dir(void);  /* HDD\\D\\2U: DOA2 Ultimate add-on archives */
+const WCHAR *xbox_path_3pp_dir(void);    /* HDD\\D\\PP: DEAD OR ALIVE 3++ files */
 /* rollback.441: the running game version: its title ID (saves) and its own
  * files' folder over HDD\\D (NULL: none) */
 void xbox_path_set_version(uint32_t title_id, const WCHAR *overlay_dir);

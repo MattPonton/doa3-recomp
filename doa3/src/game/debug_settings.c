@@ -4,7 +4,7 @@
 #include "../perf_capture.h"
 #include "video_settings.h"
 #include "recomp/recomp_types.h"
-#include "recomp/gen/xbe_layout.h"
+#include "xbe_layout.h"
 #include "online/netplay_session.h"
 #include <windows.h>
 
@@ -104,17 +104,26 @@ void debug_hide_player_set(int side, int enabled)
 }
 int debug_hide_player_vertices(uint32_t address)
 {
-#if defined(DOA3_XBE_ID_JAPAN)
-    if (!g_hide_players || netplay_active() || MEM8(0x596A37) != 1) return 0;
+#if defined(DOA3_XBE_ID_JAPAN) || defined(DOA3_XBE_ID_EUROPE)
+#if defined(DOA3_XBE_ID_MULTI)
+    const uint32_t phase_va = DOA3_IS_PAL() ? 0x597477u : 0x596A37u;
+    const uint32_t slot_va  = DOA3_IS_PAL() ? 0x59D99Bu : 0x59CF5Bu;
+    const uint32_t arena_va = DOA3_IS_PAL() ? 0x5A1730u : 0x5A0CF0u;
+#elif defined(DOA3_XBE_ID_EUROPE)
+    const uint32_t phase_va = 0x597477u, slot_va = 0x59D99Bu, arena_va = 0x5A1730u;
+#else
+    const uint32_t phase_va = 0x596A37u, slot_va = 0x59CF5Bu, arena_va = 0x5A0CF0u;
+#endif
+    if (!g_hide_players || netplay_active() || MEM8(phase_va) != 1) return 0;
     /* 8AA50 allocates one 0x498000-byte model/animation/vertex arena per
      * resource slot. Player +3 selects that slot (including tag swaps).
      * Filtering the position stream also covers model shadows/reflections,
      * without changing simulation, collision volumes, or shared textures. */
     for (unsigned side = 0; side < 2; ++side) {
         if (!(g_hide_players & (1u << side))) continue;
-        unsigned slot = MEM8(0x59CF5B + side * 0x68);
+        unsigned slot = MEM8(slot_va + side * 0x68);
         if (slot >= 4) continue;
-        uint32_t base = MEM32(0x5A0CF0 + slot * 0x1C);
+        uint32_t base = MEM32(arena_va + slot * 0x1C);
         if (base >= 0x10000 && base <= 0x08000000 - 0x498000 &&
             address >= base && address - base < 0x498000) return 1;
     }
@@ -177,17 +186,33 @@ uint8_t doa3_debug_unlock_read8(uint32_t address, uint8_t saved_value)
     static const uint8_t costume_counts[19] = {
         4, 3, 3, 3, 3, 5, 3, 3, 3, 3, 4, 3, 2, 3, 3, 4, 2, 3, 3
     };
+#if defined(DOA3_XBE_ID_MULTI)
+    const uint32_t cos_lo     = DOA3_IS_PAL() ? 0x5A0556u : 0x59FB16u;
+    const uint32_t cos_hi     = DOA3_IS_PAL() ? 0x5A0569u : 0x59FB29u;
+    const uint32_t ein_va     = DOA3_IS_PAL() ? 0x5A1587u : 0x5A0B47u;
+    const uint32_t theater_va = DOA3_IS_PAL() ? 0x5A16B2u : 0x5A0C72u;
+    const uint32_t end_lo     = DOA3_IS_PAL() ? 0x5A1589u : 0x5A0B49u;
+    const uint32_t end_hi     = DOA3_IS_PAL() ? 0x5A159Cu : 0x5A0B5Cu;
+#elif defined(DOA3_XBE_ID_EUROPE)
+    const uint32_t cos_lo = 0x5A0556u, cos_hi = 0x5A0569u;
+    const uint32_t ein_va = 0x5A1587u, theater_va = 0x5A16B2u;
+    const uint32_t end_lo = 0x5A1589u, end_hi = 0x5A159Cu;
+#else
+    const uint32_t cos_lo = 0x59FB16u, cos_hi = 0x59FB29u;
+    const uint32_t ein_va = 0x5A0B47u, theater_va = 0x5A0C72u;
+    const uint32_t end_lo = 0x5A0B49u, end_hi = 0x5A0B5Cu;
+#endif
     if (!debug_unlock_all_get()) return saved_value;
-    if (address >= 0x59FB16u && address < 0x59FB29u) {
-        uint8_t count = costume_counts[address - 0x59FB16u];
+    if (address >= cos_lo && address < cos_hi) {
+        uint8_t count = costume_counts[address - cos_lo];
         return saved_value > count ? saved_value : count;
     }
     /* Ein, endings in Theater, and its menu gate. 2.0.1.18: not the Staff
      * Credits option (0x59FB3D: unlocked by seeing every ending; 0x59FB3C:
      * its On/Off value, which read as On here so Off never showed, Matt);
      * the switch leaves the credits to the save, as its description says. */
-    if (address == 0x5A0B47u || address == 0x5A0C72u ||
-        (address >= 0x5A0B49u && address < 0x5A0B5Cu))
+    if (address == ein_va || address == theater_va ||
+        (address >= end_lo && address < end_hi))
         return saved_value ? saved_value : 1;
     return saved_value;
 }

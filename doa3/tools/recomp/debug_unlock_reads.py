@@ -7,8 +7,10 @@ import re
 from pathlib import Path
 from tools import xbe_layout as layout
 
-BASES = {0x59FB3C, 0x59FB3D, 0x5A0B47, 0x5A0B49, 0x5A0C72}
-BASES.update(range(0x59FB16, 0x59FB1D))  # includes unrolled costume list reads
+BASES_31 = {0x59FB3C, 0x59FB3D, 0x5A0B47, 0x5A0B49, 0x5A0C72}
+BASES_31.update(range(0x59FB16, 0x59FB1D))  # includes unrolled costume list reads
+BASES_32 = {b + 0xA40 for b in BASES_31}
+BASES = BASES_31
 MEM = re.compile(r"MEM8\(([^()]*)\)")
 FUNCTION = re.compile(r"void sub_([0-9A-F]{8})(?:_gen)?\(void\)")
 
@@ -44,7 +46,12 @@ def patch(source):
 
 
 def main():
-    if layout.VERSION != '3.1':
+    global BASES
+    if layout.VERSION == '3.1':
+        BASES = BASES_31
+    elif layout.VERSION == '3.2':
+        BASES = BASES_32
+    else:
         return
     count = 0
     for path in sorted(Path('src/game/recomp/gen').glob('recomp_*.c')):
@@ -53,7 +60,7 @@ def main():
         if changed:
             path.write_text(result)
             count += changed
-    print(f'Debug unlock menu reads: {count} newly patched')
+    print(f'Debug unlock menu reads ({layout.VERSION}): {count} newly patched')
 
 
 if __name__ == '__main__':

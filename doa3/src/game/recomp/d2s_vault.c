@@ -39,18 +39,18 @@ uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 #define X_SPLAT_ROWS   0x440E88u   /* DOA2U g_awWallSplatMoves, 8 bytes a row */
 #define X_HIT_PROPS    0x6AFBE0u   /* DOA2U HitAnimProperty: 16 bytes a move, from 0x1E */
 #define VAULT_ROW      9u
-#define D3_SPLAT_ROWS  0x2D3C48u   /* DOA3 g_awWallSplatMoves */
-#define D3_ANIME_CM    0x5A0CE4u   /* -> anime_cm.bin; after 0x83510 its u32 0 -> the 0x400 AnimDefs */
-#define D3_COMON_MOT   0x5A0CE0u   /* -> comon.mot: the motion table (0-ended) */
+#define D3_SPLAT_ROWS  D2S_VA(0x2D3C48u)   /* DOA3 g_awWallSplatMoves */
+#define D3_ANIME_CM    D2S_VA(0x5A0CE4u)   /* -> anime_cm.bin; after 0x83510 its u32 0 -> the 0x400 AnimDefs */
+#define D3_COMON_MOT   D2S_VA(0x5A0CE0u)   /* -> comon.mot: the motion table (0-ended) */
 #define MOT_PTRS       44u         /* a motion's channel pointers (SetupAnimationPointers 0xE48E0) */
-#define A_HIT_PROP     0x9B2458u   /* int a fighter: g_aiFighterHitPropIndex */
-#define A_DZ_STATE     0x9B25BCu   /* byte a fighter: DangerZoneStateBak (2 hit, 4 thrown toward the wall) */
-#define A_IMPACT       0x9B2568u   /* g_abWallImpactPending */
-#define A_SIDE_HIT     0x9B2890u   /* DOA2U 0xDF3E18 */
-#define A_WALL_POINT   0x9B2694u   /* {x, ?, z} 0x10 a fighter (DOA2U 0xDF3BC8) */
-#define A_WALL_TYPE    0x5CC720u   /* DOA3's type of the wall hit */
-#define A_FALLING      0x9B26BCu   /* DOA2U FallingState FALLING */
-#define A_CLOSE_SPLAT  0x9B25A4u   /* DOA3's close splat once in a row (0xA7EA7) */
+#define A_HIT_PROP     D2S_VA(0x9B2458u)   /* int a fighter: g_aiFighterHitPropIndex */
+#define A_DZ_STATE     D2S_VA(0x9B25BCu)   /* byte a fighter: DangerZoneStateBak (2 hit, 4 thrown toward the wall) */
+#define A_IMPACT       D2S_VA(0x9B2568u)   /* g_abWallImpactPending */
+#define A_SIDE_HIT     D2S_VA(0x9B2890u)   /* DOA2U 0xDF3E18 */
+#define A_WALL_POINT   D2S_VA(0x9B2694u)   /* {x, ?, z} 0x10 a fighter (DOA2U 0xDF3BC8) */
+#define A_WALL_TYPE    D2S_VA(0x5CC720u)   /* DOA3's type of the wall hit */
+#define A_FALLING      D2S_VA(0x9B26BCu)   /* DOA2U FallingState FALLING */
+#define A_CLOSE_SPLAT  D2S_VA(0x9B25A4u)   /* DOA3's close splat once in a row (0xA7EA7) */
 #define P_AIR          0x36u       /* UseAirborneHitReaction (0xABBA0) */
 #define P_ORIENT       0x45u       /* strike orientation: 1 / 4 / 6 / 9 / 0xB back-facing */
 #define P_MOVE         0x2Eu

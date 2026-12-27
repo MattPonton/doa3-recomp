@@ -277,6 +277,8 @@ typedef struct NV2APSConstants {
     UINT  alpha_test_enable;                /* 0 or 1 */
     UINT  fog_enable;                       /* 0 or 1 */
     float bumpmat[NV2A_MAX_TEXTURES][4];    /* 2026-12-20: per stage BUMP_ENV_MAT {00, 01, 10, 11} (NV2A method order) */
+    float fighter_mask;                     /* 1.0 when drawing a fighter (SV_Target1 bloom mask), 0.0 otherwise */
+    float _fpad[3];
 } NV2APSConstants;
 
 /* ================================================================

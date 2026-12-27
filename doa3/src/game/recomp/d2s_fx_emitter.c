@@ -56,7 +56,7 @@ static unsigned s_slot, s_epoch;
 
 static int emit_owned(void)
 {
-    unsigned slot = MEM8(0xC59865u) & 1u;
+    unsigned slot = MEM8(D2S_VA(0xC59865u)) & 1u;
     return s_owner >= 0 && s_owner == d2s_current() && s_slot == slot && s_epoch == d2s_slot_epoch(slot);
 }
 int d2s_fx_emit_mine(uint32_t obj_a) { return emit_owned() && s_obj[0] == obj_a; }
@@ -79,7 +79,7 @@ void d2s_fx_emit_init(uint32_t obj_a, uint32_t obj_b, uint32_t obj_c, float scal
     d2s_fx_emit_reset();
     s_obj[0] = obj_a; s_obj[1] = obj_b; s_obj[2] = obj_c;
     s_owner = d2s_current();
-    s_slot = MEM8(0xC59865u) & 1u;
+    s_slot = MEM8(D2S_VA(0xC59865u)) & 1u;
     s_epoch = d2s_slot_epoch(s_slot);
     d2s_fx_render_flags(d2s_obj_at(obj_a), 1, 0);
     d2s_fx_render_flags(d2s_obj_at(obj_b), 1, 0);

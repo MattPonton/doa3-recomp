@@ -40,21 +40,25 @@
 /* Game partition offsets: xiso, XGD1 (DOA3's disc), XGD2, XGD3. */
 static const uint64_t k_partitions[] = { 0, 0x18300000ull, 0xFD90000ull, 0x2080000ull };
 
-/* The release this port was recompiled from: the recompiled code is tied to
- * this exact default.xbe, so any other build of the game cannot run. */
+/* The release this port was recompiled from, plus multi-region support
+ * (JAPAN and EUROPE share the 23 non-code/loadfile disc files identically;
+ * only Default.xbe and loadfile.afs live per-region under HDD\D\JP and
+ * HDD\D\EU). */
 #include "xbe_layout.h"   /* DOA3_TITLE_ID, DOA3_XBE_FILE_SIZE, DOA3_XBE_FNV64 */
+#include "doa3pp.h"
 #define DOA3_XBE_SIZE   DOA3_XBE_FILE_SIZE
 
-/* The sizes below are the USA release's. Other releases are checked
- * for presence only (size 0 = any), except default.xbe, which must be the
- * exact executable the code was generated from. TODO: add the JAPAN
- * release's disc listing. */
+#define DOA3_JP_XBE_SIZE   4218880u
+#define DOA3_JP_XBE_FNV    0x8219CF3EC3C08681ull
+#define DOA3_JP_AFS_SIZE   438065152u
+#define DOA3_EU_XBE_SIZE   4218880u
+#define DOA3_EU_XBE_FNV    0x7611143500851317ull
+#define DOA3_EU_AFS_SIZE   438292480u
 
-/* Every file on the disc, with its size. The game reads all of them
- * (the mv_*.sfd are the story endings), so a missing one is fatal later. */
-static const struct { const char *name; uint32_t size; } k_required[] = {
-    { "default.xbe",    3928064u }, { "dsstdfx.bin",      25728u },
-    { "loadfile.afs", 365690880u }, { "bgm.afs",      226709504u },
+/* The 23 disc files shared byte-for-byte between JAPAN and EUROPE (living in
+ * HDD\D\). Default.xbe and loadfile.afs live in HDD\D\JP or HDD\D\EU. */
+static const struct { const char *name; uint32_t size; } k_shared_files[] = {
+    { "dsstdfx.bin",      25256u }, { "bgm.afs",      229093376u },
     { "voice.afs",     10846208u }, { "ninja.sfd",     35231744u },
     { "ninja.aix",      3102720u }, { "mv_ay.sfd",    222840832u },
     { "mv_ba.sfd",    235456512u }, { "mv_fa.sfd",    202610688u },
@@ -63,18 +67,15 @@ static const struct { const char *name; uint32_t size; } k_required[] = {
     { "mv_km.sfd",    170528768u }, { "mv_ko.sfd",    205934592u },
     { "mv_ks.sfd",    216549376u }, { "mv_le.sfd",    152907776u },
     { "mv_lu.sfd",    156659712u }, { "mv_ni.sfd",    137613312u },
-    { "mv_sa.sfd",    189632512u }, { "mv_st.sfd",    454651904u },
-    { "mv_su.sfd",    244328448u }, { "mv_tn.sfd",    211617792u },
+    { "mv_op.sfd",    286547968u }, { "mv_sa.sfd",    189632512u },
+    { "mv_st.sfd",    454651904u }, { "mv_su.sfd",    244328448u },
+    { "mv_tn.sfd",    211617792u },
 };
-#define N_REQUIRED (sizeof k_required / sizeof k_required[0])
+#define N_SHARED_FILES (sizeof k_shared_files / sizeof k_shared_files[0])
 
-static uint32_t required_size(size_t i)
+static int is_region_unique_file(const char *name)
 {
-#ifdef DOA3_XBE_ID_USA
-    return k_required[i].size;
-#else
-    return strcmp(k_required[i].name, "default.xbe") == 0 ? DOA3_XBE_SIZE : 0u;
-#endif
+    return !_stricmp(name, "default.xbe") || !_stricmp(name, "loadfile.afs");
 }
 
 typedef struct {
@@ -259,8 +260,8 @@ static const char *release_from_certificate(uint32_t title_id, uint32_t region, 
     return NULL;
 }
 
-/* default.xbe must be the exact executable the port was recompiled from. */
-static int check_xbe(Xiso *x)
+/* default.xbe must be either the unmodified JAPAN or EUROPE release. */
+static int check_xbe(Xiso *x, int *out_ver)
 {
     const XisoEntry *xbe = find_root_file(x, "default.xbe");
     uint8_t *d;
@@ -300,27 +301,31 @@ static int check_xbe(Xiso *x)
     for (uint32_t i = 0; i < xbe->size; i++)
         h = (h ^ d[i]) * 0x100000001B3ull;
     free(d);
-    if (xbe->size == DOA3_XBE_SIZE && h == DOA3_XBE_FNV64)
+    if (xbe->size == DOA3_JP_XBE_SIZE && h == DOA3_JP_XBE_FNV) {
+        if (out_ver) *out_ver = DOA3_VERSION_JAPAN;
         return 1;
+    }
+    if (xbe->size == DOA3_EU_XBE_SIZE && h == DOA3_EU_XBE_FNV) {
+        if (out_ver) *out_ver = DOA3_VERSION_PAL;
+        return 1;
+    }
 
     for (size_t i = 0; i < sizeof k_releases / sizeof k_releases[0]; i++)
         if (xbe->size == k_releases[i].size && h == k_releases[i].fnv) found = k_releases[i].name;
     if (found)
-        return fail(x, "This is the %s release of " DOA3_GAME_TITLE ". This port runs only the "
-                       DOA3_XBE_REGION " release.", found);
+        return fail(x, "This is the %s release of " DOA3_GAME_TITLE ". This port runs the JAPAN or EUROPE release.", found);
     if (title_id != DOA3_TITLE_ID_TECMO && title_id != DOA3_TITLE_ID_MICROSOFT &&
         strcmp(title, "Dead or Alive 3") != 0)
         return fail(x, "This disc image is \"%s\", not " DOA3_GAME_TITLE ".", title);
     found = release_from_certificate(title_id, region, version);
-    if (found && strcmp(found, DOA3_XBE_REGION) == 0)
-        return fail(x, "This disc image's default.xbe says it is the " DOA3_XBE_REGION
-                       " release of " DOA3_GAME_TITLE ", but it has been modified. This port needs "
-                       "the unmodified " DOA3_XBE_REGION " default.xbe.");
+    if (found && (strcmp(found, "JAPAN") == 0 || strcmp(found, "EUROPE") == 0))
+        return fail(x, "This disc image's default.xbe says it is the %s release of " DOA3_GAME_TITLE
+                       ", but it has been modified. This port needs the unmodified JAPAN or EUROPE default.xbe.", found);
     if (found)
         return fail(x, "This looks like a modified copy of the %s release of " DOA3_GAME_TITLE ". "
-                       "This port runs only the unmodified " DOA3_XBE_REGION " release.", found);
+                       "This port runs only the unmodified JAPAN or EUROPE release.", found);
     return fail(x, "This is a release of " DOA3_GAME_TITLE " this port does not know. It runs "
-                   "only the " DOA3_XBE_REGION " release.");
+                   "only the unmodified JAPAN or EUROPE release.");
 }
 
 /* ── Writing ──────────────────────────────────────────────────────────── */
@@ -418,12 +423,25 @@ static int file_size_is(const WCHAR *path, uint32_t size)
 int xiso_assets_ready(const WCHAR *assets_dir)
 {
     WCHAR p[MAX_PATH], wn[64];
-    for (size_t i = 0; i < N_REQUIRED; i++) {
-        MultiByteToWideChar(CP_ACP, 0, k_required[i].name, -1, wn, 64);
+    int have_jp, have_eu;
+    for (size_t i = 0; i < N_SHARED_FILES; i++) {
+        MultiByteToWideChar(CP_ACP, 0, k_shared_files[i].name, -1, wn, 64);
         swprintf_s(p, MAX_PATH, L"%s\\%s", assets_dir, wn);
-        if (!file_size_is(p, required_size(i))) return 0;
+        if (!file_size_is(p, k_shared_files[i].size)) return 0;
     }
-    return 1;
+    swprintf_s(p, MAX_PATH, L"%s\\JP\\Default.xbe", assets_dir);
+    have_jp = file_size_is(p, DOA3_JP_XBE_SIZE);
+    if (have_jp) {
+        swprintf_s(p, MAX_PATH, L"%s\\JP\\loadfile.afs", assets_dir);
+        have_jp = file_size_is(p, DOA3_JP_AFS_SIZE);
+    }
+    swprintf_s(p, MAX_PATH, L"%s\\EU\\Default.xbe", assets_dir);
+    have_eu = file_size_is(p, DOA3_EU_XBE_SIZE);
+    if (have_eu) {
+        swprintf_s(p, MAX_PATH, L"%s\\EU\\loadfile.afs", assets_dir);
+        have_eu = file_size_is(p, DOA3_EU_AFS_SIZE);
+    }
+    return have_jp || have_eu;
 }
 
 int xiso_install(const WCHAR *image, const WCHAR *assets_dir,
@@ -431,12 +449,14 @@ int xiso_install(const WCHAR *image, const WCHAR *assets_dir,
 {
     Xiso x;
     LARGE_INTEGER sz;
-    WCHAR stage[MAX_PATH], parent[MAX_PATH], p[MAX_PATH], *slash;
+    WCHAR stage[MAX_PATH], parent[MAX_PATH], p[MAX_PATH], sub_dir[MAX_PATH], *slash;
     ULARGE_INTEGER avail;
     uint64_t total = 0;
     uint8_t *buf = NULL;
     const DWORD bufsize = 4u * 1024 * 1024;
-    int ok = 0, files = 0;
+    int ok = 0, files = 0, ver = DOA3_VERSION_JAPAN;
+    const WCHAR *sub_name;
+    uint32_t expected_afs_size;
 
     memset(&x, 0, sizeof x);
     stage[0] = 0;
@@ -468,11 +488,20 @@ int xiso_install(const WCHAR *image, const WCHAR *assets_dir,
         memcpy(&root_size, sect + 24, 4);
         if (!walk_dir(&x, root_sect, root_size, L"", 0)) goto done;
     }
-    if (!check_xbe(&x)) goto done;
-    for (size_t i = 0; i < N_REQUIRED; i++) {
-        const XisoEntry *e = find_root_file(&x, k_required[i].name);
-        if (!e || (required_size(i) && e->size != required_size(i))) {
-            fail(&x, "The disc image is damaged: %s is %s.", k_required[i].name,
+    if (!check_xbe(&x, &ver)) goto done;
+    sub_name = (ver == DOA3_VERSION_PAL) ? L"EU" : L"JP";
+    expected_afs_size = (ver == DOA3_VERSION_PAL) ? DOA3_EU_AFS_SIZE : DOA3_JP_AFS_SIZE;
+    {
+        const XisoEntry *afs = find_root_file(&x, "loadfile.afs");
+        if (!afs || afs->size != expected_afs_size) {
+            fail(&x, "The disc image is damaged: loadfile.afs is %s.", afs ? "the wrong size" : "missing");
+            goto done;
+        }
+    }
+    for (size_t i = 0; i < N_SHARED_FILES; i++) {
+        const XisoEntry *e = find_root_file(&x, k_shared_files[i].name);
+        if (!e || e->size != k_shared_files[i].size) {
+            fail(&x, "The disc image is damaged: %s is %s.", k_shared_files[i].name,
                  e ? "the wrong size" : "missing");
             goto done;
         }
@@ -504,12 +533,22 @@ int xiso_install(const WCHAR *image, const WCHAR *assets_dir,
                  "Move the game out of Program Files or any read-only folder.", GetLastError());
         goto done;
     }
+    swprintf_s(sub_dir, MAX_PATH, L"%s\\%s", stage, sub_name);
+    if (!CreateDirectoryW(sub_dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        fail(&x, "Could not create version folder in storage (error %lu).", GetLastError());
+        goto done;
+    }
 
     buf = (uint8_t *)malloc(bufsize);
     if (!buf) { fail(&x, "Out of memory."); goto done; }
     for (int i = 0; i < x.n; i++) {
         const XisoEntry *e = &x.e[i];
-        swprintf_s(p, MAX_PATH, L"%s\\%s", stage, e->rel);
+        if (!e->is_dir && !wcschr(e->rel, L'\\') && is_region_unique_file(e->name)) {
+            const WCHAR *leaf = !_stricmp(e->name, "default.xbe") ? L"Default.xbe" : L"loadfile.afs";
+            swprintf_s(p, MAX_PATH, L"%s\\%s", sub_dir, leaf);
+        } else {
+            swprintf_s(p, MAX_PATH, L"%s\\%s", stage, e->rel);
+        }
         if (e->is_dir) {
             if (!CreateDirectoryW(p, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
                 fail(&x, "Could not create folder %s (error %lu).", e->name, GetLastError());
@@ -524,10 +563,16 @@ int xiso_install(const WCHAR *image, const WCHAR *assets_dir,
 
     /* Verify what landed on disk before it replaces anything. */
     for (int i = 0; i < x.n; i++) {
-        if (x.e[i].is_dir) continue;
-        swprintf_s(p, MAX_PATH, L"%s\\%s", stage, x.e[i].rel);
-        if (!file_size_is(p, x.e[i].size)) {
-            fail(&x, "Verification failed: %s did not extract correctly.", x.e[i].name);
+        const XisoEntry *e = &x.e[i];
+        if (e->is_dir) continue;
+        if (!wcschr(e->rel, L'\\') && is_region_unique_file(e->name)) {
+            const WCHAR *leaf = !_stricmp(e->name, "default.xbe") ? L"Default.xbe" : L"loadfile.afs";
+            swprintf_s(p, MAX_PATH, L"%s\\%s", sub_dir, leaf);
+        } else {
+            swprintf_s(p, MAX_PATH, L"%s\\%s", stage, e->rel);
+        }
+        if (!file_size_is(p, e->size)) {
+            fail(&x, "Verification failed: %s did not extract correctly.", e->name);
             goto done;
         }
     }
@@ -540,6 +585,7 @@ int xiso_install(const WCHAR *image, const WCHAR *assets_dir,
         fail(&x, "Verification failed: the assets folder is still missing game files.");
         goto done;
     }
+    doa3_version_set_setting(ver);
     ok = 1;
 
 done:

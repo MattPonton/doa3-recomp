@@ -23,6 +23,7 @@
 #include "d3d8_srv_bindings.h"
 #include "../perf_capture.h"
 #include "../game/window_host.h"
+#include "../game/dip_switches.h"
 #include <dxgi1_2.h>
 static D3D8SrvBindings g_srv_bindings;
 static ID3D11Buffer *g_nv2aff_ring;   /* NV2A FF vertices + indices, see d3d8_DrawNv2aFF */
@@ -79,6 +80,11 @@ typedef struct D3D8DeviceState {
     ID3D11RenderTargetView  *default_rtv;
     ID3D11DepthStencilView  *default_dsv;
     ID3D11Texture2D         *default_depth;
+
+    /* Lazy R8_UNORM fighter mask (SV_Target1) for STAGE ONLY DOA2U bloom */
+    ID3D11Texture2D         *fighter_mask_tex;
+    ID3D11ShaderResourceView *fighter_mask_srv;
+    ID3D11RenderTargetView  *fighter_mask_rtv;
 
     /* Swap chain back buffer, sized to the window's client area. */
     ID3D11RenderTargetView  *swap_rtv;
@@ -508,13 +514,48 @@ static HRESULT d3d11_create_swap_rtv(D3D8DeviceState *state)
     return hr;
 }
 
+static int      g_mask_rtv_bound;
+static unsigned g_mask_epoch;
+static float    g_fighter_mask_val;
+
 static void d3d11_release_guest_target(D3D8DeviceState *state)
 {
+    if (state->fighter_mask_srv) { ID3D11ShaderResourceView_Release(state->fighter_mask_srv); state->fighter_mask_srv = NULL; }
+    if (state->fighter_mask_rtv) { ID3D11RenderTargetView_Release(state->fighter_mask_rtv);   state->fighter_mask_rtv = NULL; }
+    if (state->fighter_mask_tex) { ID3D11Texture2D_Release(state->fighter_mask_tex);          state->fighter_mask_tex = NULL; }
+    g_mask_rtv_bound = 0;
     if (state->default_dsv)   { ID3D11DepthStencilView_Release(state->default_dsv);    state->default_dsv = NULL; }
     if (state->default_depth) { ID3D11Texture2D_Release(state->default_depth);         state->default_depth = NULL; }
     if (state->default_srv)   { ID3D11ShaderResourceView_Release(state->default_srv);  state->default_srv = NULL; }
     if (state->default_rtv)   { ID3D11RenderTargetView_Release(state->default_rtv);    state->default_rtv = NULL; }
     if (state->default_tex)   { ID3D11Texture2D_Release(state->default_tex);           state->default_tex = NULL; }
+}
+
+static int d3d11_ensure_fighter_mask(D3D8DeviceState *state)
+{
+    D3D11_TEXTURE2D_DESC td;
+    static const FLOAT zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    if (state->fighter_mask_rtv) return 1;
+    if (!state->d3d11_device || !state->d3d11_context || !state->width || !state->height) return 0;
+    memset(&td, 0, sizeof(td));
+    td.Width = state->width;
+    td.Height = state->height;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(ID3D11Device_CreateTexture2D(state->d3d11_device, &td, NULL, &state->fighter_mask_tex)) ||
+        FAILED(ID3D11Device_CreateRenderTargetView(state->d3d11_device, (ID3D11Resource *)state->fighter_mask_tex, NULL, &state->fighter_mask_rtv)) ||
+        FAILED(ID3D11Device_CreateShaderResourceView(state->d3d11_device, (ID3D11Resource *)state->fighter_mask_tex, NULL, &state->fighter_mask_srv))) {
+        if (state->fighter_mask_srv) { ID3D11ShaderResourceView_Release(state->fighter_mask_srv); state->fighter_mask_srv = NULL; }
+        if (state->fighter_mask_rtv) { ID3D11RenderTargetView_Release(state->fighter_mask_rtv);   state->fighter_mask_rtv = NULL; }
+        if (state->fighter_mask_tex) { ID3D11Texture2D_Release(state->fighter_mask_tex);          state->fighter_mask_tex = NULL; }
+        return 0;
+    }
+    ID3D11DeviceContext_ClearRenderTargetView(state->d3d11_context, state->fighter_mask_rtv, zero);
+    return 1;
 }
 
 /* The guest's frame buffer: colour (sampled by the present blit) + depth, at
@@ -1386,6 +1427,7 @@ int d3d8_SetOffscreenTarget(uint32_t key, UINT w, UINT h)
         g_offrt[slot].rendered_frame = g_doa3_frames_presented; }
     g_off_cur = slot;
     g_off_active = 1;
+    g_mask_rtv_bound = 0;
     return 1;
 }
 
@@ -1417,6 +1459,44 @@ void d3d8_RestoreDefaultTarget(void)
     s_target_w = s_target_h = 0;   /* rollback.197: the back buffer's */
     d3d8_ResetScissorRect();
     g_off_active = 0;
+    g_mask_rtv_bound = 0;
+}
+
+void d3d8_SetFighterMaskValue(float v) { g_fighter_mask_val = v; }
+float d3d8_GetFighterMaskValue(void) { return g_fighter_mask_val; }
+
+void d3d8_ClearFighterMask(void)
+{
+    static const FLOAT zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    if (g_device_state.d3d11_context && g_device_state.fighter_mask_rtv)
+        ID3D11DeviceContext_ClearRenderTargetView(g_device_state.d3d11_context,
+                                                  g_device_state.fighter_mask_rtv, zero);
+}
+
+ID3D11ShaderResourceView *d3d8_GetFighterMaskSRV(void)
+{
+    return g_device_state.fighter_mask_srv;
+}
+
+void d3d8_SyncFighterMaskTarget(void)
+{
+    int want = !g_off_active && (dip_get(DIP_2U_BLOOM) == DIP_2U_BLOOM_STAGE);
+    if (g_mask_epoch == g_d3d8_bind_epoch && want == g_mask_rtv_bound) return;
+    if (g_off_active || !g_device_state.d3d11_context || !g_device_state.default_rtv) {
+        g_mask_rtv_bound = 0;
+        g_mask_epoch = g_d3d8_bind_epoch;
+        return;
+    }
+    if (want && d3d11_ensure_fighter_mask(&g_device_state)) {
+        ID3D11RenderTargetView *rtvs[2] = { g_device_state.default_rtv, g_device_state.fighter_mask_rtv };
+        ID3D11DeviceContext_OMSetRenderTargets(g_device_state.d3d11_context, 2, rtvs, g_device_state.default_dsv);
+        g_mask_rtv_bound = 1;
+    } else {
+        ID3D11DeviceContext_OMSetRenderTargets(g_device_state.d3d11_context, 1,
+                                               &g_device_state.default_rtv, g_device_state.default_dsv);
+        g_mask_rtv_bound = 0;
+    }
+    g_mask_epoch = g_d3d8_bind_epoch;
 }
 
 int d3d8_OffscreenTargetActive(void) { return g_off_active; }
@@ -1548,6 +1628,7 @@ int d3d8_BindPrevFrame(UINT stage)
 static void d3d8_keep_prev_frame(void)
 {
     d3d8_post_glow_frame_end();   /* a frame without the stage glow lets its targets go */
+    d3d8_ClearFighterMask();
     if (!fbcopy_ensure(&g_prevframe)) return;
     ID3D11DeviceContext_CopyResource(g_device_state.d3d11_context,
                                      (ID3D11Resource *)g_prevframe.tex,
@@ -1606,6 +1687,9 @@ static HRESULT __stdcall dev_Clear(IDirect3DDevice8 *self, DWORD Count, const D3
                                                     cur_dsv(),
                                                     clear_flags, Z, (UINT8)Stencil);
     }
+
+    if (!g_off_active && (Flags & (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER)))
+        d3d8_ClearFighterMask();
 
     return S_OK;
 }

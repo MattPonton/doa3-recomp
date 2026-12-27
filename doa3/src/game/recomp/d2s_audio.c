@@ -53,7 +53,7 @@ int xbox_path_netplay_profile(void);
 #define X_BGM_NORMAL  0x692BE8u   /* DOA2U: fighter -> track (FUN_000C5440) */
 #define X_BGM_RAY     0x692C04u   /* DOA2U: the same on Ray House */
 #define X_VOICE_SETS  0x6A7A3Cu   /* DOA2U: SystemVoice set -> 13 call ids (FUN_000FBCC0) */
-#define D3_BGM_TABLE  0x3034E0u   /* DOA3: fighter -> track (0x78540) */
+#define D3_BGM_TABLE  D2S_VA(0x3034E0u)   /* DOA3: fighter -> track (0x78540) */
 #define FIGHTERS      25u         /* DOA2U's FIGHTER_ID range the tables cover */
 #define STAGE_RAY_HOUSE 0x33u     /* DOA2U's STAGE_ID_RAY_HOUSE */
 

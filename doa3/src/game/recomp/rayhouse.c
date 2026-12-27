@@ -34,19 +34,19 @@
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 
 #define TAG "[rayhouse]"
-#define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES       0x5A0D70u   /* per slot {xpr, dat, ?} */
-#define A_WORLD_MATRIX     0x5964B0u
-#define A_PAUSED           0x5A27A0u
-#define A_GAME_MODE        0x5A2858u   /* 0 attract, 1 menus (the Stage Select reel), 2 Story, 7 / 11 Sparring */
-#define A_PHASE            0x596A37u   /* round phase: 1 fight, 2 KO, 3 the KO replay, 4 the round result */
-#define A_ROUNDS_NEED      0x588837u   /* rounds to win */
-#define A_PROJ             0x5A2680u   /* DOA3's projection (d2s_mirror.c) */
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES       D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} */
+#define A_WORLD_MATRIX     D2S_VA(0x5964B0u)
+#define A_PAUSED           D2S_VA(0x5A27A0u)
+#define A_GAME_MODE        D2S_VA(0x5A2858u)   /* 0 attract, 1 menus (the Stage Select reel), 2 Story, 7 / 11 Sparring */
+#define A_PHASE            D2S_VA(0x596A37u)   /* round phase: 1 fight, 2 KO, 3 the KO replay, 4 the round result */
+#define A_ROUNDS_NEED      D2S_VA(0x588837u)   /* rounds to win */
+#define A_PROJ             D2S_VA(0x5A2680u)   /* DOA3's projection (d2s_mirror.c) */
 #define P_WINS             0x60u       /* Player record: rounds won */
 
 /* DOA3's D3D state caches (d2s_mirror.c / cyclotron.c): DOA2U's sit 0x16A2F0 above */
-#define A_DIRTY       0x1EAD68u
-#define TSS(st, i)    (0x1EAD70u + (uint32_t)(st) * 0x80u + (uint32_t)(i) * 4u)
+#define A_DIRTY       D2S_VA(0x1EAD68u)
+#define TSS(st, i)    (D2S_VA(0x1EAD70u) + (uint32_t)(st) * 0x80u + (uint32_t)(i) * 4u)
 #define TSS_ADDRU 0
 #define TSS_ADDRV 1
 #define TSS_ADDRW 2
@@ -58,16 +58,16 @@ uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 #define TSS_AA1   18
 #define TSS_AA2   19
 #define TSS_TTF   21
-#define RS_FOG        0x1EB0B8u
-#define RS_LIGHTING   0x1EB0E0u
-#define RS_TFACTOR    0x1EB174u
-#define RS_ZENABLE    0x1EB160u
-#define RS_STENCIL_ON 0x1EB164u
-#define RS_CULL       0x1EB170u
-#define RS_ZWRITE     0x1EB070u   /* 0x4035C (DOA2U 0x355360) */
-#define RS_BLEND_ON   0x1EB05Cu   /* 0x40304 (DOA2U 0x35534C) */
-#define RS_ATEST_ON   0x1EB060u   /* 0x40300 */
-#define RS_TCI0       0x1EADE0u
+#define RS_FOG        D2S_VA(0x1EB0B8u)
+#define RS_LIGHTING   D2S_VA(0x1EB0E0u)
+#define RS_TFACTOR    D2S_VA(0x1EB174u)
+#define RS_ZENABLE    D2S_VA(0x1EB160u)
+#define RS_STENCIL_ON D2S_VA(0x1EB164u)
+#define RS_CULL       D2S_VA(0x1EB170u)
+#define RS_ZWRITE     D2S_VA(0x1EB070u)   /* 0x4035C (DOA2U 0x355360) */
+#define RS_BLEND_ON   D2S_VA(0x1EB05Cu)   /* 0x40304 (DOA2U 0x35534C) */
+#define RS_ATEST_ON   D2S_VA(0x1EB060u)   /* 0x40300 */
+#define RS_TCI0       D2S_VA(0x1EADE0u)
 
 /* ── DOA2.xbe ─────────────────────────────────────────────────────────── */
 #define X_PALETTE     0x73CF28u   /* g_abRayHouseColourPalette: 11 x {r, g, b, a} (0..1) */

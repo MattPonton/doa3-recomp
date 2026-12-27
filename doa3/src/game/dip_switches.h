@@ -30,10 +30,16 @@ typedef enum {             /* in General tab display order (1.0.0) */
                              * spans; finished or not), one switch for all (it replaces
                              * the per-stage switches of rollback.480-488); needs
                              * datahdd.afs imported; always off in netplay */
-    DIP_2U_BLOOM,           /* 2026-12-23: the DOA2U stages' bloom (d3d8_post_glow.c), on by
-                             * default as DOA2U has it; the picture only */
+    DIP_2U_BLOOM,           /* 2026-12-23: the DOA2U stages' bloom (d3d8_post_glow.c):
+                             * 0 = OFF, 1 = ON (stage + fighters), 2 = STAGE ONLY (default) */
     DIP_COUNT
 } dip_switch;
+
+enum {
+    DIP_2U_BLOOM_OFF   = 0,
+    DIP_2U_BLOOM_ON    = 1,
+    DIP_2U_BLOOM_STAGE = 2
+};
 
 /* rollback.67: 1 in the netplay profile, where dip_get returns the profile's
  * fixed values (dip_set still changes the player's own, for later). */

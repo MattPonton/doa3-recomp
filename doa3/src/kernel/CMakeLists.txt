@@ -31,12 +31,12 @@ set(KERNEL_SOURCES
     xbox_ram_delta.c
     xbox_heap.c
     xbox_memory_layout.c
+    xbe_layout.c
 )
 
-# Create static library
 add_library(xbox_kernel STATIC ${KERNEL_SOURCES})
 
-# Include directory (kernel.h)
+# Include directory (kernel.h, xbe_layout.h)
 target_include_directories(xbox_kernel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # The session clock (xbox_det.h) lives with the rest of the online code.
 target_include_directories(xbox_kernel PRIVATE ${CMAKE_SOURCE_DIR}/src/online)
@@ -52,7 +52,6 @@ endif()
 
 # Compiler-specific options
 if(MSVC)
-    # MSVC: Warnings, fast code, stdcall support
     target_compile_options(xbox_kernel PRIVATE
         /W4             # High warning level
         /WX-            # Don't treat warnings as errors (yet)
@@ -66,7 +65,6 @@ if(MSVC)
         NOMINMAX
     )
 elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
-    # MinGW / Clang: Equivalent options
     target_compile_options(xbox_kernel PRIVATE
         -Wall
         -Wextra

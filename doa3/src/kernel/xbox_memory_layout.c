@@ -28,20 +28,8 @@
 #define RDATA_RAW_OFFSET        DOA3_RDATA_RAW_OFFSET
 #define DATA_RAW_OFFSET         DOA3_DATA_RAW_OFFSET
 
-/* Additional XBE sections to map (DOA3).
- * All sections are placed at their original Xbox VAs because the recompiled
- * code references library data/code by absolute address, and the game's data
- * structures may point into these regions. */
-static const struct {
-    const char *name;
-    DWORD va;
-    DWORD size;
-    DWORD raw_offset;
-} g_extra_sections[] = {
-    /* Every section other than .text/.rdata/.data, from xbe_layout.h */
-    DOA3_EXTRA_SECTIONS
-};
-#define NUM_EXTRA_SECTIONS (sizeof(g_extra_sections) / sizeof(g_extra_sections[0]))
+/* Additional XBE sections to map are supplied per-region by xbe_layout.c
+ * (g_doa3_layout->extra_sections) so a single binary can boot JAPAN or EUROPE. */
 
 static void *g_memory_base = NULL;
 static size_t g_memory_size = 0;
@@ -415,15 +403,14 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
     }
 
     /*
-     * Copy extra sections (DOLBY, XON_RD, .data1).
+     * Copy extra sections (DOLBY, XON_RD, .data1, etc.) from the active XBE layout.
      */
-    for (size_t i = 0; i < NUM_EXTRA_SECTIONS; i++) {
-        if (g_extra_sections[i].raw_offset + g_extra_sections[i].size <= xbe_size) {
-            memcpy(XBOX_VA(g_extra_sections[i].va),
-                   xbe + g_extra_sections[i].raw_offset, g_extra_sections[i].size);
+    for (int i = 0; i < g_doa3_layout->extra_section_count; i++) {
+        const Doa3ExtraSection *s = &g_doa3_layout->extra_sections[i];
+        if (s->raw_offset + s->raw_size <= xbe_size) {
+            memcpy(XBOX_VA(s->va), xbe + s->raw_offset, s->raw_size);
             fprintf(stderr, "  %s: %u bytes at %p (Xbox VA 0x%08X)\n",
-                    g_extra_sections[i].name, g_extra_sections[i].size,
-                    XBOX_VA(g_extra_sections[i].va), g_extra_sections[i].va);
+                    s->name, s->raw_size, XBOX_VA(s->va), s->va);
         }
     }
 

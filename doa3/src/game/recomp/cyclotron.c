@@ -53,16 +53,16 @@
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 
 #define TAG "[CYCLOTRON]"
-#define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES       0x5A0D70u   /* per slot {xpr, dat, ?} */
-#define A_WORLD_MATRIX     0x5964B0u
-#define A_PAUSED           0x5A27A0u
-#define A_GAME_MODE        0x5A2858u   /* 0 attract, 1 menus (the Stage Select reel), 2+ modes */
-#define A_TAG_MODE         0xC59866u   /* IsTagMode: DOA2U's IsTagBattle 0x87D49D */
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES       D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} */
+#define A_WORLD_MATRIX     D2S_VA(0x5964B0u)
+#define A_PAUSED           D2S_VA(0x5A27A0u)
+#define A_GAME_MODE        D2S_VA(0x5A2858u)   /* 0 attract, 1 menus (the Stage Select reel), 2+ modes */
+#define A_TAG_MODE         D2S_VA(0xC59866u)   /* IsTagMode: DOA2U's IsTagBattle 0x87D49D */
 
 /* DOA3's D3D state caches (d2s_mirror.c): DOA2U's sit 0x16A2F0 above */
-#define A_DIRTY       0x1EAD68u
-#define TSS(st, i)    (0x1EAD70u + (uint32_t)(st) * 0x80u + (uint32_t)(i) * 4u)
+#define A_DIRTY       D2S_VA(0x1EAD68u)
+#define TSS(st, i)    (D2S_VA(0x1EAD70u) + (uint32_t)(st) * 0x80u + (uint32_t)(i) * 4u)
 #define TSS_ADDRU 0
 #define TSS_ADDRV 1
 #define TSS_MAG   3
@@ -72,17 +72,17 @@ uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 #define TSS_CA1   14
 #define TSS_CA2   15
 #define TSS_AOP   16
-#define RS_FOG        0x1EB0B8u   /* deferred FOGENABLE (DOA2U D3D_g_DeferredRenderState) */
-#define RS_LIGHTING   0x1EB0E0u   /* DOA2U 0x3553F8 */
-#define RS_TFACTOR    0x1EB174u
-#define RS_ZENABLE    0x1EB160u
-#define RS_STENCIL_ON 0x1EB164u
-#define RS_CULL       0x1EB170u
-#define RS_ZWRITE     0x1EB070u   /* 0x4035C (DOA2U 0x355360) */
-#define RS_BLEND_ON   0x1EB05Cu   /* 0x40304 (DOA2U 0x35534C) */
-#define RS_ATEST_ON   0x1EB060u   /* 0x40300 (DOA2U 0x355350) */
-#define RS_TCI0       0x1EADE0u
-#define RS_TCC0       0x1EADC4u   /* TSS(0, 21) */
+#define RS_FOG        D2S_VA(0x1EB0B8u)   /* deferred FOGENABLE (DOA2U D3D_g_DeferredRenderState) */
+#define RS_LIGHTING   D2S_VA(0x1EB0E0u)   /* DOA2U 0x3553F8 */
+#define RS_TFACTOR    D2S_VA(0x1EB174u)
+#define RS_ZENABLE    D2S_VA(0x1EB160u)
+#define RS_STENCIL_ON D2S_VA(0x1EB164u)
+#define RS_CULL       D2S_VA(0x1EB170u)
+#define RS_ZWRITE     D2S_VA(0x1EB070u)   /* 0x4035C (DOA2U 0x355360) */
+#define RS_BLEND_ON   D2S_VA(0x1EB05Cu)   /* 0x40304 (DOA2U 0x35534C) */
+#define RS_ATEST_ON   D2S_VA(0x1EB060u)   /* 0x40300 (DOA2U 0x355350) */
+#define RS_TCI0       D2S_VA(0x1EADE0u)
+#define RS_TCC0       D2S_VA(0x1EADC4u)   /* TSS(0, 21) */
 
 /* ── DOA2.xbe ─────────────────────────────────────────────────────────── */
 #define X_BASE        0x78952Cu
@@ -139,7 +139,7 @@ static uint32_t s_n_pack;            /* s_n where DOA2U packs it (before the liv
 static uint8_t s_rp[D2S_REPLAY_BYTES];
 static int s_rp_have, s_was_replay;
 static uint32_t s_rp_rec, s_flick_rec, s_se_rec;
-#define A_REC_PLAY 0x5CD558u
+#define A_REC_PLAY D2S_VA(0x5CD558u)
 /* each slot's event: a seed for its lightning or sparks and where its
  * fighter was (bone 0 x, z) when it began; set by the detector, recorded */
 static uint16_t s_seed[2];

@@ -64,8 +64,9 @@ static ID3D11RasterizerState *s_raster_sc;
 
 static const char s_source[] =
     "Texture2D src : register(t0);\n"
+    "Texture2D fmask : register(t1);\n"
     "SamplerState smp : register(s0);\n"
-    "cbuffer Glow : register(b0) { float4 p; float4 q; };\n"   /* p: threshold, gain, the targets' scale; q: the Xbox frame's texel xy (bright), texel zw (blur) */
+    "cbuffer Glow : register(b0) { float4 p; float4 q; };\n"   /* p: threshold, gain, targets' scale, mask fighters in bright-pass (0/1); q: Xbox frame texel xy (bright), texel zw (blur) */
     "struct V { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
     "V vs(uint id : SV_VertexID) {\n"
     "  V o; float2 t = float2((id << 1) & 2, id & 2);\n"
@@ -73,8 +74,12 @@ static const char s_source[] =
     "}\n"
     "float4 bright(V i) : SV_TARGET {\n"
     "  float3 c = 0;\n"
-    "  [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++)\n"
-    "    c += src.SampleLevel(smp, i.uv + float2(x, y) * q.xy, 0).rgb * ((2 - abs(x)) * (2 - abs(y)) / 16.0);\n"
+    "  [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) {\n"
+    "    float2 uv = i.uv + float2(x, y) * q.xy;\n"
+    "    float3 s = src.SampleLevel(smp, uv, 0).rgb;\n"
+    "    if (p.w > 0.5) s *= (1.0 - fmask.SampleLevel(smp, uv, 0).r);\n"
+    "    c += s * ((2 - abs(x)) * (2 - abs(y)) / 16.0);\n"
+    "  }\n"
     "  return float4(max(0, 2 * max(0, c - p.x) - 1), 1);\n"
     "}\n"
     "float4 blur(V i) : SV_TARGET {\n"
@@ -203,16 +208,17 @@ static int target(ID3D11Device *dev, int i, UINT w, UINT h)
 }
 
 static void pass(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *rtv, UINT w, UINT h, ID3D11ShaderResourceView *srv,
-                 ID3D11PixelShader *ps, const float cb[8])
+                 ID3D11ShaderResourceView *mask_srv, ID3D11PixelShader *ps, const float cb[8])
 {
     D3D11_VIEWPORT vp;
-    ID3D11ShaderResourceView *none = NULL;
+    ID3D11ShaderResourceView *none[2] = { NULL, NULL };
+    ID3D11ShaderResourceView *srvs[2] = { srv, mask_srv };
     vp.TopLeftX = vp.TopLeftY = 0.0f; vp.Width = (float)w; vp.Height = (float)h; vp.MinDepth = 0.0f; vp.MaxDepth = 1.0f;
-    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &none);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 2, none);
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rtv, NULL);
     ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
     ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)s_cb, 0, NULL, cb, 0, 0);
-    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &srv);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, mask_srv ? 2 : 1, srvs);
     ID3D11DeviceContext_PSSetShader(ctx, ps, NULL, 0);
     ID3D11DeviceContext_Draw(ctx, 3, 0);
 }
@@ -262,18 +268,21 @@ void d3d8_post_glow_div(float threshold, float gain, unsigned div)
     ID3D11VertexShader *o_vs = NULL; ID3D11PixelShader *o_ps = NULL;
     ID3D11ClassInstance *o_vci[256], *o_pci[256]; UINT o_nvci = 256, o_npci = 256;
     ID3D11InputLayout *o_il = NULL; D3D11_PRIMITIVE_TOPOLOGY o_topo;
-    ID3D11ShaderResourceView *o_srv = NULL; ID3D11SamplerState *o_smp = NULL; ID3D11Buffer *o_cb = NULL;
+    ID3D11ShaderResourceView *o_srv[2] = { NULL, NULL }; ID3D11SamplerState *o_smp = NULL; ID3D11Buffer *o_cb = NULL;
     ID3D11BlendState *o_bs = NULL; FLOAT o_bf[4]; UINT o_mask;
     ID3D11DepthStencilState *o_dss = NULL; UINT o_ref;
     ID3D11RasterizerState *o_rs = NULL;
     UINT i;
     int rect = s_rect_on == 3, rc[4];
+    int bloom_mode = dip_get(DIP_2U_BLOOM);
+    ID3D11ShaderResourceView *mask_srv = NULL;
     D3D11_RECT o_sc[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
     UINT o_nsc = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
 
     memcpy(rc, s_rect, sizeof rc);
     s_rect_on = 0;
-    if (!dip_get(DIP_2U_BLOOM)) return;
+    if (bloom_mode == DIP_2U_BLOOM_OFF) return;
+    if (bloom_mode == DIP_2U_BLOOM_STAGE) mask_srv = d3d8_GetFighterMaskSRV();
     if (div < 1u || div > 16u) div = 3u;
     h0 = GLOW_FRAME_H / div;
     if (s_failed || !dev || !ctx || !frame || !frame_rtv || d3d8_OffscreenTargetActive()) return;
@@ -296,7 +305,7 @@ void d3d8_post_glow_div(float threshold, float gain, unsigned div)
     ID3D11DeviceContext_PSGetShader(ctx, &o_ps, o_pci, &o_npci);
     ID3D11DeviceContext_IAGetInputLayout(ctx, &o_il);
     ID3D11DeviceContext_IAGetPrimitiveTopology(ctx, &o_topo);
-    ID3D11DeviceContext_PSGetShaderResources(ctx, 0, 1, &o_srv);
+    ID3D11DeviceContext_PSGetShaderResources(ctx, 0, 2, o_srv);
     ID3D11DeviceContext_PSGetSamplers(ctx, 0, 1, &o_smp);
     ID3D11DeviceContext_PSGetConstantBuffers(ctx, 0, 1, &o_cb);
     ID3D11DeviceContext_OMGetBlendState(ctx, &o_bs, o_bf, &o_mask);
@@ -315,6 +324,7 @@ void d3d8_post_glow_div(float threshold, float gain, unsigned div)
 
     memset(cb, 0, sizeof cb);
     cb[0] = threshold; cb[1] = gain; cb[2] = (float)sc;
+    cb[3] = mask_srv ? 1.0f : 0.0f;
     /* 1: bright pass, the 3x3 kernel at the Xbox frame's texel steps */
     cb[4] = 1.0f / (float)GLOW_FRAME_W;
     cb[5] = 1.0f / (float)GLOW_FRAME_H;
@@ -324,30 +334,30 @@ void d3d8_post_glow_div(float threshold, float gain, unsigned div)
         ID3D11DeviceContext_RSSetState(ctx, s_raster_sc);
         scissor(ctx, rc[0], rc[1], rc[2], rc[3], w0, h0);
     }
-    pass(ctx, s_rt[0].rtv, w0, h0, frame_srv, s_ps_bright, cb);
+    pass(ctx, s_rt[0].rtv, w0, h0, frame_srv, mask_srv, s_ps_bright, cb);
     if (rect) ID3D11DeviceContext_RSSetState(ctx, s_raster);
     /* 2: down, into half the height; 3: across, into half the width */
     cb[4] = cb[5] = 0.0f;
     cb[6] = 0.0f; cb[7] = 1.0f / (float)h0;
-    pass(ctx, s_rt[1].rtv, w0, h1, s_rt[0].srv, s_ps_blur, cb);
+    pass(ctx, s_rt[1].rtv, w0, h1, s_rt[0].srv, NULL, s_ps_blur, cb);
     cb[6] = 1.0f / (float)w0; cb[7] = 0.0f;
-    pass(ctx, s_rt[2].rtv, w1, h1, s_rt[1].srv, s_ps_blur, cb);
+    pass(ctx, s_rt[2].rtv, w1, h1, s_rt[1].srv, NULL, s_ps_blur, cb);
     /* 4: over the frame */
     ID3D11DeviceContext_OMSetBlendState(ctx, s_additive, NULL, 0xFFFFFFFFu);
     if (rect) {   /* CompositeGlow inside the rect's inner part (0x275D20's +0xA0) */
         ID3D11DeviceContext_RSSetState(ctx, s_raster_sc);
         scissor(ctx, rc[0] + 20, rc[1] + 20, rc[2] - 20, rc[3] - 20, fd.Width, fd.Height);
     }
-    pass(ctx, frame_rtv, fd.Width, fd.Height, s_rt[2].srv, s_ps_add, cb);
+    pass(ctx, frame_rtv, fd.Width, fd.Height, s_rt[2].srv, NULL, s_ps_add, cb);
 
-    {   ID3D11ShaderResourceView *none = NULL; ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &none); }
+    {   ID3D11ShaderResourceView *none[2] = { NULL, NULL }; ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 2, none); }
     ID3D11DeviceContext_OMSetRenderTargets(ctx, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, o_rtv, o_dsv);
     ID3D11DeviceContext_RSSetViewports(ctx, o_nvp, o_vp);
     ID3D11DeviceContext_VSSetShader(ctx, o_vs, o_vci, o_nvci);
     ID3D11DeviceContext_PSSetShader(ctx, o_ps, o_pci, o_npci);
     ID3D11DeviceContext_IASetInputLayout(ctx, o_il);
     ID3D11DeviceContext_IASetPrimitiveTopology(ctx, o_topo);
-    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &o_srv);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 2, o_srv);
     ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &o_smp);
     ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &o_cb);
     ID3D11DeviceContext_OMSetBlendState(ctx, o_bs, o_bf, o_mask);
@@ -361,7 +371,8 @@ void d3d8_post_glow_div(float threshold, float gain, unsigned div)
     for (i = 0; i < o_nvci; i++) if (o_vci[i]) ID3D11ClassInstance_Release(o_vci[i]);
     for (i = 0; i < o_npci; i++) if (o_pci[i]) ID3D11ClassInstance_Release(o_pci[i]);
     if (o_il) ID3D11InputLayout_Release(o_il);
-    if (o_srv) ID3D11ShaderResourceView_Release(o_srv);
+    if (o_srv[0]) ID3D11ShaderResourceView_Release(o_srv[0]);
+    if (o_srv[1]) ID3D11ShaderResourceView_Release(o_srv[1]);
     if (o_smp) ID3D11SamplerState_Release(o_smp);
     if (o_cb) ID3D11Buffer_Release(o_cb);
     if (o_bs) ID3D11BlendState_Release(o_bs);

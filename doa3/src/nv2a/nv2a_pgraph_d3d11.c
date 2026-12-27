@@ -2185,6 +2185,8 @@ static void nv_apply_draw_state(IDirect3DDevice8 *dev, const NvDrawSummary *sum,
                                      (float)((c >> 8) & 0xFF) / 255.0f,
                                      (float)(c & 0xFF) / 255.0f, a);
         }
+        {   extern void d3d8_SetFighterMaskValue(float v);
+            d3d8_SetFighterMaskValue(g_pg.fighter_draw ? 1.0f : 0.0f); }
     }
 
     /* Alpha test. DOA3 drives it hard -- SET_ALPHA_FUNC arrives ~785,000
@@ -6318,6 +6320,12 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
             case 0xAFu: g_pg.t0_screen = (int)(param & 1u); g_pg.pos_w_clip = (param & 3u) != 0; return 1;   /* see nv2a_pgraph_state.h */
             case 0xBDu: nv_state_check(param); return 1;   /* testing */
             case 0xB6u: g_pg.bump_draw = (int)(param & 1u); return 1;   /* see nv2a_pgraph_state.h */
+            case 0xB7u: {
+                extern void d3d8_SetFighterMaskValue(float v);
+                g_pg.fighter_draw = (int)(param & 1u);
+                d3d8_SetFighterMaskValue(g_pg.fighter_draw ? 1.0f : 0.0f);
+                return 1;
+            }
             /* DOA2U's stage glow, which the Yozakura port asks for once the
              * scene is down (yozakura.c): its bright-pass threshold and
              * TFACTOR, 8 bits each as on the NV2A. A hidden replay frame

@@ -1,4 +1,28 @@
-# DOA3 3.1 changelog
+# DEAD OR ALIVE 3 changelog
+
+## 3.0.0 — Unreleased
+
+- **DEAD OR ALIVE 3 (EUROPE)**: added native support for the EUROPE release
+  alongside JAPAN and DEAD OR ALIVE 3++ inside the same executable. Install it
+  from a disc image in the GAME menu; shared disc files are reused automatically
+  so only the version-specific files are copied, and each version keeps its own
+  save (with optional **Sync saves across versions**).
+- **DEAD OR ALIVE 2 ULTIMATE stages**: import stages directly from a DEAD OR
+  ALIVE 2 ULTIMATE disc image under **Additional Content** in the GAME menu,
+  including their music, announcer voice lines, stage effects, mirrors,
+  deformable snow/sand, tier transitions, and an optional **Bloom effect**
+  toggle.
+- **GAME menu redesign**: unified **Game version** selector (`JAPAN`, `EUROPE`,
+  `DEAD OR ALIVE 3++`) with contextual install, restart, and remove actions,
+  plus a dedicated **Additional Content** section for DEAD OR ALIVE 3++
+  costumes, DEAD OR ALIVE 2 ULTIMATE costumes, and DEAD OR ALIVE 2 ULTIMATE
+  stages (separating costume and stage files so either can be added or removed
+  independently).
+- **Storage layout**: version-specific files and additional content now live
+  under `HDD\D\` (migrated automatically on launch; existing saves and settings
+  are untouched).
+- **Update notifications**: newer release alerts now appear as a top-center
+  toast notification with a chime instead of the old banner.
 
 ## 2.1.2 — 2026-12-15
 

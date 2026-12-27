@@ -61,10 +61,10 @@ uint32_t xbox_HeapReserveTop(uint32_t size, uint32_t alignment);  /* the low hea
 #define u2f d2s_u2f
 
 /* ── guest addresses (DOA3.1, Ghidra names) ─────────────────────────────── */
-#define A_STAGE_BANK_INDEX   0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_STAGE_BANK         0x59D084u   /* StageBank[slot]: stage id */
-#define A_LOADED_BY_SLOT     0x299D48u   /* g_awLoadedStageBySlot */
-#define A_FILE_IDS_HIGH      0x3027F8u   /* g_awStageFileIDsHigh {tgx, xpr, dat}, ids >= 0x32 (rows 0x32-0x5D) */
+#define A_STAGE_BANK_INDEX   D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_STAGE_BANK         D2S_VA(0x59D084u)   /* StageBank[slot]: stage id */
+#define A_LOADED_BY_SLOT     D2S_VA(0x299D48u)   /* g_awLoadedStageBySlot */
+#define A_FILE_IDS_HIGH      D2S_VA(0x3027F8u)   /* g_awStageFileIDsHigh {tgx, xpr, dat}, ids >= 0x32 (rows 0x32-0x5D) */
 #define FILE_IDS_LAST_DOA3   0x5Du       /* its last row; row 0x5E is partial and another table follows */
 #define FILE_IDS_LAST        0x7Fu       /* the relocated table's last row (ids stay below 0x80: signed readers) */
 #define FILE_IDS_DMY_ROW     0x4Eu       /* a dmy.bin placeholder row, the fill of the new rows */
@@ -72,39 +72,40 @@ uint32_t xbox_HeapReserveTop(uint32_t size, uint32_t alignment);  /* the low hea
  * 0x86120 and 0x8613C, the preload 0x84227: gen hand edits), moved by
  * d2s_names_init to a copy with a row for every id up to FILE_IDS_LAST so
  * the imported stages past 0x5D have one */
-uint32_t g_file_ids_high = A_FILE_IDS_HIGH;
-#define A_SLOT_FILES         0x5A0D70u   /* per slot {xpr, dat, ?} buffers */
-#define A_SLOT_DAT          (0x5A0D70u + 4u)   /* rollback.491: the slot's dat, {xpr, dat, ?} a slot (12 bytes), set at its load (0xC590DC, SetupFloorAndWalls' copy, is 0 or stale before a fight's floor setup: the Stage Select reel) */
-#define A_WORLD              0x5964B0u   /* DOA3's world matrix (the identity) */
-#define A_SLOT_OBJS          0x596EA0u   /* stage objects, 0xA00 bytes a slot */
-#define A_SLOT_TEXS          0x5C85C8u   /* stage textures in the xpr's order (RegisterXprResources 0x86F90), 400 a slot: 2U's Ptrs2 0xEAAD20 */
-#define A_STORY_STAGES       0x5B1440u   /* the running Story's stage a fight (StoryModeInit 0x76E50; read at 0x73375) */
+uint32_t g_file_ids_high = 0x3027F8u;
+#define A_SLOT_FILES         D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} buffers */
+#define A_SLOT_DAT          (D2S_VA(0x5A0D70u) + 4u)   /* rollback.491: the slot's dat, {xpr, dat, ?} a slot (12 bytes), set at its load (0xC590DC, SetupFloorAndWalls' copy, is 0 or stale before a fight's floor setup: the Stage Select reel) */
+#define A_WORLD              D2S_VA(0x5964B0u)   /* DOA3's world matrix (the identity) */
+#define A_SLOT_OBJS          D2S_VA(0x596EA0u)   /* stage objects, 0xA00 bytes a slot */
+#define A_SLOT_TEXS          D2S_VA(0x5C85C8u)   /* stage textures in the xpr's order (RegisterXprResources 0x86F90), 400 a slot: 2U's Ptrs2 0xEAAD20 */
+#define A_STORY_STAGES       D2S_VA(0x5B1440u)   /* the running Story's stage a fight (StoryModeInit 0x76E50; read at 0x73375) */
 #define STORY_FIGHTS         7u
-#define A_MATRIX_SP          0xA49264u   /* the matrix stack pointer (64-byte entries) */
-#define A_WORLD_MATRIX       0x5964B0u
-#define A_PAUSED             0x5A27A0u   /* 1 in the pause */
+#define A_MATRIX_SP          D2S_VA(0xA49264u)   /* the matrix stack pointer (64-byte entries) */
+#define A_WORLD_MATRIX       D2S_VA(0x5964B0u)
+#define A_PAUSED             D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_GAME_MODE          D2S_VA(0x5A2858u)   /* CurrentGameMode: 0 attract, 1 menu, 2 Story, 3 Time Attack, 5 Survival, 9 Tag Battle */
 
 /* The ground block SetupFloorAndWalls (0xDBA40) fills for the floor code. */
-#define G_MIN_X   0x9B80E0u
-#define G_MAX_X   0x9B80E4u
-#define G_CELL    0x9B80E8u
-#define G_REF_Y   0x9B80ECu
-#define G_BASE    0x9B80F0u
-#define G_COUNT_X 0x9B80F4u
-#define G_VERTS   0x9B80F8u
-#define G_MIN_Z   0x9B80FCu
-#define G_COUNT_Z 0x9B8100u
-#define G_DEFS    0x9B8104u
-#define G_MAX_Z   0x9B8108u
-#define G_WALLS   0x9B810Cu
-#define G_GRID    0x9B8110u
+#define G_MIN_X   D2S_VA(0x9B80E0u)
+#define G_MAX_X   D2S_VA(0x9B80E4u)
+#define G_CELL    D2S_VA(0x9B80E8u)
+#define G_REF_Y   D2S_VA(0x9B80ECu)
+#define G_BASE    D2S_VA(0x9B80F0u)
+#define G_COUNT_X D2S_VA(0x9B80F4u)
+#define G_VERTS   D2S_VA(0x9B80F8u)
+#define G_MIN_Z   D2S_VA(0x9B80FCu)
+#define G_COUNT_Z D2S_VA(0x9B8100u)
+#define G_DEFS    D2S_VA(0x9B8104u)
+#define G_MAX_Z   D2S_VA(0x9B8108u)
+#define G_WALLS   D2S_VA(0x9B810Cu)
+#define G_GRID    D2S_VA(0x9B8110u)
 
 uint32_t g_stage_rows = 0x29C960u;   /* g_abStageSelectTable: 16-byte rows */
-#define A_STAGE_ORDER        0x9B76C4u   /* g_abStageSelectOrder: the carousel's rows */
-#define A_STAGE_COUNT        0x29CA5Au   /* its length, Random included */
+#define A_STAGE_ORDER        D2S_VA(0x9B76C4u)   /* g_abStageSelectOrder: the carousel's rows */
+#define A_STAGE_COUNT        D2S_VA(0x29CA5Au)   /* its length, Random included */
 #define ROW_RANDOM           0x0Eu
-#define A_STAGE_CURSOR       0x9B7BAAu   /* StageListIndex (the select state's +0x1EA) */
-#define A_STAGE_CAROUSEL     0x9B78B0u   /* its scroll state (0xD8060) */
+#define A_STAGE_CURSOR       D2S_VA(0x9B7BAAu)   /* StageListIndex (the select state's +0x1EA) */
+#define A_STAGE_CAROUSEL     D2S_VA(0x9B78B0u)   /* its scroll state (0xD8060) */
 #define ROWS_DOA3            0x0Fu       /* DOA3's rows: 0..0x0E */
 #define ROW_TEMPLATE         0x01u       /* Forest (0x3A): name, preview, map place, flags */
 
@@ -120,11 +121,30 @@ uint32_t g_stage_rooms = 0x299AD8u;  /* {room, slow-motion room} by stage bank *
 uint32_t g_i3dl2_rooms = 0x2D3EB8u;  /* I3DL2 presets, 0x30 bytes each */
 uint32_t g_stage_envs = 0x303B48u;   /* g_aiStageSoundBankFiles: int a stage */
 uint32_t g_stage_env_last = 0x4Du;
+extern uint32_t g_tag_jumpins;
+extern uint32_t g_tdata_pairs, g_tdata_tmp;
+void d2s_init_region_defaults(void)
+{
+    if (!DOA3_IS_PAL()) return;
+    g_file_ids_high = 0x3031F8u;
+    g_stage_rows    = 0x29D370u;
+    g_sprite_rects  = 0x3053B8u;
+    g_stage_cams    = 0x3ED368u;
+    g_stage_rooms   = 0x29A4E8u;
+    g_i3dl2_rooms   = 0x2D48B8u;
+    g_stage_envs    = 0x304548u;
+    g_tag_jumpins   = 0x2202E0u;
+    g_tier_partner  = 0x300218u;
+    g_trans_defs    = 0x220598u;
+    g_tdata_names   = 0x5B2B90u;
+    g_tdata_pairs   = 0x5B28A8u;
+    g_tdata_tmp     = 0x5B3B98u;
+}
 #define STAGE_ENVS_N         0x100u      /* the copy: every byte index the generated code may use */
 #define ENV_FILE_BASE        0x406u
-#define A_AUDIO_BUFS         0x2D3E80u   /* the audio queue's buffers; slots 4 and 5 the stage SE banks */
-#define SPRITES              0x615u
-#define A_SPRITE_SLOTS       0x5A75A0u
+#define A_AUDIO_BUFS         D2S_VA(0x2D3E80u)   /* the audio queue's buffers; slots 4 and 5 the stage SE banks */
+#define SPRITES              (DOA3_IS_PAL() ? 0x616u : 0x615u)
+#define A_SPRITE_SLOTS       D2S_VA(0x5A75A0u)
 
 /* ── the stages, guest side ────────────────────────────────────────────────
  * Per stage: its Stage Select row (after DOA3's 15), its sound bank's value
@@ -255,9 +275,9 @@ int d2s_area(int s) { return s >= 0 && s < D2S_COUNT ? s_area[s] : 0; }
  * whose areas follow them (Koku An) reads its area there at each
  * SetupFloorAndWalls, so rounds after a fall stay in the new area, as
  * DOA2U's and DOA3's own do. */
-#define A_TIER       0xC59863u
-#define A_TIER_PREV  0xC59864u
-#define A_TIER_DONE  0xC59862u
+#define A_TIER       D2S_VA(0xC59863u)
+#define A_TIER_PREV  D2S_VA(0xC59864u)
+#define A_TIER_DONE  D2S_VA(0xC59862u)
 static int s_test_area[D2S_COUNT];
 int d2s_test_area(int s) { return s >= 0 && s < D2S_COUNT ? s_test_area[s] : 0; }
 static int area_follows_tier(int s) { return s == D2S_KOKUAN; }
@@ -362,9 +382,9 @@ void d2s_stage_work_reset(void)
     int s = d2s_current();
     void d2s_tiers_cancel(void);
     s_fog_ovr_stage = -1;
-    if (MEM8(0x598E80u) == 0) d2s_tiers_cancel();   /* a fight quit in mid-transition */
+    if (MEM8(D2S_VA(0x598E80u)) == 0) d2s_tiers_cancel();   /* a fight quit in mid-transition */
     if (s < 0) { d2s_fx_water_disown(); return; }
-    if (MEM8(0x598E80u) != 0) return;
+    if (MEM8(D2S_VA(0x598E80u)) != 0) return;
     s_area[s] = s_test_area[s];
     s_se_reset = 1;
     s_reset[s] = 1;
@@ -443,7 +463,7 @@ int d2s_prop_impact(unsigned i, unsigned fighter)
  * (0x2D3CA0); hit into it (0xA7DF0: wall type 0x5CC720 = 0x18, an impact
  * pending, within 3), row 10 (0x2D3C98, DOA2U's prop row). The default
  * gives a wall's splat, close splat or low-wall bend. */
-#define A_HIT_PROP 0x9B2458u   /* int a fighter: the prop its wall hit is on, -1 none */
+#define A_HIT_PROP D2S_VA(0x9B2458u)   /* int a fighter: the prop its wall hit is on, -1 none */
 int d2s_prop_reaction(uint32_t f)
 {
     static unsigned s_logged;
@@ -525,7 +545,7 @@ int d2s_slam_wall_kept2u(int f)
  * set by X-Octagon's electrified walls (0x144660) and Danger Zone
  * (0x10E580); a KO while it is up gets DOA3's danger KO (0x6BDD0, the KO
  * text 0x566E0). Stage code calls it where DOA2U's sets 0x87D22C. */
-void d2s_danger_ko(void) { MEM8(0x5A25DCu) = 2; }
+void d2s_danger_ko(void) { MEM8(D2S_VA(0x5A25DCu)) = 2; }
 int d2s_danger_stage_id(uint32_t doa3_stage)
 {
     int s = d2s_current();
@@ -608,11 +628,11 @@ int d2s_fall_kept(uint32_t f)
     if (f > 1 || s < 0 || s == D2S_KOKUAN || d2s_danger_stage() || !d2s_fall_over_stage(doa3_id(s))) return -1;
     id = doa2u_id(s);
     o = f ^ 1u;
-    st = MEM8(0x9B25BCu + f);
-    return (st == 2 || st == 4) && MEM8(0x9B2568u + f) == 1 && MEM8(0x9B2890u + f) == 0
-        && (MEMF(0x9B2744u + f * 4u) <= 3.0f || id == 0x34u)
-        && !(MEM8(0x596A37u) == 4 && (f == MEM8(0x5A25FEu) || id == 0x0Cu))
-        && MEM8(D2S_PLAYERS + o * 0x68u + 0x40u) != 4 && MEM8(0x9B26BCu + o) == 0;
+    st = MEM8(D2S_VA(0x9B25BCu) + f);
+    return (st == 2 || st == 4) && MEM8(D2S_VA(0x9B2568u) + f) == 1 && MEM8(D2S_VA(0x9B2890u) + f) == 0
+        && (MEMF(D2S_VA(0x9B2744u) + f * 4u) <= 3.0f || id == 0x34u)
+        && !(MEM8(D2S_VA(0x596A37u)) == 4 && (f == MEM8(D2S_VA(0x5A25FEu)) || id == 0x0Cu))
+        && MEM8(D2S_PLAYERS + o * 0x68u + 0x40u) != 4 && MEM8(D2S_VA(0x9B26BCu) + o) == 0;
 }
 /* rollback.495: DOA2U's StartWallSplatReactions 0x107550 for a fighter in
  * state 4 on those stages: FallingState FALLING, turned within 30 degrees of
@@ -934,7 +954,7 @@ static void stage_select_art(int s, uint32_t row)
  * 0x29BB2C: {sprite 0x36D, x 57, y 67, layer, alpha, brightness}) and its
  * marker. The logo is an element of ours with a sprite of its own, at
  * DOA2U's size, its letters' left edge (column 21) at the map's. */
-#define A_SELECT_MAP 0x29BB2Cu
+#define A_SELECT_MAP D2S_VA(0x29BB2Cu)
 static uint32_t s_logo_elem;
 static void stage_select_logo(void)
 {
@@ -1000,7 +1020,7 @@ uint32_t d2s_select_name_pos(uint32_t sprite, uint32_t pos)
  * channel op 7 and a scalar one 6, moving the later ones up by one. */
 #define X_CAM_TABLES   0x62E470u   /* {table, count?} x 5 */
 #define X_STAGE_CAMS   0x63FC90u
-#define A_CAM_TABLES   0x3DCAFCu
+#define A_CAM_TABLES   D2S_VA(0x3DCAFCu)
 #define FLYBY_MAX_NEW  32
 static const uint32_t k_cam_table[5][2] = {   /* DOA3's tables: each runs to the next */
     { 0x3D0260u, 0x3D3C40u }, { 0x3D3C40u, 0x3D7580u }, { 0x3D7580u, 0x3DAED0u },
@@ -1054,7 +1074,7 @@ static void stage_select_flyby(void)
     uint32_t ids_at[D2S_COUNT] = { 0 }, count[D2S_COUNT] = { 0 };
     int s, any = 0;
     for (k = 0; k < 5; k++)
-        if (MEM32(A_CAM_TABLES + k * 8u) != k_cam_table[k][0]) {
+        if (MEM32(A_CAM_TABLES + k * 8u) != D2S_VA(k_cam_table[k][0])) {
             fprintf(stderr, "[DOA2U STAGES] flyby: DOA3's camera table %u is not where expected; none\n", k);
             return;
         }
@@ -1088,7 +1108,7 @@ static void stage_select_flyby(void)
         uint32_t n = (k_cam_table[k][1] - k_cam_table[k][0]) / 4u;
         if (!s_flyby_n[k]) continue;
         if (!(tabs[k] = xbox_HeapAllocHigh((n + s_flyby_n[k]) * 4u, 16))) return;
-        memcpy((void *)XBOX_PTR(tabs[k]), (const void *)XBOX_PTR(k_cam_table[k][0]), n * 4u);
+        memcpy((void *)XBOX_PTR(tabs[k]), (const void *)XBOX_PTR(D2S_VA(k_cam_table[k][0])), n * 4u);
         memcpy((void *)XBOX_PTR(tabs[k] + n * 4u), s_flyby_new[k], s_flyby_n[k] * 4u);
     }
     if (!(cams = xbox_HeapAllocHigh(new_n * 8u, 16))) return;
@@ -1145,7 +1165,7 @@ static void stage_select_flyby(void)
 #define ROOM_AT(s, k)  (N_ROOMS + ROOMS_PER * (uint32_t)(s) + (k))
 #define ROOM_AREA(a)      (2u + (uint32_t)(a))
 #define ROOM_AREA_SLOW(a) (2u + D2S_AREA_ROOMS + (uint32_t)(a))
-#define A_CURRENT_ROOM 0x7FE2F0u   /* g_dwCurrentReverbRoom */
+#define A_CURRENT_ROOM D2S_VA(0x7FE2F0u)   /* g_dwCurrentReverbRoom */
 static int s_area_rooms[D2S_COUNT];   /* the stage's area rooms were read */
 static int s_area_slow[D2S_COUNT];    /* ... and its areas' slow-motion rooms */
 static int32_t clamp_mb(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -1303,7 +1323,7 @@ static void stage_envs(void)
             fprintf(stderr, "[DOA2U STAGES] stage SE buffers: 0x%08X / 0x%08X, 0x%X bytes each\n", b0, b1, D2S_SE_BANK_MAX);
         } else fprintf(stderr, "[DOA2U STAGES] no memory for the stage SE buffers: banks over 0x36000 will not load\n");
     }
-    for (i = 0; i < STAGE_ENVS_N; i++) MEM32(t + i * 4u) = i <= 0x4Du ? MEM32(0x303B48u + i * 4u) : 0xFFFFFFFFu;
+    for (i = 0; i < STAGE_ENVS_N; i++) MEM32(t + i * 4u) = i <= 0x4Du ? MEM32(D2S_VA(0x303B48u) + i * 4u) : 0xFFFFFFFFu;
     for (s = 0; s < D2S_COUNT; s++)
         if (s_ok[s] && s_se_name[s]) {
             MEM32(t + doa3_id(s) * 4u) = k_g[s].env;
@@ -1315,7 +1335,7 @@ static void stage_envs(void)
         int o;
         if (!s_ok[s] || k_g[s].env == 0xFFFFFFFFu) continue;   /* a lower tier: the upper's bank */
         for (i = 0x32u; i <= 0x4Du; i++)
-            if ((MEM32(0x303B48u + i * 4u) & 0xFFu) == (k_g[s].env & 0xFFu))
+            if ((MEM32(D2S_VA(0x303B48u) + i * 4u) & 0xFFu) == (k_g[s].env & 0xFFu))
                 fprintf(stderr, "[%s] sound bank value %u is DOA3 stage 0x%02X's too: the banks may mix\n", tag(s), k_g[s].env, i);
         for (o = 0; o < s; o++)
             if ((k_g[o].env & 0xFFu) == (k_g[s].env & 0xFFu)) fprintf(stderr, "[%s] sound bank value %u is %s's too\n", tag(s), k_g[s].env, tag(o));
@@ -1336,10 +1356,10 @@ static void stage_envs(void)
  * table at 0x6AD790, keyed by its own stage ids; points are 16 bytes
  * {x, y, z, pad} in both. Every imported stage with a DOA2U row gets that
  * row under its DOA3 id, the points copied from DOA2.xbe. */
-#define A_TAG_JUMPINS        0x21F9A0u
+#define A_TAG_JUMPINS        D2S_VA(0x21F9A0u)
 #define X_TAG_JUMPINS        0x6AD790u
 #define TAG_JUMPIN_ROWS_MAX  64u
-uint32_t g_tag_jumpins = A_TAG_JUMPINS;
+uint32_t g_tag_jumpins = 0x21F9A0u;
 
 static void tag_jumpins(void)
 {
@@ -1396,7 +1416,7 @@ static void tag_jumpins(void)
  * 0x7C500, PlaceFightersAtStageStart 0x7C540) take their default row from
  * d2s_start_row (gen hand edits): DOA2U's sub-0 row of an imported stage,
  * converted to DOA3's {count, entries *}. */
-#define A_START_DEFAULT 0x303B60u
+#define A_START_DEFAULT D2S_VA(0x303B60u)
 #define X_START_ROWS    0x693230u
 #define X_START_DEFAULT 0x693414u
 static uint32_t s_start_row[D2S_COUNT];
@@ -1449,15 +1469,24 @@ void d2s_load_file(void)
         }
 }
 
+static int s_stages_boot_on;
+
 uint32_t d2s_names_init(uint32_t next, uint32_t max)
 {
     uint32_t rows, k;
     int s, any = 0;
+    s_stages_boot_on = 0;
     if (!allowed()) {
         fprintf(stderr, "[DOA2U STAGES] netplay or title data redirect: the stages are off\n");
         fflush(stderr);
         return next;
     }
+    if (!dip_get(DIP_2U_STAGES) && !d2s_test()) {
+        fprintf(stderr, "[DOA2U STAGES] DOA2U stages are off in settings\n");
+        fflush(stderr);
+        return next;
+    }
+    s_stages_boot_on = 1;
     if (!doa2u_stage_imported()) {
         fprintf(stderr, "[DOA2U STAGES] %s is not in the D_2U folder: the stages are off\n", DOA2U_HDD_NAME);
         fflush(stderr);
@@ -1485,7 +1514,7 @@ uint32_t d2s_names_init(uint32_t next, uint32_t max)
             memcpy((void *)XBOX_PTR(t + i * 6u), (const void *)XBOX_PTR(A_FILE_IDS_HIGH + (FILE_IDS_DMY_ROW - 0x32u) * 6u), 6);
         g_file_ids_high = t;
     }
-    memcpy((void *)XBOX_PTR(rows), (const void *)XBOX_PTR(0x29C960u), ROWS_DOA3 * 16u);
+    memcpy((void *)XBOX_PTR(rows), (const void *)XBOX_PTR(D2S_VA(0x29C960u)), ROWS_DOA3 * 16u);
     for (s = 0; s < D2S_COUNT; s++) {
         const D2SStageInfo *in = doa2u_stage_info(s);
         const char *names[3];
@@ -1512,7 +1541,7 @@ uint32_t d2s_names_init(uint32_t next, uint32_t max)
         }
         move_bounds_load(s);
         names[0] = in->t_xpr; names[1] = in->t_dat; names[2] = in->t_env;
-        memcpy((void *)XBOX_PTR(r), (const void *)XBOX_PTR(0x29C960u + ROW_TEMPLATE * 16u), 16);
+        memcpy((void *)XBOX_PTR(r), (const void *)XBOX_PTR(D2S_VA(0x29C960u) + ROW_TEMPLATE * 16u), 16);
         MEM8(r + 0) = 0;
         MEM8(r + 1) = MEM8(r + 2) = MEM8(r + 3) = in->doa3_id;
         for (k = 0; k < 3; k++) {
@@ -1537,23 +1566,26 @@ uint32_t d2s_names_init(uint32_t next, uint32_t max)
     g_stage_rows = rows;
     stage_select_logo();
     { void d2s_tiers_boot(void); d2s_tiers_boot(); }   /* rollback.487: the tier-partner and transition tables */
-    /* rollback.487: Miyama's seasons, one DOA3 id with four looks (MIYAMA_PORT.md) */
+    /* rollback.487: Miyama's seasons (Autumn default [UP + DOWN] -> UP Spring/Summer, DOWN Winter; boss Dark excluded) */
     if (s_ok[D2S_MIYAMA]) d2s_variants_looks(D2S_MIYAMA, MI_SEASONS, mi_season_ported, mi_set_season);
     stage_select_flyby();
     stage_rooms();
     stage_envs();
     tag_jumpins();
     start_rows();
+    if (s_ok[D2S_MIYAMA] && !d2s_variant_select(D2S_MIYAMA, MI_FALL) && !d2s_variant_select(D2S_MIYAMA, MI_SPRING))
+        d2s_variant_select(D2S_MIYAMA, MI_WINTER);
     return next;
 }
 
 /* After 0xCD620 built the carousel (rows, then Random 0x0E): single fights'
  * lists start at row 0 (the Tag list at row 9); each imported stage whose
  * dip switch is on goes before Random. */
-/* rollback.489: one switch for every imported stage (dip_switches.c) */
+/* rollback.489: one switch for every imported stage (dip_switches.c),
+ * latched at boot so all three installed-content toggles require a restart. */
 static int dip_on(int s)
 {
-    return s >= 0 && s < D2S_COUNT && dip_get(DIP_2U_STAGES);
+    return s >= 0 && s < D2S_COUNT && s_stages_boot_on;
 }
 /* rollback.490: the lists DOA2U puts the stage on (its select table's
  * spans, doa2u_stage_select_lists): Danger Zone, Cyclotron, Downtown, Ray
@@ -1657,6 +1689,12 @@ void d2s_stage_list_refresh(void)
     uint8_t was[48];
     int row, pos;
     if (d2s_stage_list_row(0) < 0) return;
+    /* Fresh Stage Select entry starts Miyama at its default Autumn variant
+     * (matching the Autumn thumbnail & Beach's fresh-entry behavior); moving
+     * left/right inside Stage Select preserves whichever season was picked. */
+    if (s_ok[D2S_MIYAMA] && !d2s_variant_select(D2S_MIYAMA, MI_FALL) &&
+        !d2s_variant_select(D2S_MIYAMA, MI_SPRING))
+        d2s_variant_select(D2S_MIYAMA, MI_WINTER);
     row = d2s_stage_list_row(MEM8(A_STAGE_CURSOR));
     for (i = 0; i < n; i++) was[i] = MEM8(A_STAGE_ORDER + i);
     for (i = 0; i < n; i++) if (was[i] < ROW_RANDOM) MEM8(A_STAGE_ORDER + k++) = was[i];
@@ -1697,12 +1735,12 @@ void d2s_stage_list_refresh(void)
  * 0x3034D0 / 0x3034B8). Each draws here over DOA3's pool and these, one
  * stage as likely as another, with the game's rand() 0x1B7C48 (the same
  * state as DOA3's draws, so a replay or a peer draws the same). */
-#define A_POOL_PTR   0x5B1438u   /* FillStageListFromPool's pool */
-#define A_POOL_USED  0x5B1404u   /* its used flags, by pool position */
-#define A_POOL_LEFT  0x5B1484u   /* its unused count */
-#define DOA3_POOL    0x303488u   /* Story / Time Attack, 0xFF-ended */
-#define DOA3_TAG_POOL 0x3034B8u  /* Tag, 0xFF-ended */
-#define A_FIGHT_LIST 0x5B1440u   /* g_abStoryStageList */
+#define A_POOL_PTR   D2S_VA(0x5B1438u)   /* FillStageListFromPool's pool */
+#define A_POOL_USED  D2S_VA(0x5B1404u)   /* its used flags, by pool position */
+#define A_POOL_LEFT  D2S_VA(0x5B1484u)   /* its unused count */
+#define DOA3_POOL    D2S_VA(0x303488u)   /* Story / Time Attack, 0xFF-ended */
+#define DOA3_TAG_POOL D2S_VA(0x3034B8u)  /* Tag, 0xFF-ended */
+#define A_FIGHT_LIST D2S_VA(0x5B1440u)   /* g_abStoryStageList */
 static int random_pool(int tag, uint8_t *ids, int cap)
 {
     int s, n = 0;
@@ -1713,10 +1751,16 @@ static int random_pool(int tag, uint8_t *ids, int cap)
     }
     return n;
 }
-static uint32_t game_rand(void)   /* rand() 0x1B7C48, the game's state (not drawing) */
+static int is_story_mode(void)
 {
+    return MEM8(A_GAME_MODE) == 2u;
+}
+static uint32_t game_rand(void)   /* rand() 0x1B7C48 (EU 0x1B85B8), the game's state (not drawing) */
+{
+    extern void eu_sub_001B85B8(void);
     uint32_t sv[6] = { eax, ebx, ecx, edx, esi, edi }, sp = esp, r;
-    PUSH32(esp, 0); sub_001B7C48();
+    PUSH32(esp, 0);
+    if (DOA3_IS_PAL()) eu_sub_001B85B8(); else sub_001B7C48();
     r = eax & 0x7FFFu;
     esp = sp;
     eax = sv[0]; ebx = sv[1]; ecx = sv[2]; edx = sv[3]; esi = sv[4]; edi = sv[5];
@@ -1731,12 +1775,14 @@ static int list_has(uint32_t list, uint32_t n, uint8_t id)
 /* FillStageListFromPool 0x7E290 (list, n) on DOA3's stage pool: DOA3's
  * first pass (the list's fixed stages marked used), then each random (0xFF)
  * entry over the pool's unused stages and the imported ones not in the list
- * yet. 0: not the stage pool or no imported stage (DOA3's code runs). */
+ * yet. 0: not the stage pool, Story mode, or no imported stage
+ * (DOA3's code runs). */
 int d2s_random_fill(uint32_t list, uint32_t n)
 {
     uint8_t imp[48], fr[48];
     uint32_t i, k, left, nf, r;
     int m, j;
+    if (is_story_mode()) return 0;
     if (MEM32(A_POOL_PTR) != DOA3_POOL || (m = random_pool(0, imp, 48)) <= 0) return 0;
     n &= 0xFFu;
     for (i = 0; i < n; i++) {
@@ -1778,6 +1824,7 @@ void d2s_random_tag_list(void)
     uint8_t pool[64];
     uint32_t n = 0, i, r;
     int m;
+    if (is_story_mode()) return;
     for (i = 0; MEM8(DOA3_TAG_POOL + i) != 0xFFu && n < 16; i++) pool[n++] = MEM8(DOA3_TAG_POOL + i);
     if (n < 5 || (m = random_pool(1, pool + n, 48)) <= 0) return;
     n += (uint32_t)m;
@@ -1801,6 +1848,7 @@ int d2s_random_rematch(uint32_t count, uint32_t *st)
     uint8_t imp[48], fr[48];
     uint32_t tl = 0, nf = 0, r, cur = MEM8(A_STAGE_BANK + MEM8(A_STAGE_BANK_INDEX));
     int m, j;
+    if (is_story_mode()) return 0;
     while (MEM8(DOA3_TAG_POOL + tl) != 0xFFu && tl < 64) tl++;
     if (!count || (m = random_pool(count == tl, imp, 48)) <= 0) return 0;
     for (j = 0; j < m; j++) if (imp[j] != cur) fr[nf++] = imp[j];
@@ -1854,7 +1902,7 @@ static int ground_put(int s);
 void d2s_after_floor(void)
 {
     int s = d2s_current(), trans = 0;
-    g_d2s_hscale = MEMF(0x2511BCu);
+    g_d2s_hscale = MEMF(D2S_VA(0x2511BCu));
     if (s < 0 || !doa2u_stage_ground(s)) {
         walls_restore();
         d2s_fx_water_disown();
@@ -1965,8 +2013,8 @@ int d2s_stage_lights(void)
  * (DOA3's Ly, the volume's depth axis 0x587EB0, kept), none where DOA2U has
  * none. Returns the opacity, -1 for DOA3's own stages. */
 #define X_SHADOW_ROWS 0x6E29E8u
-#define A_SHADOW_ALPHA 0x587E68u
-#define A_SHADOW_LIGHT 0x587E7Cu
+#define A_SHADOW_ALPHA D2S_VA(0x587E68u)
+#define A_SHADOW_LIGHT D2S_VA(0x587E7Cu)
 /* 2026-12-24: DOA2U's 0x622F0(on, frames, 0) fades the fighters' shadows
  * (0x854DA8, read by CheckFighterShadowFade 0x62520) in some places of a
  * stage: the stage steps the fade and says how strong they are now. */
@@ -2020,7 +2068,7 @@ int d2s_shadow(void)
 /* DOA3's active light descs (0x9B3048, 4 of 0x58 bytes), applied
  * (ApplyActiveLight 0xBBF20, CommitLights 0x180060): what DOA2U's stage code
  * does to ActiveLightDescs (0xDF44A0) and ApplyActiveLight / CommitLights. */
-#define A_LIGHT_DESCS 0x9B3048u
+#define A_LIGHT_DESCS D2S_VA(0x9B3048u)
 void d2s_apply_lights(const uint32_t *src, int full)
 {
     uint32_t i;
@@ -2035,13 +2083,13 @@ void d2s_apply_lights(const uint32_t *src, int full)
  * (0x180300, which returns for it). */
 void d2s_apply_fog(const uint32_t *f)
 {
-    MEM32(0xA49780) = f[0];
-    MEM32(0xA49788) = f[2];
-    MEM32(0xA4978C) = f[3];
-    MEM32(0xA49790) = f[4];
-    MEM32(0xA49794) = f[5];
-    MEM32(0xA49798) = f[6];
-    MEM32(0xA4979C) = f[7];
+    MEM32(D2S_VA(0xA49780)) = f[0];
+    MEM32(D2S_VA(0xA49788)) = f[2];
+    MEM32(D2S_VA(0xA4978C)) = f[3];
+    MEM32(D2S_VA(0xA49790)) = f[4];
+    MEM32(D2S_VA(0xA49794)) = f[5];
+    MEM32(D2S_VA(0xA49798)) = f[6];
+    MEM32(D2S_VA(0xA4979C)) = f[7];
     /* rollback.494: the return address pushed, as every guest call takes
      * it. Without it ApplyFog's RET popped 4 bytes never pushed: the guest
      * stack crept up 4 bytes a call (the Aquarium's three fog changes a
@@ -2071,7 +2119,7 @@ int d2s_stage_fog(void)
 {
     int s = d2s_current();
     const uint32_t *f;
-    if (s < 0 || (MEM8(0x598E80) == 3 && MEM8(0x5B1E40)) || MEM8(0xC591BC) || (d2s_dbg() & 0x400u)) return 0;
+    if (s < 0 || (MEM8(D2S_VA(0x598E80)) == 3 && MEM8(D2S_VA(0x5B1E40))) || MEM8(D2S_VA(0xC591BC)) || (d2s_dbg() & 0x400u)) return 0;
     if (s == s_fog_ovr_stage && (s_fog_ovr_frame == d2s_live_frames || s_fog_ovr_frame + 1u == d2s_live_frames)) { d2s_apply_fog(s_fog_ovr); return 1; }
     {   D2SCrumb c = crumb(s, "fog");
         f = k_g[s].fog ? k_g[s].fog() : NULL;
@@ -2100,16 +2148,16 @@ int d2s_stage_fog(void)
  * 0x59CFEE equal to 0x9B26D4 / 0x9B26D6). */
 static int d2s_win_pose_lights(void)
 {
-    uint8_t w = MEM8(0x5A25FEu);
-    if (MEM8(0x596A37u) != 4 || w > 1) return 0;
-    if (MEM8(0x596490u)) return 1;
-    if (MEM8(0x59CF8Bu) == 0x0D && MEM8(0x9B2884u) == 1 && MEM16(0x59CF86u) == MEM16(0x9B26D4u)) return 1;
-    if (MEM8(0x59CFF3u) == 0x0D && MEM8(0x9B2885u) == 1 && MEM16(0x59CFEEu) == MEM16(0x9B26D6u)) return 1;
+    uint8_t w = MEM8(D2S_VA(0x5A25FEu));
+    if (MEM8(D2S_VA(0x596A37u)) != 4 || w > 1) return 0;
+    if (MEM8(D2S_VA(0x596490u))) return 1;
+    if (MEM8(D2S_VA(0x59CF8Bu)) == 0x0D && MEM8(D2S_VA(0x9B2884u)) == 1 && MEM16(D2S_VA(0x59CF86u)) == MEM16(D2S_VA(0x9B26D4u))) return 1;
+    if (MEM8(D2S_VA(0x59CFF3u)) == 0x0D && MEM8(D2S_VA(0x9B2885u)) == 1 && MEM16(D2S_VA(0x59CFEEu)) == MEM16(D2S_VA(0x9B26D6u))) return 1;
     return 0;
 }
 #define FL_PROXY 0x36u
-#define FL_FIGHT(id) (0x2BF0E8u + ((id) - 0x32u) * 0x140u)
-#define FL_CLOSE(id) (0x2C13E8u + ((id) - 0x32u) * 0x140u)
+#define FL_FIGHT(id) (D2S_VA(0x2BF0E8u) + ((id) - 0x32u) * 0x140u)
+#define FL_CLOSE(id) (D2S_VA(0x2C13E8u) + ((id) - 0x32u) * 0x140u)
 static uint8_t s_fl_saved[2][0x140];
 static int s_fl_on = -1;
 void d2s_fighter_lights_enter(void)
@@ -2138,7 +2186,7 @@ void d2s_fighter_lights_enter(void)
             if (s_last != w) {
                 s_last = w;
                 fprintf(stderr, "[%s] fighter lights: DOA2U's %s set (DOA3's close-up selector 0x%02X)\n",
-                        tag(s), w ? "win-pose" : "fight", MEM8(0xC59860u));
+                        tag(s), w ? "win-pose" : "fight", MEM8(D2S_VA(0xC59860u)));
                 fflush(stderr);
             }
         }
@@ -2292,8 +2340,8 @@ void d2s_set_rs(uint32_t state, uint32_t v) { ecx = state; edx = v; PUSH32(esp, 
 void d2s_set_stencil_enable(uint32_t on) { PUSH32(esp, on); PUSH32(esp, 0); sub_001DECE0(); }   /* stdcall */
 void d2s_set_blend(uint32_t src, uint32_t dst)
 {
-    d2s_set_rs(0x40344, src); MEM32(0x1EB068) = src;
-    d2s_set_rs(0x40348, dst); MEM32(0x1EB06C) = dst;
+    d2s_set_rs(0x40344, src); MEM32(D2S_VA(0x1EB068)) = src;
+    d2s_set_rs(0x40348, dst); MEM32(D2S_VA(0x1EB06C)) = dst;
 }
 
 /* ── point sprites ─────────────────────────────────────────────────────
@@ -2316,46 +2364,46 @@ void d2s_points_begin(const D2SPoints *p)
     PUSH32(esp, m); PUSH32(esp, 6); PUSH32(esp, 0); sub_001DC3F0();
     d3_set_texture(0, 0);
     PUSH32(esp, 0x42); PUSH32(esp, 0); sub_001E0310();
-    d2s_set_rs(0x40344, p->src); MEM32(0x1EB068) = p->src;
-    d2s_set_rs(0x40348, p->dst); MEM32(0x1EB06C) = p->dst;
+    d2s_set_rs(0x40344, p->src); MEM32(D2S_VA(0x1EB068)) = p->src;
+    d2s_set_rs(0x40348, p->dst); MEM32(D2S_VA(0x1EB06C)) = p->dst;
     d2s_set_rs(0x40304, 1);
-    MEM32(0x1EAD68) |= 0x3200u; MEM32(0x1EB05C) = 1; MEM32(0x1EB0E0) = 0; MEM32(0x1EB0B8) = 0;
+    MEM32(D2S_VA(0x1EAD68)) |= 0x3200u; MEM32(D2S_VA(0x1EB05C)) = 1; MEM32(D2S_VA(0x1EB0E0)) = 0; MEM32(D2S_VA(0x1EB0B8)) = 0;
     d2s_set_rs(0x4035C, 0);
-    MEM32(0x1EAD68) |= 0xC00u; MEM32(0x1EB070) = 0;
-    MEM32(0x1EAF20) = 2; MEM32(0x1EAF28) = p->tex_colour ? 2u : 0u; MEM32(0x1EAF30) = 4;
-    MEM32(0x1EAF38) = 2; MEM32(0x1EAF3C) = 0; MEM32(0x1EAF44) = 0;
+    MEM32(D2S_VA(0x1EAD68)) |= 0xC00u; MEM32(D2S_VA(0x1EB070)) = 0;
+    MEM32(D2S_VA(0x1EAF20)) = 2; MEM32(D2S_VA(0x1EAF28)) = p->tex_colour ? 2u : 0u; MEM32(D2S_VA(0x1EAF30)) = 4;
+    MEM32(D2S_VA(0x1EAF38)) = 2; MEM32(D2S_VA(0x1EAF3C)) = 0; MEM32(D2S_VA(0x1EAF44)) = 0;
     PUSH32(esp, 0); PUSH32(esp, 3); PUSH32(esp, 0); sub_001DE5E0();
     PUSH32(esp, 0); sub_0017D530();
     d3_light(0, 0);
-    MEM32(0x1EAD68) |= 0x900u;
-    MEM32(0x1EB120) = 1; MEM32(0x1EB124) = 1;
-    MEMF(0x1EB118) = p->size; MEMF(0x1EB11C) = p->min; MEMF(0x1EB134) = p->max;
-    MEMF(0x1EB128) = p->a; MEMF(0x1EB12C) = p->b; MEMF(0x1EB130) = p->c;
+    MEM32(D2S_VA(0x1EAD68)) |= 0x900u;
+    MEM32(D2S_VA(0x1EB120)) = 1; MEM32(D2S_VA(0x1EB124)) = 1;
+    MEMF(D2S_VA(0x1EB118)) = p->size; MEMF(D2S_VA(0x1EB11C)) = p->min; MEMF(D2S_VA(0x1EB134)) = p->max;
+    MEMF(D2S_VA(0x1EB128)) = p->a; MEMF(D2S_VA(0x1EB12C)) = p->b; MEMF(D2S_VA(0x1EB130)) = p->c;
 }
 void d2s_points_draw(uint32_t tex, uint32_t data, uint32_t n)
 {
     if (!n || !data) return;
     d3_set_texture(3, tex);
-    MEM32(0x1EAD68) |= 0x900u;
+    MEM32(D2S_VA(0x1EAD68)) |= 0x900u;
     PUSH32(esp, 0x10); PUSH32(esp, data); PUSH32(esp, n); PUSH32(esp, 1); PUSH32(esp, 0); sub_001DF490();
 }
-void d2s_points_size(float size) { MEMF(0x1EB118) = size; MEM32(0x1EAD68) |= 0x900u; }
+void d2s_points_size(float size) { MEMF(D2S_VA(0x1EB118)) = size; MEM32(D2S_VA(0x1EAD68)) |= 0x900u; }
 void d2s_points_end(void)
 {
-    MEM32(0x1EB120) = 0; MEM32(0x1EAD68) |= 0x900u; MEM32(0x1EB124) = 0;
+    MEM32(D2S_VA(0x1EB120)) = 0; MEM32(D2S_VA(0x1EAD68)) |= 0x900u; MEM32(D2S_VA(0x1EB124)) = 0;
     d3_set_texture(3, 0);
-    MEM32(0x1EAD68) |= 0x800u; MEM32(0x1EAF20) = 1; MEM32(0x1EAF30) = 1;
+    MEM32(D2S_VA(0x1EAD68)) |= 0x800u; MEM32(D2S_VA(0x1EAF20)) = 1; MEM32(D2S_VA(0x1EAF30)) = 1;
     d3_light(0, 1);
-    d2s_set_rs(0x4035C, 1); MEM32(0x1EB070) = 1;
-    d2s_set_rs(0x40304, 0); MEM32(0x1EB05C) = 0;
+    d2s_set_rs(0x4035C, 1); MEM32(D2S_VA(0x1EB070)) = 1;
+    d2s_set_rs(0x40304, 0); MEM32(D2S_VA(0x1EB05C)) = 0;
     d2s_set_blend(0x302, 0x303);
-    MEM32(0x1EAD68) |= 0x3200u; MEM32(0x1EB0E0) = 1; MEM32(0x1EB0B8) = 1;
+    MEM32(D2S_VA(0x1EAD68)) |= 0x3200u; MEM32(D2S_VA(0x1EB0E0)) = 1; MEM32(D2S_VA(0x1EB0B8)) = 1;
 }
 /* DOA2U's point scale: (0.62 / fov) by the screen's lines over 720 (1 at
  * DOA2U's 720-line mode); DOA3's fov is 0x598B1C */
 float d2s_point_scale(void)
 {
-    float fov = MEMF(0x598B1Cu);
+    float fov = MEMF(D2S_VA(0x598B1Cu));
     return fov > 0.01f ? 0.62f / fov : 1.0f;
 }
 
@@ -2516,7 +2564,7 @@ uint32_t d2s_efc_obj(unsigned k)
 #define MAT_NEXT(m)  ((m) + MEM32((m) + 4u) * 4u)
 static int s_xfx_cur = -1;
 static void draw_now_obj(uint32_t o, float a);
-static int added_before_hair(void) { return MEM32(0x1EB06C) == 1u && s_xfx_cur <= 1; }   /* DESTBLEND ONE; no hook, 0 or 1 */
+static int added_before_hair(void) { return MEM32(D2S_VA(0x1EB06C)) == 1u && s_xfx_cur <= 1; }   /* DESTBLEND ONE; no hook, 0 or 1 */
 static void added_log(uint32_t o)   /* the object's address (each once) */
 {
     static uint32_t s_seen[64]; static unsigned s_n;
@@ -2584,8 +2632,8 @@ static void draw_now_obj(uint32_t o, float a)
  * and it would not be drawn; DOA3's own hook functions never queue. (A
  * hang in the flush's stage-list walk, Koku An 2026-12-10, was the mirror
  * pass's: d2s_mirror_fighters.) */
-#define A_LAST_LIST     0xAD8A78u
-#define A_LAST_LIST_END 0xB58A78u   /* where DrawStageObject 0x17DD20 appends */
+#define A_LAST_LIST     D2S_VA(0xAD8A78u)
+#define A_LAST_LIST_END D2S_VA(0xB58A78u)   /* where DrawStageObject 0x17DD20 appends */
 static int last_list_ours(void)   /* not redirected by a stage's own list */
 {
     uint32_t e = MEM32(A_LAST_LIST_END);
@@ -2630,13 +2678,13 @@ static int obj_blended(uint32_t o)   /* a material that is not drawn there and t
     for (m = MAT_FIRST(o); MEM32(m) != 0 && MEM32(m + 4u) && n < 64; m = MAT_NEXT(m), n++) if (MEM16(m + 8u)) return 1;
     return 0;
 }
-#define A_STAGE_LIST     0xB58A88u
-#define A_STAGE_LIST_END 0xC58A90u   /* the list ends below 0xC58A88 */
+#define A_STAGE_LIST     D2S_VA(0xB58A88u)
+#define A_STAGE_LIST_END D2S_VA(0xC58A90u)   /* the list ends below 0xC58A88 */
 static void draw_first(uint32_t o, float a)
 {
     uint32_t m, end = MEM32(A_STAGE_LIST_END), last = MEM32(A_LAST_LIST_END), changed[64];
     int n = 0, i;
-    if (end < A_STAGE_LIST || end + 0x2000u > 0xC58A88u) { draw_now_obj(o, a); return; }   /* no room */
+    if (end < A_STAGE_LIST || end + 0x2000u > D2S_VA(0xC58A88u)) { draw_now_obj(o, a); return; }   /* no room */
     added_mark_queued(o);
     for (m = MAT_FIRST(o); MEM32(m) != 0 && MEM32(m + 4u) && n < 64; m = MAT_NEXT(m))
         if (MEM16(m + 8u) == 2u) { MEM16(m + 8u) = 1u; changed[n++] = m; }
@@ -2654,10 +2702,10 @@ void d2s_draw_ex_obj(uint32_t o, uint32_t flags, float a)
     if (!o || !(a > 0.0f)) return;
     if (a > 1.0f) a = 1.0f;
     if (!last_list_ours() || (d2s_dbg() & D2S_DBG_LATE)) {
-        if (row == 7u && a >= 1.0f && !(MEM32(0x1EB06C) == 1u)) { d2s_w_apply(); d2s_draw_stage_object(o); }
+        if (row == 7u && a >= 1.0f && !(MEM32(D2S_VA(0x1EB06C)) == 1u)) { d2s_w_apply(); d2s_draw_stage_object(o); }
         else draw_last(o, a);
     } else if (s_xfx_cur >= 0) draw_now_obj(o, a);
-    else if (s_draw_slot >= 0 && row == 7u && a >= 1.0f && MEM32(0x1EB06C) != 1u && (s_draw_slot < 2 || !obj_blended(o))) {
+    else if (s_draw_slot >= 0 && row == 7u && a >= 1.0f && MEM32(D2S_VA(0x1EB06C)) != 1u && (s_draw_slot < 2 || !obj_blended(o))) {
         d2s_w_apply(); d2s_draw_stage_object(o);   /* a full part, not additive: with the stage (its own materials' lists) */
     }
     else if (s_draw_slot >= 2 || row == 4u) draw_last(o, a);
@@ -2691,15 +2739,15 @@ void d2s_draw_fallback(void)
  * 0x596AD8), the target (0x5A26C4, 0x591F58, 0x5964F4), the view and
  * projection it hands D3D (0x598B30, 0x5A2680; its world, 0x5964B0, is
  * the identity) and cos(fov / 2) (0x596A4C, 2U's 0x87D228). */
-#define A_EYE_X   0x59C5B4u
-#define A_EYE_Y   0x5A27BCu
-#define A_EYE_Z   0x596AD8u
-#define A_TGT_X   0x5A26C4u
-#define A_TGT_Y   0x591F58u
-#define A_TGT_Z   0x5964F4u
-#define A_VIEW    0x598B30u
-#define A_PROJ    0x5A2680u
-#define A_COS_HALF_FOV 0x596A4Cu
+#define A_EYE_X   D2S_VA(0x59C5B4u)
+#define A_EYE_Y   D2S_VA(0x5A27BCu)
+#define A_EYE_Z   D2S_VA(0x596AD8u)
+#define A_TGT_X   D2S_VA(0x5A26C4u)
+#define A_TGT_Y   D2S_VA(0x591F58u)
+#define A_TGT_Z   D2S_VA(0x5964F4u)
+#define A_VIEW    D2S_VA(0x598B30u)
+#define A_PROJ    D2S_VA(0x5A2680u)
+#define A_COS_HALF_FOV D2S_VA(0x596A4Cu)
 float d2s_eye[3], d2s_target[3];
 uint32_t d2s_yaw, d2s_pitch, d2s_roll;
 /* 2026-12-12: DOA2U's full-screen flash quads (BuildCameraFacingQuadMatrix
@@ -2806,8 +2854,8 @@ void d2s_camera_update(void)
     }
     {   /* rollback.487: the roll, the active camera's +0x34 (radians; DOA2U's
          * camera roll, which the scripted shots set in degrees) */
-        int slot = (int8_t)MEM8(0x4E023Eu);
-        float r = slot >= 0 && slot < 8 ? MEMF(0x4DAE90u + 0xC80u * (uint32_t)slot + 0x34u) : 0.0f;
+        int slot = (int8_t)MEM8(D2S_VA(0x4E023Eu));
+        float r = slot >= 0 && slot < 8 ? MEMF(D2S_VA(0x4DAE90u) + 0xC80u * (uint32_t)slot + 0x34u) : 0.0f;
         d2s_roll = r == r && r > -100.0f && r < 100.0f ? (uint32_t)(int32_t)(r * (65536.0f / 6.2831853f)) & 0xFFFFu : 0u;
     }
 }
@@ -2935,7 +2983,7 @@ int d2s_occluder_clear_fighters(uint32_t occ, const D2SMat *m, const float fp[2]
 /* DOA3's bones are the skeleton matrices its shadow pass reads (0x51330):
  * 0x590850 + 0x5C0 a fighter, 0x40 a bone, the position in the last row; a
  * fighter is shown while byte +0x52 of its Player record is set. */
-#define A_SKELETONS 0x590850u
+#define A_SKELETONS D2S_VA(0x590850u)
 #define SKEL_STRIDE 0x5C0u
 int d2s_fighter_shown(int f) { return (unsigned)f < 2u && MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x52u) != 0; }
 void d2s_bone_pos(int f, int b, float *o)
@@ -2998,15 +3046,15 @@ float d2s_ground_height(float x, float z)
 #define SE_EMS            192
 #define SE_SCRIPT_DW      256
 #define SE_USE_VAR        0x7FFFFFFF   /* an argument that means the record's variable */
-#define A_SE_OFF          0x596AA5u    /* SEs suppressed (replays) */
-#define A_CHANNELS        0x7FD3C8u    /* DOA3's 40 SE channels, 0x60 bytes */
+#define A_SE_OFF          D2S_VA(0x596AA5u)    /* SEs suppressed (replays) */
+#define A_CHANNELS        D2S_VA(0x7FD3C8u)    /* DOA3's 40 SE channels, 0x60 bytes */
 #define CHANNELS          40u
-#define A_BANK_KEYS       0x7FE2D4u    /* the 7 bank slots' keys */
-#define A_BANK_DATA       0x2D3E7Cu    /* the 7 bank slots' data */
-#define A_SE_MASTER       0x2D3EA0u    /* int, 100: the master for ids >= 0x3000 */
-#define A_3D_MIN_DIST     0x946300u    /* float: the next 3D SE's min distance (DOA3 resets it to 12) */
-#define A_MENU_STATE      0x5A262Au
-#define A_SCENE           0x598E80u
+#define A_BANK_KEYS       D2S_VA(0x7FE2D4u)    /* the 7 bank slots' keys */
+#define A_BANK_DATA       D2S_VA(0x2D3E7Cu)    /* the 7 bank slots' data */
+#define A_SE_MASTER       D2S_VA(0x2D3EA0u)    /* int, 100: the master for ids >= 0x3000 */
+#define A_3D_MIN_DIST     D2S_VA(0x946300u)    /* float: the next 3D SE's min distance (DOA3 resets it to 12) */
+#define A_MENU_STATE      D2S_VA(0x5A262Au)
+#define A_SCENE           D2S_VA(0x598E80u)
 
 typedef struct {
     float pos[4];        /* +0x00 */
@@ -3530,13 +3578,13 @@ static void se_frame(int st, int live)
  * plays nothing on DOA3's default surface, nor here. The guards are
  * PlayCharacterSE's (0x8EE60) but its voice cooldown, which DOA2U never
  * applies to footsteps. */
-#define A_SE_MUTE_A     0x5CC78Cu
-#define A_SE_MUTE_B     0x5CC764u
-#define A_JANN_IDLE     0x5C93AAu
-#define A_JANN_IDLE_OFF 0x5C9466u
-#define A_GENRA_SIDE    0x5A25FEu
-#define A_GAME_TYPE     0x596A37u   /* 2 Story */
-#define A_SE_REPLAY_ONLY 0x5C931Cu
+#define A_SE_MUTE_A     D2S_VA(0x5CC78Cu)
+#define A_SE_MUTE_B     D2S_VA(0x5CC764u)
+#define A_JANN_IDLE     D2S_VA(0x5C93AAu)
+#define A_JANN_IDLE_OFF D2S_VA(0x5C9466u)
+#define A_GENRA_SIDE    D2S_VA(0x5A25FEu)
+#define A_GAME_TYPE     D2S_VA(0x596A37u)   /* 2 Story */
+#define A_SE_REPLAY_ONLY D2S_VA(0x5C931Cu)
 /* A stage SE played as a fighter's (PlayCharacterSE 0x8EE60 without its
  * voice cooldown): its guards, the sound (0xA56E0) and the replay's record
  * (0x9AE80). The guest registers are kept. */
@@ -3618,10 +3666,10 @@ void d2s_body_fall(uint32_t f)
 /* DrawCurrentStage (0xE8590, EAX the stage work): its prologue, the stage's
  * own update and draw, its epilogue (0xBD6D0, a tail jump in the original). */
 /* ── rollback.486: the shared hooks ───────────────────────────────────── */
-#define A_PHASE      0x596A37u   /* round phase: 1 fight, 2 KO, 3 the KO replay */
-#define A_REC_NOW    0x5CD560u   /* the record being written (0x5CD300: the scratch one) */
-#define A_REC_PLAY   0x5CD558u   /* the record being played */
-#define A_WALL_THROW 0x9B2898u   /* byte a fighter: the wall-throw splat trigger */
+#define A_PHASE      D2S_VA(0x596A37u)   /* round phase: 1 fight, 2 KO, 3 the KO replay */
+#define A_REC_NOW    D2S_VA(0x5CD560u)   /* the record being written (0x5CD300: the scratch one) */
+#define A_REC_PLAY   D2S_VA(0x5CD558u)   /* the record being played */
+#define A_WALL_THROW D2S_VA(0x9B2898u)   /* byte a fighter: the wall-throw splat trigger */
 int d2s_replay(void) { return MEM8(A_PHASE) == 3; }
 int d2s_live_fight(void) { return MEM8(A_SCENE) == 1 && !d2s_replay(); }
 
@@ -3638,8 +3686,8 @@ int d2s_live_fight(void) { return MEM8(A_SCENE) == 1 && !d2s_replay(); }
  * those 11 and its read pointer (0x5CC77C + 4f, the AnimDef from DOA3's
  * common table 0x5A0CE4 + 8) is past that 0x1F(1): byte offset `at` (the
  * pointer after it) to `end` (the 0xFFFF). +0x62 when it is set. */
-#define A_ANIMDEF_PTR  0x5CC77Cu
-#define A_ANIMDEF_CM   0x5A0CE4u
+#define A_ANIMDEF_PTR  D2S_VA(0x5CC77Cu)
+#define A_ANIMDEF_CM   D2S_VA(0x5A0CE4u)
 static const struct { uint16_t id, at, end; } k_slam4[] = {
     { 0x2026, 38, 74 }, { 0x2047, 58, 82 }, { 0x2048, 54, 78 }, { 0x2077, 26, 54 },
     { 0x2087, 30, 34 }, { 0x208A, 30, 34 }, { 0x2128, 30, 34 }, { 0x2129, 30, 34 },
@@ -3735,7 +3783,7 @@ void d2s_replay_save(void)
     int s = d2s_current();
     uint32_t r = MEM32(A_REC_NOW), h;
     uint8_t sc = MEM8(A_SCENE), ph = MEM8(A_PHASE);
-    if (s < 0 || !r || r == 0x5CD300u || sc == 0 || sc == 2 || ph > 2) return;
+    if (s < 0 || !r || r == D2S_VA(0x5CD300u) || sc == 0 || sc == 2 || ph > 2) return;
     h = (r / 0x250u) % RP_SLOTS;
     s_rp[h].at = r;
     s_rp[h].area = (int8_t)s_area[s];
@@ -3780,7 +3828,7 @@ void d2s_replay_load(void)
     if (d2s_test()) {   /* testing: the played record, twice a second */
         static unsigned s_n;
         if (s_n++ % 30u == 0)
-            fprintf(stderr, "[%s] replay: record %08X (pos %.1f) %s, area %d\n", tag(s), r, MEMF(0x5A2630u),
+            fprintf(stderr, "[%s] replay: record %08X (pos %.1f) %s, area %d\n", tag(s), r, MEMF(D2S_VA(0x5A2630u)),
                     s_rp[h].at != r ? "not kept" : s_rp[h].stage != s ? "another stage's" : "kept", s_rp[h].at == r ? s_rp[h].area : -1);
     }
     if (s_rp[h].at != r || s_rp[h].stage != s) return;
@@ -3848,7 +3896,7 @@ void d2s_states_check(void)
     if (s_here == 12 && p->seen) {
         for (i = 0; i < n; i++) {
             a = SW_LO + i * 4u;
-            if (p->vary[i] || p->m[i] == g[i] || (a >= 0xAD8A78u && a < 0xC58A94u)) { run = 0; continue; }
+            if (p->vary[i] || p->m[i] == g[i] || (a >= D2S_VA(0xAD8A78u) && a < D2S_VA(0xC58A94u))) { run = 0; continue; }
             k++;
             if (run++ < 4) fprintf(stderr, "[STATES] stage 0x%02X back after 0x%02X: memory %06X %08X, was %08X\n", id, (unsigned)s_prev & 0xFFu, a, g[i], p->m[i]);
         }
@@ -3869,14 +3917,14 @@ int d2s_draw_current(void)
     eax = work;
     PUSH32(esp, 0); sub_000E8500();
     edx = 0x302; ecx = 0x40344; PUSH32(esp, 0); sub_001DDEB0();       /* SRCBLEND */
-    MEM32(0x1EB068) = 0x302;
+    MEM32(D2S_VA(0x1EB068)) = 0x302;
     edx = 0x303; ecx = 0x40348; PUSH32(esp, 0); sub_001DDEB0();       /* DESTBLEND */
-    MEM32(0x1EB06C) = 0x303;
+    MEM32(D2S_VA(0x1EB06C)) = 0x303;
     d2s_set_matrix(A_WORLD_MATRIX);
     PUSH32(esp, 0); sub_000BD5B0();
     /* g_adwStageDrawParams (0x2999F8) ends at 0x4D: the imported stages
      * take the pair most stages have */
-    MEM32(0x596AC4) = 0x1800; MEM32(0x5964A4) = 0x1E00;
+    MEM32(D2S_VA(0x596AC4)) = 0x1800; MEM32(D2S_VA(0x5964A4)) = 0x1E00;
     ecx = slot; edx = 0x1800; eax = 0x1E00;
     PUSH32(esp, 0); sub_0017B0B0();
     /* the stage's animation moves on once a live frame (2U: not while
@@ -3927,9 +3975,9 @@ int d2s_draw_current(void)
  * game exits, so a test run ends by itself. The test stage is
  * DOA3_YOZTEST_STAGE (hex DOA3 id; default Yozakura's; 0 the Story's own,
  * for a reference run). */
-#define A_GAME_MODE      0x5A2858u   /* CurrentGameMode: 0 attract, 1 menu, 2 Story */
-#define A_MODE_ITEM      0x9B7B98u   /* Mode Select: the highlighted item's id */
-#define A_MODE_POS       0x9B7C82u   /* Mode Select: the carousel position */
+/* A_GAME_MODE defined near top of file */
+#define A_MODE_ITEM      D2S_VA(0x9B7B98u)   /* Mode Select: the highlighted item's id */
+#define A_MODE_POS       D2S_VA(0x9B7C82u)   /* Mode Select: the carousel position */
 extern volatile unsigned short g_autopad_buttons;
 extern volatile unsigned char g_autopad_analog;
 /* DOA3_YOZTEST_MODE=7 (testing): the autopilot picks Sparring instead of
@@ -3942,7 +3990,7 @@ extern volatile unsigned char g_autopad_analog;
  * rollback.491: DOA3_YOZTEST_MODE=8 the same, then picks it (A) and fights
  * there: the fight runs on the reel's load (no load of its own), the path a
  * player takes; the fight's screenshots as Story's. */
-#define A_STAGE_CURSOR   0x9B7BAAu
+#define A_STAGE_CURSOR   D2S_VA(0x9B7BAAu)
 static int s_sel_open;     /* frame the Stage Select opened, 0 = not yet */
 static unsigned s_test_loaded_at;   /* frame the test stage loaded there */
 static unsigned s_any_loaded_at;    /* frame any stage last loaded there (DOA3_YOZTEST_LOADSHOTS) */
@@ -4082,8 +4130,8 @@ void d2s_test_fight_list(void)
     }
     {   /* DOA3_YOZTEST_OPP=n: Story's opponents (0x59D04C, a character a fight), first costume (0x5B1454) */
         const char *v = getenv("DOA3_YOZTEST_OPP");
-        if (v && *v && MEM8(0x59D04Cu) != 0xFFu)
-            for (k = 0; k < STORY_FIGHTS && MEM8(0x59D04Cu + k) != 0xFFu; k++) { MEM8(0x59D04Cu + k) = (uint8_t)atoi(v); MEM8(0x5B1454u + k) = 0; }
+        if (v && *v && MEM8(D2S_VA(0x59D04Cu)) != 0xFFu)
+            for (k = 0; k < STORY_FIGHTS && MEM8(D2S_VA(0x59D04Cu) + k) != 0xFFu; k++) { MEM8(D2S_VA(0x59D04Cu) + k) = (uint8_t)atoi(v); MEM8(D2S_VA(0x5B1454u) + k) = 0; }
     }
 }
 unsigned short d2s_test_buttons;   /* testing: P1's pad in a fight (stage tests) */
@@ -4114,7 +4162,7 @@ static void autopilot(int drawn)
         static int s_ko = -1;
         static unsigned s_t;
         if (s_ko < 0) { const char *v = getenv("DOA3_YOZTEST_KO"); s_ko = v && *v ? atoi(v) : 0; }
-        if (s_ko && mode == 2 && (drawn || MEM8(0x598E80u) != 0)) {
+        if (s_ko && mode == 2 && (drawn || MEM8(D2S_VA(0x598E80u)) != 0)) {
             s_t++;
             if (d2s_live_fight()) {
                 if ((int16_t)MEM16(D2S_PLAYERS + 0x68u + 0x20u) > 1) MEM16(D2S_PLAYERS + 0x68u + 0x20u) = 1;
@@ -4241,7 +4289,7 @@ static void xfx_install(void)   /* after it */
             fprintf(stderr, "[DOA2U STAGES] extra effects: no trampoline for DOA3's hook 0x%06X; run after the last list\n", k_xfx_hook[h]);
             return;
         }
-        MEM32(k_xfx_hook[h]) = s_xfx_va[h];   /* as DOA3's stages write them (0xEA7B0) */
+        MEM32(D2S_VA(k_xfx_hook[h])) = s_xfx_va[h];   /* as DOA3's stages write them (0xEA7B0) */
     }
 }
 void d2s_frame(void)
@@ -4274,8 +4322,8 @@ void d2s_frame(void)
                 int s = d2s_current();
                 const D2SStageTables *t = s >= 0 ? d2s_tables(s) : NULL;
                 fprintf(stderr, "[STAGESHOTS] screenshot: stage 0x%02X%s%s, game mode %u, %u frames after the change; fog now (0xA49780) mode %u rgb %.3f %.3f %.3f start %.2f end %.2f",
-                        id, s >= 0 ? " " : "", s >= 0 ? tag(s) : "", mode, s_n - s_at, MEM32(0xA49780),
-                        MEMF(0xA49788), MEMF(0xA4978C), MEMF(0xA49790), MEMF(0xA49794), MEMF(0xA49798));
+                        id, s >= 0 ? " " : "", s >= 0 ? tag(s) : "", mode, s_n - s_at, MEM32(D2S_VA(0xA49780)),
+                        MEMF(D2S_VA(0xA49788)), MEMF(D2S_VA(0xA4978C)), MEMF(D2S_VA(0xA49790)), MEMF(D2S_VA(0xA49794)), MEMF(D2S_VA(0xA49798)));
                 if (t) fprintf(stderr, "; the stage's row rgb %.3f %.3f %.3f start %.2f end %.2f",
                                d2s_u2f(t->fog[2]), d2s_u2f(t->fog[3]), d2s_u2f(t->fog[4]), d2s_u2f(t->fog[5]), d2s_u2f(t->fog[6]));
                 fprintf(stderr, "\n");
@@ -4468,7 +4516,7 @@ int d2s_se_restart(uint32_t rec)
 }
 
 /* The camera */
-#define A_CAM_SLOT 0x4E023Eu   /* the camera slot the game activated (0x4DAE90 + 0xC80 * slot) */
+#define A_CAM_SLOT D2S_VA(0x4E023Eu)   /* the camera slot the game activated (0x4DAE90 + 0xC80 * slot) */
 int d2s_camera_index(void)
 {
     int8_t i = (int8_t)MEM8(A_CAM_SLOT);
@@ -4492,7 +4540,7 @@ int d2s_camera_cut(void)
 }
 
 /* DOA2U's GetStageTimeStep 0x14B2A0 */
-#define A_REPLAY_POS 0x5A2630u   /* float: the KO replay's play position, in frames (ReplayPlayFrame 0x99D00) */
+#define A_REPLAY_POS D2S_VA(0x5A2630u)   /* float: the KO replay's play position, in frames (ReplayPlayFrame 0x99D00) */
 static float s_tstep_pos;
 static int s_tstep_replay;
 float d2s_time_step(void)
@@ -4568,7 +4616,7 @@ static void variant_reload(int s)
     if (!s_ok[s]) return;
     if (!tables_load(s)) fprintf(stderr, "[%s] variant %d: DOA2U's light / fog tables not read\n", tag(s), s_var[s]);
     if (s_se_name[s] && !se_tables_load(s)) fprintf(stderr, "[%s] variant %d: DOA2U's stage SE records not read\n", tag(s), s_var[s]);
-    if (g_i3dl2_rooms != 0x2D3EB8u)
+    if (g_i3dl2_rooms != D2S_VA(0x2D3EB8u))
         for (k = 0; k < 2; k++) {
             uint8_t room[0x30];
             if (read_room(doa2u_xbe_u32(X_STAGE_ROOMS + doa2u_id(s) * 8u + k * 4u), room))
@@ -4580,10 +4628,10 @@ static void variant_reload(int s)
      * 0x7C170, and Stage Select's preview start 0xD30B0, which returns at once
      * for the id its slot holds): without this the new look was never loaded */
     for (k = 0; k < 2; k++)
-        if (MEM8(0x5B20F8u + k * 3u) == (uint8_t)id) MEM8(0x5B20F8u + k * 3u) = 0xFFu;
+        if (MEM8(D2S_VA(0x5B20F8u) + k * 3u) == (uint8_t)id) MEM8(D2S_VA(0x5B20F8u) + k * 3u) = 0xFFu;
     /* FindQueuedAudioBank 0x86A20: the two loaded banks (0x5B208E / 0x5B2090) */
-    if (MEM16(0x5B208Eu) == bank) MEM16(0x5B208Eu) = 0xFFFFu;
-    if (MEM16(0x5B2090u) == bank) MEM16(0x5B2090u) = 0xFFFFu;
+    if (MEM16(D2S_VA(0x5B208Eu)) == bank) MEM16(D2S_VA(0x5B208Eu)) = 0xFFFFu;
+    if (MEM16(D2S_VA(0x5B2090u)) == bank) MEM16(D2S_VA(0x5B2090u)) = 0xFFFFu;
 }
 int d2s_variant_count(int s) { return s >= 0 && s < D2S_COUNT ? s_var_n[s] : 0; }
 static int var_usable(int s, int v)
@@ -4598,7 +4646,7 @@ int d2s_select_stage_at(int pos)
     uint32_t row;
     int s;
     if (pos < 0 || pos >= 0x40) return -2;
-    row = MEM8(0x9B76C4u + (uint32_t)pos);
+    row = MEM8(D2S_VA(0x9B76C4u) + (uint32_t)pos);
     if (row < 0x0Fu) return -2;
     for (s = 0; s < D2S_COUNT; s++) if (s_ok[s] && k_g[s].row == row) return s;
     return -1;
@@ -4641,7 +4689,7 @@ int d2s_select_variant_arrows(int s, unsigned pad_bits)
 int d2s_select_arrow(int pos, int dir)
 {
     int s = d2s_select_stage_at(pos);
-    if (s == -2) return -1;
+    if (s == -2) return pos >= 0x10 ? 0 : -1;
     return s >= 0 && d2s_variant_can_step(s, dir);
 }
 void d2s_select_row_seen(int pos)   /* a DOA3 row highlighted (0xD83B0 on DOA3's rows) */

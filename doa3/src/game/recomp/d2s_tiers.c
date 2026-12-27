@@ -33,15 +33,15 @@
 
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 
-#define A_TIER       0xC59863u
-#define A_TIER_PREV  0xC59864u
-#define A_TIER_DONE  0xC59862u
-#define A_PAUSED     0x5A27A0u
-#define A_FALLING    0x9B26BCu   /* byte a fighter: DOA2U's FallingState FALLING */
-#define A_FALLER     0x59301Cu   /* the transition's faller (DOA2U TransitionState) */
-#define A_AIR_VX     0x5CE7D8u
-#define A_AIR_VZ     0x5CE764u
-#define A_LANDING    0x5CE8CCu   /* {x, ground y, z} 0x10 a fighter (AirTargetPositions) */
+#define A_TIER       D2S_VA(0xC59863u)
+#define A_TIER_PREV  D2S_VA(0xC59864u)
+#define A_TIER_DONE  D2S_VA(0xC59862u)
+#define A_PAUSED     D2S_VA(0x5A27A0u)
+#define A_FALLING    D2S_VA(0x9B26BCu)   /* byte a fighter: DOA2U's FallingState FALLING */
+#define A_FALLER     D2S_VA(0x59301Cu)   /* the transition's faller (DOA2U TransitionState) */
+#define A_AIR_VX     D2S_VA(0x5CE7D8u)
+#define A_AIR_VZ     D2S_VA(0x5CE764u)
+#define A_LANDING    D2S_VA(0x5CE8CCu)   /* {x, ground y, z} 0x10 a fighter (AirTargetPositions) */
 #define X_TRANS_2U   0x6A7E98u   /* DOA2U's TransitionDefinitions: 0xC-byte rows {id, type, -, ExtraInfo *, drop} */
 #define X_SHOTS      0x64A560u   /* DOA2U's scripted transition shots {script, keyframes, stage, TID, fighter} */
 #define EXTRA_SIZE   0x14u
@@ -108,7 +108,7 @@ static void trans_defs_build(void)
         const char *v = getenv("DOA3_D2S_REBASE_TEST");
         if (v && *v && sscanf(v, "%f,%f,%f,%d", &s_rb[0], &s_rb[1], &s_rb[2], &s_rb_rot) >= 3) s_rebase_test = 1;
     }
-    while (n3 < 64 && MEM8(0x21FC58u + n3 * 12u) != 0xFFu) n3++;
+    while (n3 < 64 && MEM8(D2S_VA(0x21FC58u) + n3 * 12u) != 0xFFu) n3++;
     for (s = 0; s < D2S_COUNT; s++) {
         const D2SStageInfo *in = doa2u_stage_info(s);
         uint32_t k;
@@ -145,7 +145,7 @@ static void trans_defs_build(void)
     }
     if (!nimp && !s_rebase_test) return;
     if (!(t = xbox_HeapAllocHigh((n3 + nimp + 1) * 12u, 16))) return;
-    memcpy((void *)XBOX_PTR(t), (const void *)XBOX_PTR(0x21FC58u), n3 * 12u);
+    memcpy((void *)XBOX_PTR(t), (const void *)XBOX_PTR(D2S_VA(0x21FC58u)), n3 * 12u);
     if (s_rebase_test)   /* Lost World 0x36 / 0x40, DOATEC 0x35 / 0x3C: their rows re-based */
         for (i = 0; i < n3; i++) {
             uint32_t r = t + i * 12u, id = MEM8(r), va = MEM32(r + 4);
@@ -178,7 +178,7 @@ void d2s_tiers_boot(void)
         /* DOA3's 0x4E bytes (lower tiers 0xFE, uppers their lower's id, others
          * 0xFF); every other id none (0xFF): ids 0x4E+ read the character
          * table after it until now (0x57 -> 7, 0x58 -> 8: a TST partner) */
-        memcpy((void *)XBOX_PTR(t), (const void *)XBOX_PTR(0x2FF818u), 0x4Eu);
+        memcpy((void *)XBOX_PTR(t), (const void *)XBOX_PTR(D2S_VA(0x2FF818u)), 0x4Eu);
         memset((void *)XBOX_PTR(t + 0x4Eu), 0xFF, 0x100u - 0x4Eu);
         for (s = 0; s < D2S_COUNT; s++) {
             const D2SStageInfo *in = doa2u_stage_info(s);
@@ -248,7 +248,7 @@ static int row_swaps(int s, int a)
 static void faller_xz(uint32_t f, float *x, float *z)
 {
     if (f <= 1) { *x = MEMF(D2S_PLAYERS + f * 0x68u + 4u); *z = MEMF(D2S_PLAYERS + f * 0x68u + 0xCu); }
-    else { *x = MEMF(0x5A26C4u); *z = MEMF(0x5964F4u); }   /* as 0xDBCC0: the camera's target */
+    else { *x = MEMF(D2S_VA(0x5A26C4u)); *z = MEMF(D2S_VA(0x5964F4u)); }   /* as 0xDBCC0: the camera's target */
 }
 static int next_of(int s, uint32_t f, int *tid)
 {
@@ -292,8 +292,8 @@ static void row_put_after(void)   /* after 0xA8510 */
     int f;
     if (!s_put) return;
     s_put = 0;
-    MEMF(0x9B2834u) = s_put_y;
-    for (f = 0; f < 2; f++) MEMF(0x5CE7F0u + (uint32_t)f * 4u) += s_put_y - s_put_dy;   /* StoredGroundHeights */
+    MEMF(D2S_VA(0x9B2834u)) = s_put_y;
+    for (f = 0; f < 2; f++) MEMF(D2S_VA(0x5CE7F0u) + (uint32_t)f * 4u) += s_put_y - s_put_dy;   /* StoredGroundHeights */
 }
 static void s_fc_stop(void);
 static unsigned s_fall_no;     /* transitions so far (a fall camera shot, an anchor and a throw's move belong to one) */
@@ -436,7 +436,7 @@ void d2s_landing_pre(void)
         for (i = 0; i < 3; i++) { s_lp.pos[f][i] = MEMF(q + 4u + i * 4u); s_lp.land[f][i] = MEMF(A_LANDING + f * 0x10u + i * 4u); }
         s_lp.vx[f] = MEMF(A_AIR_VX + f * 4u); s_lp.vz[f] = MEMF(A_AIR_VZ + f * 4u);
         s_lp.rot[f] = MEM32(q + P_ROT); s_lp.rot_t[f] = MEM32(q + P_ROT_TARGET);
-        s_lp.nomove[f] = MEM8(0x9B2544u + f);
+        s_lp.nomove[f] = MEM8(D2S_VA(0x9B2544u) + f);
     }
 }
 static void landing_undo(void)
@@ -447,7 +447,7 @@ static void landing_undo(void)
         for (i = 0; i < 3; i++) { MEMF(q + 4u + i * 4u) = s_lp.pos[f][i]; MEMF(A_LANDING + f * 0x10u + i * 4u) = s_lp.land[f][i]; }
         MEMF(A_AIR_VX + f * 4u) = s_lp.vx[f]; MEMF(A_AIR_VZ + f * 4u) = s_lp.vz[f];
         MEM32(q + P_ROT) = s_lp.rot[f]; MEM32(q + P_ROT_TARGET) = s_lp.rot_t[f];
-        MEM8(0x9B2544u + f) = s_lp.nomove[f];
+        MEM8(D2S_VA(0x9B2544u) + f) = s_lp.nomove[f];
     }
 }
 /* 0xAB770 (EAX the distance's place, ECX the angle's; x, z pushed): the wall
@@ -477,8 +477,8 @@ static void landing_off_wall(uint32_t f, float t)
     r = (double)(int32_t)a * 9.58738e-05;
     x -= (float)sin(r) * (d - 1.0f);
     z -= (float)cos(r) * (d - 1.0f);
-    if (MEM8(0x9B2832u) != 0xFFu) {
-        double w = atan2((double)x - MEMF(0x9B26C4u), (double)z - MEMF(0x9B26CCu)) - atan2((double)dx, (double)dz);
+    if (MEM8(D2S_VA(0x9B2832u)) != 0xFFu) {
+        double w = atan2((double)x - MEMF(D2S_VA(0x9B26C4u)), (double)z - MEMF(D2S_VA(0x9B26CCu))) - atan2((double)dx, (double)dz);
         float s = (float)sin(w), k = (float)cos(w), vx = MEMF(A_AIR_VX + f * 4u), vz = MEMF(A_AIR_VZ + f * 4u), dx0 = dx;
         MEMF(A_AIR_VX + f * 4u) = k * vx + s * vz;
         MEMF(A_AIR_VZ + f * 4u) = k * vz - s * vx;
@@ -490,10 +490,10 @@ static void landing_off_wall(uint32_t f, float t)
     if (MEM8(q + 0x50u) == 1u) {
         MEMF(q + 4u) = MEMF(q + 4u) + dx; MEMF(q + 0xCu) = MEMF(q + 0xCu) + dz;
         MEMF(m) = MEMF(m) + dx; MEMF(m + 8u) = MEMF(m + 8u) + dz;
-        MEM8(0x9B2544u + (f ^ 1u)) = 1;
+        MEM8(D2S_VA(0x9B2544u) + (f ^ 1u)) = 1;
     }
     MEMF(p + 4u) = MEMF(p + 4u) + dx; MEMF(p + 0xCu) = MEMF(p + 0xCu) + dz;
-    MEM8(0x9B2544u + f) = 1;
+    MEM8(D2S_VA(0x9B2544u) + f) = 1;
     MEMF(l) = x; MEMF(l + 8u) = z;
     MEMF(l + 4u) = d2s_ground_height(x, z);
     if (d2s_test()) { fprintf(stderr, "[%s] landing: wall at %.2f, moved %.2f %.2f, lands %.2f %.2f %.2f\n", tag(d2s_current()), d, dx, dz, x, MEMF(l + 4u), z); fflush(stderr); }
@@ -554,7 +554,7 @@ void d2s_landing(uint32_t f)
         MEMF(q + 4) = wp[0];
         MEMF(q + 8) = wp[1];
         MEMF(q + 0xC) = wp[2];
-        MEM8(0x9B2544u + f) = 1;   /* DOA2U's NoMove (DOA3's 0xA6F80 / 0xA1F00 set it so) */
+        MEM8(D2S_VA(0x9B2544u) + f) = 1;   /* DOA2U's NoMove (DOA3's 0xA6F80 / 0xA1F00 set it so) */
     }
     if (mode & 2) {
         uint8_t o = MEM8(q + P_ORIENT);
@@ -596,7 +596,7 @@ int d2s_stair_now(void)
  * DOA3's own */
 int d2s_switch_waits(void)
 {
-    int s = d2s_current(), tid, f = (int8_t)MEM8(0x9B243Eu);
+    int s = d2s_current(), tid, f = (int8_t)MEM8(D2S_VA(0x9B243Eu));
     uint8_t st;
     if (s < 0 || !s_t[s] || f < 0 || f > 1) return 0;
     st = MEM8(D2S_PLAYERS + (uint32_t)f * 0x68u + 0x33u);
@@ -656,7 +656,7 @@ int d2s_stair_throw(void) { return d2s_stair_now() && (fall_throw_kind(0, 5u) ||
  * onto the stair has its drop), or a TID the stage names */
 int d2s_immediate_switch(void)
 {
-    int s = d2s_current(), tid, f = (int8_t)MEM8(0x9B243Eu);
+    int s = d2s_current(), tid, f = (int8_t)MEM8(D2S_VA(0x9B243Eu));
     if (s < 0 || !s_t[s] || f < 0 || f > 1) return 0;
     if (next_of(s, (uint32_t)f, &tid) < 0) return 0;
     return d2s_stair_now() || (s_t[s]->immediate_tids >> tid & 1u);
@@ -666,7 +666,7 @@ int d2s_stage_fall_throw_off(void)
     int s = d2s_current(), a;
     if (d2s_test()) {   /* testing: DOA3_D2S_CLIFFTHROW=row makes Hayabusa's throw the stage-fall throw of that row (0x2D3CD8), here at its wall check */
         const char *v = getenv("DOA3_D2S_CLIFFTHROW");
-        uint32_t f, r = 0x2D3CD8u + (v && *v ? (uint32_t)atoi(v) % 4u : 0u) * 0x18u;
+        uint32_t f, r = D2S_VA(0x2D3CD8u) + (v && *v ? (uint32_t)atoi(v) % 4u : 0u) * 0x18u;
         for (f = 0; v && *v && f < 2; f++) {
             uint32_t p = D2S_PLAYERS + f * 0x68u;
             if ((MEM8(p + 0x33u) != ST_THROWING && MEM8(p + 0x33u) != 6u) || MEM8(p + 1u) != MEM8(r)) continue;
@@ -726,22 +726,22 @@ void d2s_jump_anchor_for(uint32_t j)
     if (s_t[s]->jump_anchor) {
         float v[4] = { 0 };
         if (!s_t[s]->jump_anchor((int)j, v)) return;
-        for (i = 0; i < 4; i++) MEMF(0x9B26C4u + (uint32_t)i * 4u) = v[i];
-        MEM8(0x9B2832u) = (uint8_t)j;
+        for (i = 0; i < 4; i++) MEMF(D2S_VA(0x9B26C4u) + (uint32_t)i * 4u) = v[i];
+        MEM8(D2S_VA(0x9B2832u)) = (uint8_t)j;
         if (d2s_test()) { fprintf(stderr, "[%s] jump anchor: fighter %u at %.2f %.2f %.2f -> %.2f %.2f %.2f (tid %d)\n", tag(s), j,
                                   MEMF(D2S_PLAYERS + j * 0x68u + 4u), MEMF(D2S_PLAYERS + j * 0x68u + 8u), MEMF(D2S_PLAYERS + j * 0x68u + 0xCu), v[0], v[1], v[2], tid); fflush(stderr); }
         return;
     }
     n = tid > 0 && tid < D2S_TID_MAX ? s_t[s]->jump_anchors[tid].n : 0;
     if (!n || !(a = (const float *)xb(s_t[s]->jump_anchors[tid].va, n * 16u))) return;
-    if (MEM8(0x9B2832u) != 0xFFu) { x = MEMF(0x9B26C4u); z = MEMF(0x9B26CCu); }
+    if (MEM8(D2S_VA(0x9B2832u)) != 0xFFu) { x = MEMF(D2S_VA(0x9B26C4u)); z = MEMF(D2S_VA(0x9B26CCu)); }
     else { uint32_t p = D2S_PLAYERS + (uint32_t)MEM8(A_FALLER) % 2u * 0x68u; x = MEMF(p + 4); z = MEMF(p + 0xC); }
     for (i = 0; i < (int)n; i++) {
         float dx = a[i * 4] - x, dz = a[i * 4 + 2] - z, d = sqrtf(dx * dx + dz * dz);
         if (d < best) { best = d; k = i; }
     }
-    for (i = 0; i < 4; i++) MEMF(0x9B26C4u + (uint32_t)i * 4u) = a[k * 4 + i];
-    MEM8(0x9B2832u) = (uint8_t)j;
+    for (i = 0; i < 4; i++) MEMF(D2S_VA(0x9B26C4u) + (uint32_t)i * 4u) = a[k * 4 + i];
+    MEM8(D2S_VA(0x9B2832u)) = (uint8_t)j;
 }
 /* DOA2U InitStageTransitionJump 0xF39E0 (0xF3A29..0xF3A53): on Suspension
  * Bridge jumping off the bridge deck (PreviousTransitionID == 0), initial
@@ -1227,14 +1227,14 @@ static void hit_probe(int s, int live)
         if (s_pad < 0) { const char *v = getenv("DOA3_D2S_PAD"); s_pad = v && *v ? (int)strtoul(v, NULL, 16) : 0; }
         if (s_pad && s_fell < 0 && s_put <= 0 && s_t % 150 >= 10 && s_t % 150 < 140) d2s_test_analog = (unsigned char)s_pad;
     }
-    if (s_fell >= 0 || s_t % 30 == 0 || MEM8(D2S_PLAYERS + 0x40u) || MEM8(D2S_PLAYERS + 0xA8u) || MEM8(0x9B2568u) || MEM8(0x9B2569u)) {
+    if (s_fell >= 0 || s_t % 30 == 0 || MEM8(D2S_PLAYERS + 0x40u) || MEM8(D2S_PLAYERS + 0xA8u) || MEM8(D2S_VA(0x9B2568u)) || MEM8(D2S_VA(0x9B2569u))) {
         char line[1024];
         int n = snprintf(line, sizeof line, "[%s] probe %4d: done %u tier %u area %d tid %d faller %u bank %u |", tag(s), s_t,
-                         MEM8(A_TIER_DONE), MEM8(A_TIER), d2s_area(s), s_tid[s], MEM8(A_FALLER), MEM8(0xC59865u));
+                         MEM8(A_TIER_DONE), MEM8(A_TIER), d2s_area(s), s_tid[s], MEM8(A_FALLER), MEM8(D2S_VA(0xC59865u)));
         for (f = 0; f < 2; f++) {
             uint32_t p = D2S_PLAYERS + (uint32_t)f * 0x68u;
             n += snprintf(line + n, sizeof line - (size_t)n, " P%d mv %04X wall %02X hw %u ov %u %6.2f %5.2f %6.2f splat %u st %02X 50:%u 51:%02X fl %u |", f + 1,
-                          MEM16(p + P_MOVE), MEM8(0x9B2894u + (uint32_t)f), MEM8(0x9B2568u + (uint32_t)f), MEM8(0x9B270Cu + (uint32_t)f),
+                          MEM16(p + P_MOVE), MEM8(D2S_VA(0x9B2894u) + (uint32_t)f), MEM8(D2S_VA(0x9B2568u) + (uint32_t)f), MEM8(D2S_VA(0x9B270Cu) + (uint32_t)f),
                           MEMF(p + 4), MEMF(p + 8), MEMF(p + 0xC), MEM8(p + 0x40), MEM8(p + 0x33), MEM8(p + 0x50), MEM8(p + 0x51),
                           MEM8(A_FALLING + (uint32_t)f));
             n += snprintf(line + n, sizeof line - (size_t)n, " land %.2f %.2f %.2f v %.3f %.3f |", MEMF(A_LANDING + f * 0x10u), MEMF(A_LANDING + f * 0x10u + 4u),

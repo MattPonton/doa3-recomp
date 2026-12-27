@@ -54,11 +54,11 @@
 #include "miyama.h"
 
 #define TAG "[MIYAMA]"
-#define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES       0x5A0D70u   /* per slot {xpr, dat, ?} */
-#define A_WORLD_MATRIX     0x5964B0u
-#define A_PAUSED           0x5A27A0u
-#define A_COS_HALF_FOV     0x596A4Cu   /* DOA2U's FLOAT_0087D228 */
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES       D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} */
+#define A_WORLD_MATRIX     D2S_VA(0x5964B0u)
+#define A_PAUSED           D2S_VA(0x5A27A0u)
+#define A_COS_HALF_FOV     D2S_VA(0x596A4Cu)   /* DOA2U's FLOAT_0087D228 */
 
 /* ── DOA2.xbe ─────────────────────────────────────────────────────────── */
 #define X_FADES       0x742CB8u   /* 14 x {s16 occluder, -, alpha, min, u8 clear, u8 area, -} */
@@ -1963,22 +1963,24 @@ int mi_boot(void)
             s_nn, s_spacing, s_substeps, s_push, s_radius, s_season_ok[MI_SPRING] ? ", spring" : "",
             s_season_ok[MI_FALL] ? ", fall" : "", s_season_ok[MI_WINTER] ? ", winter" : "");
     fflush(stderr);
+    s_season = s_season_next = s_season_ok[MI_FALL] ? MI_FALL : (s_season_ok[MI_SPRING] ? MI_SPRING : MI_WINTER);
     s_ready = 1;
     return 1;
 }
 
-/* The season variant (MIYAMA_PORT.md, "Seasons: the core's part"). */
+/* The season variant (MIYAMA_PORT.md, "Seasons: the core's part").
+ * MI_DARK (boss storm) is kept in code but excluded from Stage Select and Random. */
 int mi_season(void) { return s_season; }
-int mi_season_ported(int season) { return season >= 0 && season < MI_SEASONS && s_season_ok[season]; }
-unsigned mi_season_doa2u_id(int season) { return season >= 0 && season < MI_SEASONS ? k_season[season].id2u : 0x12u; }
+int mi_season_ported(int season) { return season > MI_DARK && season < MI_SEASONS && s_season_ok[season]; }
+unsigned mi_season_doa2u_id(int season) { return season >= 0 && season < MI_SEASONS ? k_season[season].id2u : 0x40u; }
 const char *mi_season_name(int season) { return season >= 0 && season < MI_SEASONS ? k_season[season].name : "?"; }
 /* the core, before it serves a load of stage 0x55: the season whose files
- * (xpr, env) it serves; an unported season falls back to dark */
+ * (xpr, env) it serves; an unported season falls back to fall */
 static int s_slot_season[2] = { -1, -1 };
 static unsigned s_created_epoch[2];
 void mi_set_season(int season)
 {
-    s_season_next = mi_season_ported(season) ? season : MI_DARK;
+    s_season_next = mi_season_ported(season) ? season : MI_FALL;
     s_fog[0] = 0;
 }
 

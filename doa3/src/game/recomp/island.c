@@ -28,13 +28,13 @@ uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 #define TAG "[ISLAND]"
 #define DOA2U_ISLAND 0x31u
 
-#define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES       0x5A0D70u   /* per slot {xpr, dat, ?} */
-#define A_WORLD_MATRIX     0x5964B0u
-#define A_PAUSED           0x5A27A0u   /* 1 in the pause */
-#define A_HURT_TYPES       0x5A2818u   /* DOA3: a fighter's 16 hurt sphere types {a, b}, 0x20 a fighter */
-#define A_HURT_POS         0x598C80u   /* DOA3: their positions, 16 bytes each, 0x100 a fighter */
-#define A_RINGS            0x9BB908u   /* DOA3's water module: 12 bone-height rings, 0xF8 each */
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES       D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} */
+#define A_WORLD_MATRIX     D2S_VA(0x5964B0u)
+#define A_PAUSED           D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_HURT_TYPES       D2S_VA(0x5A2818u)   /* DOA3: a fighter's 16 hurt sphere types {a, b}, 0x20 a fighter */
+#define A_HURT_POS         D2S_VA(0x598C80u)   /* DOA3: their positions, 16 bytes each, 0x100 a fighter */
+#define A_RINGS            D2S_VA(0x9BB908u)   /* DOA3's water module: 12 bone-height rings, 0xF8 each */
 
 /* ── DOA2.xbe: Island's tables ─────────────────────────────────────────── */
 #define X_DRAWLIST      0x6ECCB0u   /* g_awIsland_DrawList: the stage (ExecuteUnfadedDrawList) */
@@ -835,8 +835,8 @@ int isl_head_hit(int f)
  * 6 / 7 the moving coconuts A (DOA2U's: the last in index order) / B
  * (0xFF none), 8-19 A's place (floats), 20-25 A's velocity (s16 / 8192),
  * 26-31 B's place (s16 / 256; Island is within x -69..67, z -41..54). */
-#define A_REPLAY_FRAC 0x5CD23Cu   /* DOA3 ReplayPlayFrame 0x99D00: the play position's fraction past the played record */
-#define A_REPLAY_JUMP 0x5CD235u   /* DOA3: the replay jumped this frame (0x9A1B0) */
+#define A_REPLAY_FRAC D2S_VA(0x5CD23Cu)   /* DOA3 ReplayPlayFrame 0x99D00: the play position's fraction past the played record */
+#define A_REPLAY_JUMP D2S_VA(0x5CD235u)   /* DOA3: the replay jumped this frame (0x9A1B0) */
 static struct { uint8_t b[D2S_REPLAY_BYTES]; int fed, any; } s_rp;
 static void rp_put16(uint8_t *p, float v, float k)
 {

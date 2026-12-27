@@ -296,8 +296,12 @@ int xbox_fiber_workers_ready(void)
          * on how much music streaming was queued ahead of it. */
 #if defined(DOA3_XBE_ID_USA)
         if (g_fib[i].ctx1 == 0x0016A530u) continue;
+#elif defined(DOA3_XBE_ID_MULTI)
+        if (g_fib[i].ctx1 == (DOA3_IS_PAL() ? 0x00193020u : 0x001926B0u)) continue;
 #elif defined(DOA3_XBE_ID_JAPAN)
         if (g_fib[i].ctx1 == 0x001926B0u) continue;
+#elif defined(DOA3_XBE_ID_EUROPE)
+        if (g_fib[i].ctx1 == 0x00193020u) continue;
 #endif
         if (g_fib[i].state == FIB_READY) return 1;
     }

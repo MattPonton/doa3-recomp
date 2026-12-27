@@ -46,20 +46,19 @@
 #define TAG "[BURAIZENIN]"
 
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
-void sub_00180730_gen(void);
 
 /* ── guest addresses (DOA3.1, Ghidra names) ─────────────────────────────── */
-#define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES       0x5A0D70u   /* per slot {xpr, dat, ?} buffers */
-#define A_WORLD_MATRIX     0x5964B0u
-#define A_SCENE            0x598E80u   /* 1 in a fight (and its replay) */
-#define A_RS_STENCIL       0x1EB164u   /* D3D__RenderState[STENCILENABLE] */
-#define A_RS_LINEWIDTH     0x1EB198u   /* SetRenderState_LineWidth's cache (float) */
-#define A_RS_EDGEAA        0x1EB180u   /* SetRenderState_EdgeAntiAlias's cache */
-#define A_BONE_LINES       0x596AE0u   /* DOA2U's g_abFighterBoneLines: 15 bones a fighter, 0x20 each: now (+0), last frame (+0x10) */
-#define A_COMMON_OBJS      0x599078u   /* DOA3's common objects (DOA2U 0xEB31A0): the splash art */
-#define A_LIST_END         0xB58A78u   /* the frame's last render list's write pointer (its buffer ends here) */
-#define A_COS_HALF_FOV     0x596A4Cu   /* DOA2U's FLOAT_0087D228 */
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES       D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} buffers */
+#define A_WORLD_MATRIX     D2S_VA(0x5964B0u)
+#define A_SCENE            D2S_VA(0x598E80u)   /* 1 in a fight (and its replay) */
+#define A_RS_STENCIL       D2S_VA(0x1EB164u)   /* D3D__RenderState[STENCILENABLE] */
+#define A_RS_LINEWIDTH     D2S_VA(0x1EB198u)   /* SetRenderState_LineWidth's cache (float) */
+#define A_RS_EDGEAA        D2S_VA(0x1EB180u)   /* SetRenderState_EdgeAntiAlias's cache */
+#define A_BONE_LINES       D2S_VA(0x596AE0u)   /* DOA2U's g_abFighterBoneLines: 15 bones a fighter, 0x20 each: now (+0), last frame (+0x10) */
+#define A_COMMON_OBJS      D2S_VA(0x599078u)   /* DOA3's common objects (DOA2U 0xEB31A0): the splash art */
+#define A_LIST_END         D2S_VA(0xB58A78u)   /* the frame's last render list's write pointer (its buffer ends here) */
+#define A_COS_HALF_FOV     D2S_VA(0x596A4Cu)   /* DOA2U's FLOAT_0087D228 */
 
 /* ── DOA2.xbe (DOA2U's names) ─────────────────────────────────────────── */
 #define DOA2U_ID          0x29u
@@ -1270,8 +1269,8 @@ static void rain_draw(void)
     memset(&pt, 0, sizeof pt);
     pt.size = 1.0f; pt.max = 1.0f; pt.a = 1.0f; pt.src = 0x302; pt.dst = 0x303;
     d2s_points_begin(&pt);
-    MEM32(0x1EB120) = 0; MEM32(0x1EB124) = 0; MEM32(0x1EAD68) |= 0x900u;   /* no point sprites */
-    MEM32(0x1EB0B8) = 1; MEM32(0x1EAD68) |= 0x3200u;                      /* fog on: the rain's */
+    MEM32(D2S_VA(0x1EB120)) = 0; MEM32(D2S_VA(0x1EB124)) = 0; MEM32(D2S_VA(0x1EAD68)) |= 0x900u;   /* no point sprites */
+    MEM32(D2S_VA(0x1EB0B8)) = 1; MEM32(D2S_VA(0x1EAD68)) |= 0x3200u;                      /* fog on: the rain's */
     d2s_apply_fog(T.rain_fog);
     memcpy((void *)XBOX_PTR(s_rain_mtx), s_stage.m, 64);
     PUSH32(esp, s_rain_mtx); PUSH32(esp, 6); PUSH32(esp, 0); sub_001DC3F0();   /* SetTransform(WORLD) */
@@ -1287,7 +1286,7 @@ static void rain_draw(void)
                 MEMF(v + 16) = d->tail[0]; MEMF(v + 20) = d->tail[1]; MEMF(v + 24) = d->tail[2]; MEM32(v + 28) = col;
                 v += 32;
             }
-            MEM32(0x1EAD68) |= 0x900u;
+            MEM32(D2S_VA(0x1EAD68)) |= 0x900u;
             PUSH32(esp, 0x10); PUSH32(esp, s_rain_buf); PUSH32(esp, n * 2u); PUSH32(esp, 2); PUSH32(esp, 0); sub_001DF490();   /* LINELIST */
         }
     }
@@ -1399,13 +1398,13 @@ static void clear_to_fog(void)
 {
     uint32_t c = 0xFF000000u;
     int i;
-    if (MEM32(0xA49780u) == 0u || MEM32(0xA48CE0u) != 0u) return;   /* fog off; taken */
+    if (MEM32(D2S_VA(0xA49780u)) == 0u || MEM32(D2S_VA(0xA48CE0u)) != 0u) return;   /* fog off; taken */
     for (i = 0; i < 3; i++) {
-        float v = MEMF(0xA49788u + 4u * (uint32_t)i);
+        float v = MEMF(D2S_VA(0xA49788u) + 4u * (uint32_t)i);
         uint32_t b = v == v && v > 0.0f ? (v >= 255.0f ? 255u : (uint32_t)(v + 0.5f)) : 0u;
         c |= b << (16 - 8 * i);
     }
-    MEM32(0xA48CE0u) = c;
+    MEM32(D2S_VA(0xA48CE0u)) = c;
 }
 
 /* ── Init (0x254750) ──────────────────────────────────────────────────── */

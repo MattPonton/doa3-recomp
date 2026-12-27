@@ -47,14 +47,14 @@ uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 #define ST2  D2S_DRAGONHILL_LOWER
 
 /* ── DOA3 ──────────────────────────────────────────────────────────────── */
-#define A_STAGE_BANK_INDEX   0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES         0x5A0D70u   /* per slot {xpr, dat, ?} buffers */
-#define A_WORLD_MATRIX       0x5964B0u
-#define A_PAUSED             0x5A27A0u   /* 1 in the pause */
-#define A_SCENE              0x598E80u   /* 1 a fight (intro, rounds, KO, replay) */
-#define A_LIGHT_DESCS        0x9B3048u   /* DOA3's active light descs, 4 of 0x58 */
-#define A_TIER_DONE          0xC59862u   /* a tier switch happened this round */
-#define A_FALLER             0x59301Cu   /* the transition's faller */
+#define A_STAGE_BANK_INDEX   D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES         D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} buffers */
+#define A_WORLD_MATRIX       D2S_VA(0x5964B0u)
+#define A_PAUSED             D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_SCENE              D2S_VA(0x598E80u)   /* 1 a fight (intro, rounds, KO, replay) */
+#define A_LIGHT_DESCS        D2S_VA(0x9B3048u)   /* DOA3's active light descs, 4 of 0x58 */
+#define A_TIER_DONE          D2S_VA(0xC59862u)   /* a tier switch happened this round */
+#define A_FALLER             D2S_VA(0x59301Cu)   /* the transition's faller */
 /* a Player record (D2S_PLAYERS, 0x68 bytes) */
 #define P_X       0x04u
 #define P_Y       0x08u

@@ -536,7 +536,12 @@ static uint32_t build_stamp(void)
 #if defined(DOA3_NET_BUILD_ID)
     return DOA3_NET_BUILD_ID;
 #elif defined(_WIN32)
-    const uint8_t *base = (const uint8_t *)GetModuleHandleW(NULL);
+    HMODULE hm = NULL;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)(const void *)&build_stamp, &hm) || !hm)
+        hm = GetModuleHandleW(NULL);
+    const uint8_t *base = (const uint8_t *)hm;
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
     const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
     return nt->FileHeader.TimeDateStamp;

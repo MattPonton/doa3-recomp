@@ -31,17 +31,17 @@
 #define TAG "[AERIAL]"
 
 /* ── DOA3 ──────────────────────────────────────────────────────────────── */
-#define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES       0x5A0D70u   /* per slot {xpr, dat, ?} */
-#define A_WORLD_MATRIX     0x5964B0u
-#define A_PAUSED           0x5A27A0u   /* 1 in the pause */
-#define A_TIER_DONE        0xC59862u   /* a transition runs (set 0xA72A0, cleared 0xAB490) */
-#define A_FALLING          0x9B26BCu   /* byte a fighter: DOA2U's FallingState */
-#define A_FALL_START_Z     0x9B26CCu   /* the fall's start z (DOA2U 0xDF3C00) */
-#define A_FALLER           0x59301Cu   /* the transition's faller */
-#define A_AIR_VX           0x5CE7D8u
-#define A_AIR_VZ           0x5CE764u
-#define A_WALL_POINT       0x9B2694u   /* a fighter's wall point {x, ?, z} 0x10 apart (DOA2U 0xDF3BC8) */
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES       D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} */
+#define A_WORLD_MATRIX     D2S_VA(0x5964B0u)
+#define A_PAUSED           D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_TIER_DONE        D2S_VA(0xC59862u)   /* a transition runs (set 0xA72A0, cleared 0xAB490) */
+#define A_FALLING          D2S_VA(0x9B26BCu)   /* byte a fighter: DOA2U's FallingState */
+#define A_FALL_START_Z     D2S_VA(0x9B26CCu)   /* the fall's start z (DOA2U 0xDF3C00) */
+#define A_FALLER           D2S_VA(0x59301Cu)   /* the transition's faller */
+#define A_AIR_VX           D2S_VA(0x5CE7D8u)
+#define A_AIR_VZ           D2S_VA(0x5CE764u)
+#define A_WALL_POINT       D2S_VA(0x9B2694u)   /* a fighter's wall point {x, ?, z} 0x10 apart (DOA2U 0xDF3BC8) */
 #define P_SPLAT            0x40u       /* Player +0x40: WallSplatState */
 
 /* ── DOA2.xbe ──────────────────────────────────────────────────────────── */
@@ -295,7 +295,7 @@ static void occ_fades(int s, uint32_t base, int n, int area, int cut, uint32_t s
 {
     int low = base != U_FADES, shot = low && fall_camera();
     uint32_t clr = low ? 0xEu : 0xDu;
-    uint32_t slot = MEM8(A_STAGE_BANK_INDEX), dat = MEM32(0x5A0D74u + slot * 12u) /* rollback.491: the slot file's dat */, sec, nocc;
+    uint32_t slot = MEM8(A_STAGE_BANK_INDEX), dat = MEM32(D2S_VA(0x5A0D74u) + slot * 12u) /* rollback.491: the slot file's dat */, sec, nocc;
     float rate = cut ? 1.0f : 0.1f, fp[2][3];
     int use[2], p, i;
     if (!dat || memcmp((const void *)XBOX_PTR(dat), "LNK", 4) || MEM32(dat + 8) <= sec_k) return;
@@ -1249,7 +1249,7 @@ static struct { float y; int stage; uint32_t ring_obj, drop_objs, drop_tex; } s_
 #define X_DROP_OBJS 0x6E7FFCu
 #define X_DROP_TEX  0x6E8000u
 #define X_DROP_PTS  0x6E7FD8u
-#define A_RINGS     0x9BB908u   /* DOA3's water module: 12 bone-height rings, 0xF8 each */
+#define A_RINGS     D2S_VA(0x9BB908u)   /* DOA3's water module: 12 bone-height rings, 0xF8 each */
 typedef struct { float p[3], v[3], a, amax, s, sy; int16_t life, rot; int8_t spin; } AgRing;
 typedef struct { float p[3], v[3], s, a; uint16_t type; int16_t life; } AgDrop;
 static AgRing s_ring[100];

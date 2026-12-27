@@ -31,26 +31,25 @@
 #include "safari.h"
 
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
-void sub_00180730_gen(void);
 
 #define TAG "[SAFARI]"
 
 /* ── DOA3 ──────────────────────────────────────────────────────────────── */
-#define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES       0x5A0D70u   /* per slot {xpr, dat, ?} */
-#define A_WORLD_MATRIX     0x5964B0u
-#define A_PHASE            0x596A37u   /* 1 fight, 2 KO, 3 the replay, then the end */
-#define A_SPLAT_ROW10      0x2D3C98u   /* g_awWallSplatMoves row 10 (a prop's): 4 u16 */
-#define A_WALL_THROW       0x9B2898u   /* byte a fighter: the wall-throw splat trigger */
-#define A_PAUSED           0x5A27A0u   /* 1 in the pause */
-#define A_GAME_MODE        0x5A2858u   /* 0 attract, 1 menus (the Stage Select reel), 2+ modes */
-#define A_RS_STENCIL       0x1EB164u   /* D3D__RenderState[STENCILENABLE] */
-#define A_LIST_END         0xB58A78u   /* the frame's last render list's end */
-#define A_RINGS            0x9BB908u   /* DOA3's water module: 12 bone-height rings, 0xF8 each */
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES       D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} */
+#define A_WORLD_MATRIX     D2S_VA(0x5964B0u)
+#define A_PHASE            D2S_VA(0x596A37u)   /* 1 fight, 2 KO, 3 the replay, then the end */
+#define A_SPLAT_ROW10      D2S_VA(0x2D3C98u)   /* g_awWallSplatMoves row 10 (a prop's): 4 u16 */
+#define A_WALL_THROW       D2S_VA(0x9B2898u)   /* byte a fighter: the wall-throw splat trigger */
+#define A_PAUSED           D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_GAME_MODE        D2S_VA(0x5A2858u)   /* 0 attract, 1 menus (the Stage Select reel), 2+ modes */
+#define A_RS_STENCIL       D2S_VA(0x1EB164u)   /* D3D__RenderState[STENCILENABLE] */
+#define A_LIST_END         D2S_VA(0xB58A78u)   /* the frame's last render list's end */
+#define A_RINGS            D2S_VA(0x9BB908u)   /* DOA3's water module: 12 bone-height rings, 0xF8 each */
 #define A_FALL_THROW_REQ   0xA96A0u    /* CheckStageFallThrowRequirement (cdecl fighter, kind) */
 #define P_IN_FALL          0x50u       /* Player +0x50: InStageFall */
-#define A_TIER_DONE        0xC59862u   /* a transition ran this round */
-#define A_GROUND_REF_Y     0x9B80ECu   /* the ground's reference y */
+#define A_TIER_DONE        D2S_VA(0xC59862u)   /* a transition ran this round */
+#define A_GROUND_REF_Y     D2S_VA(0x9B80ECu)   /* the ground's reference y */
 #define P_MOVE             0x2Eu
 #define P_STATE            0x33u       /* 0xA thrown, 0xB held */
 

@@ -9,8 +9,8 @@
 #include "../doa2u_xbe.h"
 #include "d2s_fx.h"
 
-#define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_DAT        (0x5A0D70u + 4u)   /* rollback.491: the slot's dat from its file entry (12 bytes a slot), set at its load; 0xC590DC is only SetupFloorAndWalls' copy */
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_DAT        (D2S_VA(0x5A0D70u) + 4u)   /* rollback.491: the slot's dat from its file entry (12 bytes a slot), set at its load; 0xC590DC is only SetupFloorAndWalls' copy */
 
 /* ── common ───────────────────────────────────────────────────────────── */
 uint32_t d2s_fx_dat(void)

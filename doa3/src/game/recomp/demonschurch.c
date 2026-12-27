@@ -39,13 +39,13 @@ uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 #define S_UP D2S_DEMONSCHURCH
 #define S_LO D2S_DEMONSCHURCH_LOWER
 
-#define A_STAGE_BANK_INDEX 0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES       0x5A0D70u   /* per slot {xpr, dat, ?} */
-#define A_WORLD_MATRIX     0x5964B0u
-#define A_PAUSED           0x5A27A0u   /* 1 in the pause */
-#define A_TIER_DONE        0xC59862u   /* 1 once a tier switch ran (until the round's reset) */
-#define A_FALLER           0x59301Cu   /* the transition's faller */
-#define A_PHASE            0x596A37u   /* DOA3's fight phase: 3 the KO replay, 4 the win pose */
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES       D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} */
+#define A_WORLD_MATRIX     D2S_VA(0x5964B0u)
+#define A_PAUSED           D2S_VA(0x5A27A0u)   /* 1 in the pause */
+#define A_TIER_DONE        D2S_VA(0xC59862u)   /* 1 once a tier switch ran (until the round's reset) */
+#define A_FALLER           D2S_VA(0x59301Cu)   /* the transition's faller */
+#define A_PHASE            D2S_VA(0x596A37u)   /* DOA3's fight phase: 3 the KO replay, 4 the win pose */
 #define P_REC(f)           (D2S_PLAYERS + (uint32_t)(f) * 0x68u)
 
 /* ── DOA2.xbe: the upper's tables ──────────────────────────────────────── */
@@ -1110,12 +1110,12 @@ int dc_fall_kept(int f)
     uint32_t o, st, side;
     if (f < 0 || f > 1 || d2s_current() != S_UP) return -1;
     o = (uint32_t)f ^ 1u;
-    st = MEM8(0x9B25BCu + (uint32_t)f);
-    side = MEM8(0x9B2890u + (uint32_t)f);
-    return (st == 2 || st == 4) && MEM8(0x9B2568u + (uint32_t)f) == 1
-        && (MEMF(0x9B2744u + (uint32_t)f * 4u) <= 3.0f || side != 0)
+    st = MEM8(D2S_VA(0x9B25BCu) + (uint32_t)f);
+    side = MEM8(D2S_VA(0x9B2890u) + (uint32_t)f);
+    return (st == 2 || st == 4) && MEM8(D2S_VA(0x9B2568u) + (uint32_t)f) == 1
+        && (MEMF(D2S_VA(0x9B2744u) + (uint32_t)f * 4u) <= 3.0f || side != 0)
         && MEM8(A_PHASE) != 4
-        && MEM8(D2S_PLAYERS + o * 0x68u + 0x40u) != 4 && MEM8(0x9B26BCu + o) == 0;
+        && MEM8(D2S_PLAYERS + o * 0x68u + 0x40u) != 4 && MEM8(D2S_VA(0x9B26BCu) + o) == 0;
 }
 
 /* ══ the lower tier ═══════════════════════════════════════════════════════ */

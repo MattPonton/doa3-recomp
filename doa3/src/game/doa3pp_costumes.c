@@ -1,6 +1,7 @@
 /* DEAD OR ALIVE 3++ costumes (rollback.474). See doa3pp_costumes.h. */
 #include "doa3pp_costumes.h"
 #include "rar_extract.h"   /* 2.0.1.28 */
+#include "video_settings.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,8 +10,9 @@
 typedef const unsigned char *(*xbox_vfile_provider)(const char *xbox_path, uint32_t *size);
 void xbox_vfile_set_provider(xbox_vfile_provider fn);
 int xbox_vfile_in_use(const unsigned char *data);   /* kernel_bridge.c */
-const WCHAR *xbox_path_3pp_dir(void);               /* kernel_path.c: HDD\D_3PP */
-const WCHAR *xbox_path_disc_dir(void);              /* kernel_path.c: HDD\D (JAPAN 3.1) */
+const WCHAR *xbox_path_3pp_dir(void);               /* kernel_path.c: HDD\D\PP */
+const WCHAR *xbox_path_disc_dir(void);              /* kernel_path.c: HDD\D (shared) */
+void xbox_path_disc_file(const WCHAR *name, WCHAR *out, size_t cap);
 extern void (*g_xbox_read_overlay)(void *handle, unsigned long long off, void *buf, unsigned long n);   /* kernel_bridge.c */
 
 /* Matt's arrangement (rollback.474). cos: the COS number as the select
@@ -112,6 +114,29 @@ int doa3pp_costumes_imported(void)
     WIN32_FILE_ATTRIBUTE_DATA fa;
     if (!arc_path(p, MAX_PATH) || !GetFileAttributesExW(p, GetFileExInfoStandard, &fa)) return 0;
     return !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fa.nFileSizeHigh == 0 && fa.nFileSizeLow == PP3_COS_SIZE;
+}
+static volatile LONG g_pp3cos_loaded;
+static volatile LONG g_pp3cos_on = 1;
+static void pp3cos_load_enabled(void)
+{
+    if (g_pp3cos_loaded) return;
+    g_pp3cos_on = GetPrivateProfileIntA("Content", "Costumes3PP", 1, doa3_settings_ini_path()) != 0;
+    g_pp3cos_loaded = 1;
+}
+int doa3pp_costumes_enabled(void)
+{
+    pp3cos_load_enabled();
+    return g_pp3cos_on != 0;
+}
+void doa3pp_costumes_set_enabled(int on)
+{
+    pp3cos_load_enabled();
+    g_pp3cos_on = on ? 1 : 0;
+    WritePrivateProfileStringA("Content", "Costumes3PP", g_pp3cos_on ? "1" : "0", doa3_settings_ini_path());
+}
+int doa3pp_costumes_active(void)
+{
+    return doa3pp_costumes_imported() && doa3pp_costumes_enabled();
 }
 
 int doa3pp_costumes_remove(char *err, size_t errlen)
@@ -416,8 +441,8 @@ int doa3pp_cos_replace_on(void)
     int k, n = 0;
     if (g_xbox_read_overlay) return 1;
     if (!doa3pp_cos_init()) return 0;
-    if (_snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\loadfile.afs", xbox_path_disc_dir()) <= 0 ||
-        _wfopen_s(&f, path, L"rb") || !f) return 0;
+    xbox_path_disc_file(L"loadfile.afs", path, MAX_PATH);
+    if (_wfopen_s(&f, path, L"rb") || !f) return 0;
     _fseeki64(f, 0, SEEK_END); s_lf_size = (uint64_t)_ftelli64(f);
     if (read_at(f, 0, hdr, 8) && hdr[0] == 0x00534641u)
         for (k = 0; k < N_REPLACE; k++) {

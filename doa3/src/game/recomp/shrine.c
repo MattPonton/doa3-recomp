@@ -30,12 +30,12 @@
 #include "shrine.h"
 
 /* ── guest addresses (DOA3.1, Ghidra names) ─────────────────────────────── */
-#define A_STAGE_BANK_INDEX   0xC59865u   /* StageBankIndex: the slot being drawn */
-#define A_SLOT_FILES         0x5A0D70u   /* per slot {xpr, dat, ?} buffers */
-#define A_WORLD_MATRIX       0x5964B0u
-#define A_PAUSED             0x5A27A0u
-#define A_TIER_DONE          0xC59862u
-#define A_FALLER             0x59301Cu   /* the transition's faller (DOA2U TransitionState) */
+#define A_STAGE_BANK_INDEX   D2S_VA(0xC59865u)   /* StageBankIndex: the slot being drawn */
+#define A_SLOT_FILES         D2S_VA(0x5A0D70u)   /* per slot {xpr, dat, ?} buffers */
+#define A_WORLD_MATRIX       D2S_VA(0x5964B0u)
+#define A_PAUSED             D2S_VA(0x5A27A0u)
+#define A_TIER_DONE          D2S_VA(0xC59862u)
+#define A_FALLER             D2S_VA(0x59301Cu)   /* the transition's faller (DOA2U TransitionState) */
 #define P_STAGE_FALL         0x50u       /* Player +0x50: InStageFall (DOA2U Fighter +0x54) */
 #define P_SLAM               0x62u       /* Player +0x62: GroundSlamType */
 

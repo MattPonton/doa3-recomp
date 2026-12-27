@@ -1,6 +1,6 @@
 #include "online/rollback_workers.h"
 #include "recomp/recomp_types.h"
-#include "recomp/gen/xbe_layout.h"
+#include "xbe_layout.h"
 #include "kernel/xbox_fiber.h"
 #include "online/xbox_det.h"
 

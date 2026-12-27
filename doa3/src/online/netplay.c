@@ -136,8 +136,13 @@ static uint32_t room_files(void)
 {
     extern int netboot_session_version(void);
     extern uint32_t xbox_path_disc_fingerprint_for(const wchar_t *overlay);
+    extern const wchar_t *xbox_path_jp_dir(void);
+    extern const wchar_t *xbox_path_eu_dir(void);
     extern const wchar_t *xbox_path_3pp_dir(void);
-    return xbox_path_disc_fingerprint_for(netboot_session_version() == 2 /* DOA3_VERSION_PLUS */ ? xbox_path_3pp_dir() : NULL);
+    int v = netboot_session_version();
+    return xbox_path_disc_fingerprint_for(v == 2 /* DOA3_VERSION_PLUS */ ? xbox_path_3pp_dir()
+                                        : v == 1 /* DOA3_VERSION_PAL */  ? xbox_path_eu_dir()
+                                                                         : xbox_path_jp_dir());
 }
 static void toast_k(int kind, uint32_t key, const char *fmt, ...);
 static float    s_rtt_avg;
@@ -166,9 +171,9 @@ static int      s_peer_d2;   /* rollback.401: the other player (the host: player
  * DEAD OR ALIVE 3++'s costumes.afs imported (pd2 / the 2U badge: bit 0) */
 static int my_d2(void)
 {
-    extern int doa2u_imported(void);
-    extern int doa3pp_costumes_imported(void);
-    return (doa2u_imported() ? 1 : 0) | (doa3pp_costumes_imported() ? 2 : 0);
+    extern int doa2u_active(void);
+    extern int doa3pp_costumes_active(void);
+    return (doa2u_active() ? 1 : 0) | (doa3pp_costumes_active() ? 2 : 0);
 }
 /* rollback.466: how this PC reaches the internet: the adapter Windows routes
  * 8.8.8.8 through: 1 wired (Ethernet), 2 Wi-Fi, 0 anything else / unknown.

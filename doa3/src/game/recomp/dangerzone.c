@@ -39,10 +39,10 @@
 uint32_t xbox_HeapAllocHigh(uint32_t size, uint32_t alignment);
 
 #define TAG "[dangerzone]"
-#define A_STAGE_BANK_INDEX 0xC59865u
-#define A_SLOT_FILES       0x5A0D70u
-#define A_WORLD_MATRIX     0x5964B0u
-#define A_PAUSED           0x5A27A0u
+#define A_STAGE_BANK_INDEX D2S_VA(0xC59865u)
+#define A_SLOT_FILES       D2S_VA(0x5A0D70u)
+#define A_WORLD_MATRIX     D2S_VA(0x5964B0u)
+#define A_PAUSED           D2S_VA(0x5A27A0u)
 
 /* ── DOA2.xbe ─────────────────────────────────────────────────────────── */
 #define X_FADES      0x6F2EE8u   /* 24 occluder fades {u16 occ, -, alpha, min, u8 group, u8 clear} (16 bytes) */

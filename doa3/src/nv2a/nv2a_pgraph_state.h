@@ -105,6 +105,9 @@ typedef struct {
      * guest's combiners with the BUMPENVMAP stages). Its program writes
      * o[0].w = w, as pos_w_clip. */
     int      bump_draw;
+    /* Marker 0xB7: 1 while DOA3 is drawing fighter meshes (opaque or hair/
+     * blended), driving SV_Target1 for STAGE ONLY DOA2U bloom. */
+    int      fighter_draw;
 
     /* Viewport */
     float vp_offset[4];
