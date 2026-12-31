@@ -41,6 +41,7 @@ const ImU32 kValue      = IM_COL32(118, 170, 255, 255);
 const ImU32 kValueSel   = IM_COL32(255, 255, 255, 255);
 const ImU32 kDisabled   = IM_COL32(110, 116, 128, 255);
 const ImU32 kHeading    = IM_COL32(120, 150, 200, 255);
+const ImU32 kSubHeading = IM_COL32(156, 176, 208, 225);
 const ImU32 kHelp       = IM_COL32(184, 192, 206, 255);
 const ImU32 kHintKey    = IM_COL32(232, 236, 244, 255);
 const ImU32 kHintAction = IM_COL32(128, 136, 152, 255);
@@ -721,6 +722,23 @@ void Heading(const char *text)
     float y = F.listTop + F.cy - F.st->scroll;
     if (y + h > F.listTop && y < F.listBottom)
         F.dl->AddText(F.head, size, ImVec2(F.x0, y + h - size * 1.3f), kHeading, t);
+    F.cy += h;
+}
+
+void SubHeading(const char *text)
+{
+    /* smaller indented sub-group header under a Heading (normal case, medium italic) */
+    float size = F.rowSize * 0.88f;
+    float h = F.rowH * 0.85f;
+    float y = F.listTop + F.cy - F.st->scroll;
+    float x = F.x0 + F.rowSize * 0.45f;
+    if (y + h > F.listTop && y < F.listBottom) {
+        float ty = y + h - size * 1.25f;
+        F.dl->AddText(F.head, size, ImVec2(x, ty), kSubHeading, text);
+        float ry = y + h - F.rowSize * 0.14f;
+        F.dl->AddRectFilledMultiColor(ImVec2(x, ry), ImVec2(F.x0 + F.colW, ry + 1.0f),
+                                      kSeparatorLeft, kSeparatorRight, kSeparatorRight, kSeparatorLeft);
+    }
     F.cy += h;
 }
 

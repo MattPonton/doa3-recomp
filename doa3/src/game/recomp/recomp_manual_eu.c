@@ -77,12 +77,16 @@ extern void sub_00040E80(void);
 extern void sub_0004A180(void);
 
 /* Shared DOA2U stage & Sparring handlers in recomp_manual.c */
+extern void sub_00012470(void);
 extern void sub_00012B60(void);
 extern void sub_00016840(void);
 extern void sub_001894B0(void);
 extern void sub_00021DD0(void);
 extern void sub_00051150(void);
 extern void sub_00051790(void);
+extern void sub_00053E60(void);
+extern void sub_0008AAE0(void);
+extern void sub_0018B31B(void);
 extern void sub_00076E50(void);
 extern void sub_00077390(void);
 extern void sub_000776D0(void);
@@ -201,12 +205,16 @@ void eu_sub_0004A160(void) { sub_0004A180(); }
 
 
 /* DOA2U stages & Sparring forwarders */
+void eu_sub_00012470(void) { sub_00012470(); } /* InvertedTagAttacks dip (inactive tag partner) */
 void eu_sub_00012B60(void) { sub_00012B60(); } /* training_input_end */
 void eu_sub_00016860(void) { sub_00016840(); } /* training_stagger_cpu */
 void eu_sub_00189E10(void) { sub_001894B0(); } /* training_reset */
 void eu_sub_00021D00(void) { sub_00021DD0(); } /* d2s_fall_camera (stage transition camera) */
 void eu_sub_00051130(void) { sub_00051150(); } /* d2s_shadow (fighter shadow opacity/light) */
 void eu_sub_00051770(void) { sub_00051790(); } /* d2s_deform_surface (deformable snow shadow plane) */
+void eu_sub_00053E40(void) { sub_00053E60(); } /* boot skip: title-attract opening movie */
+void eu_sub_0008AC40(void) { sub_0008AAE0(); } /* boot skip: TECMO logo fade step */
+void eu_sub_0018BC8B(void) { sub_0018B31B(); } /* boot skip: Microsoft logo region check */
 void eu_sub_00076D00(void) { sub_00076E50(); } /* d2s_test_fight_list (StoryModeInit) */
 void eu_sub_00077240(void) { sub_00077390(); } /* d2s_random_tag_list (SetupTagBattleFights) */
 void eu_sub_00077580(void) { sub_000776D0(); } /* d2s_random_tag_list (SetupTimeAttackTagFights) */

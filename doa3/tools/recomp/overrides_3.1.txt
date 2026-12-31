@@ -125,6 +125,7 @@
 0x000A3E70  world point to screen: optionally through the 16:9 view-projection twin (rollback.137)
 0x0005A770  legal screen frame: the boot skip (rollback.149)
 0x0008AAE0  TECMO logo fade step: the boot skip (rollback.149)
+0x0018B31B  XGetGameRegion (sole caller 0x8A440): skip PAL Microsoft logo at boot
 0x00053E60  title-attract movie action: the boot opening-movie skip (rollback.152)
 0x000D8CE0  one-controller mode setup: the Co-Op partner for Time Attack / Survival Tag (rollback.158)
 0x000CAAA0  character select again: the Co-Op side back to one controller (rollback.167)
@@ -201,3 +202,4 @@
 0x000AE290  GetMoveDamage: the tumble's hits (d2s_tumble.c; probe wrapper removed by hand)
 0x000B5090  per-frame fight flags: the combo goes on over a stair (d2s_tumble.c; probe wrapper removed by hand)
 0x00098180  body tilt to the ground: none in a tumble (d2s_tumble.c)
+0x00012470  inactive tag partner F+P+K handler: un-invert 6F+P+K / 4F+P+K when active fighter is back-facing (InvertedTagAttacks dip)

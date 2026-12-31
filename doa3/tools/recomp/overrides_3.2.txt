@@ -174,3 +174,7 @@
 0x0017ECF0  # d2s_tex_type_2u (DOA2U texture stage ops) (JP 0x0017E410)
 0x00181010  # yoz_fx_flush + d2s_late (opaque list end) (JP 0x00180730)
 0x001C8330  # d2s_audio_mount (CRI AFS partitions 4 & 5) (JP 0x001C79F0)
+0x00012470  # InvertedTagAttacks dip: inactive tag partner F+P+K handler (JP 0x00012470)
+0x00053E40  # boot skip: title-attract opening movie action (JP 0x00053E60)
+0x0008AC40  # boot skip: TECMO logo fade step (JP 0x0008AAE0)
+0x0018BC8B  # boot skip: XGetGameRegion (sole caller 0x8A5A0) Microsoft logo skip (JP 0x0018B31B)

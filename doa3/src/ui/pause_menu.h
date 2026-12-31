@@ -79,6 +79,7 @@ bool Chars(const char *label, char *buf, int n, const char *alphabet, int &editi
 /* One more button hint after the usual ones, for this frame (after Begin). */
 void Hint(const char *key, const char *action);
 void Heading(const char *text);
+void SubHeading(const char *text);
 /* A thin rule between groups of rows (e.g. before Reset to defaults). */
 void Separator();
 void Note(const char *text, ImU32 color = 0);

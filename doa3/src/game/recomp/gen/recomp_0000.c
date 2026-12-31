@@ -6,6 +6,7 @@
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
 void training_stagger_dummy(void);   /* DOA3 0.2.5, training_dummy.c */
+int doa3_skip_dup_idle_move(uint32_t side, uint8_t idx, uint16_t move); /* recomp_manual.c */
 #include <math.h>
 
 /**
@@ -28724,6 +28725,7 @@ loc_0001A611: ;
 
 loc_0001A61F: ;
     if (CMP_EQ(LO16(esi), 0xFFFF)) goto loc_0001A6E0; /* je: equal / zero */
+    if (doa3_skip_dup_idle_move(ebp, LO8(eax), LO16(esi))) goto loc_0001A6E0;
 
 loc_0001A62A: ;
     ecx = ZX8(LO8(eax));

@@ -23,6 +23,19 @@
   are untouched).
 - **Update notifications**: newer release alerts now appear as a top-center
   toast notification with a chime instead of the old banner.
+- **GAME DIP SWITCHES**: Upon creating new DIP switches that would affect game
+  balance, the **DIP SWITCHES** section now has two sub-sections: *Quality of Life*
+  and *Game Balance*.
+- New Game Balance DIP Switch: **Fix Inverted Tag Attacks**. When enabled, this
+  fixes a bug in Tag mode when two players control a single team. The inactive
+  player of the team would perform the inverse direction of their Tag Attack if
+  the active player was back-turned at moment of input. For example, if the
+  inactive player pressed 4F+P+K while the active player was back-turned, then
+  the inactive player would tag in with the 6F+P+K attack.
+- New Game Balance DIP Switch: **Fix Guarding after a buffered Back Dash**.
+  When enabled, this fixes a bug when holding Back (4_) after inputting a
+  buffered Back Dash. The player would go into the Guarding Walk animation
+  instead of Backwards Free Step after the Back Dash move completed.
 
 ## 2.1.2 — 2026-12-15
 

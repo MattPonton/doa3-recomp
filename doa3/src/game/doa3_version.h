@@ -19,11 +19,11 @@
  * General tab. */
 #ifndef DOA3_VERSION_H
 #define DOA3_VERSION_H
-/* Build 3.0.0.6 (test build toward 3.0.0 on doa3-2ustages). */
+/* Build 3.0.0.7 (test build toward 3.0.0 on doa3-2ustages). */
 #define DOA3_VER_MAJOR  3
 #define DOA3_VER_MINOR  0
 #define DOA3_VER_UPDATE 0
-#define DOA3_VER_BUILD  6
+#define DOA3_VER_BUILD  7
 #define DOA3_VER_STR    "3.0.0"
-#define DOA3_VER_FULL_STR "3.0.0.6"
+#define DOA3_VER_FULL_STR "3.0.0.7"
 #endif

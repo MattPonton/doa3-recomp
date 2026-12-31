@@ -384,14 +384,29 @@ void sub_0005A770(void)
     }
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
-/* 0x8AAE0 is called only by the startup splash 0x8A440 */
+/* 0x18B31B (EU 0x18BC8B) is XGetGameRegion; its sole caller in both JAPAN and
+ * EUROPE is the startup splash (0x8A440 / EU 0x8A5A0), which shows the 5-second
+ * Microsoft Game Studios logo (0x8AFD0 / EU 0x8B130) when region == 4 (PAL). */
+void sub_0018B31B_gen(void);
+void sub_0018B31B(void)
+{
+    extern volatile int g_fib_slice_due;
+    extern void xbox_fiber_timeslice(void);
+    CALL_GEN(0018B31B, 0018BC8B);
+    if (eax == 4u && boot_skip(DIP_SKIP_BOOT)) {
+        fprintf(stderr, "[BOOT] Microsoft logo skipped (frame %u)\n", g_doa3_frames_presented); fflush(stderr);
+        eax = 0;
+    }
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+/* 0x8AAE0 (EU 0x8AC40) is called only by the startup splash 0x8A440 (EU 0x8A5A0) */
 void sub_0008AAE0_gen(void);
 void sub_0008AAE0(void)
 {
     extern volatile int g_fib_slice_due;
     extern void xbox_fiber_timeslice(void);
     s_boot_splash_seen = 1;
-    sub_0008AAE0_gen();
+    CALL_GEN(0008AAE0, 0008AC40);
     if (s_boot_ninja == 0 && boot_skip(DIP_SKIP_BOOT) && esi > 1u) {
         fprintf(stderr, "[BOOT] TECMO logo skipped (frame %u)\n", g_doa3_frames_presented); fflush(stderr);
         esi = 1;                     /* the caller's countdown: its loop ends */
@@ -399,10 +414,10 @@ void sub_0008AAE0(void)
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* rollback.152: the opening movie at boot is the title-attract strand's
- * movie action (mp_RunTitleAttractStrand case 2, 0x53E60, which polls
- * 0x8AD80 while 0x5A697D is set), not 0xD7490: that is the title screen's
- * idle movie, which rb149-151 took for it. Only the first 0x53E60 movie
- * after boot is skipped; later attract cycles play it as usual. */
+ * movie action (mp_RunTitleAttractStrand case 2, 0x53E60 / EU 0x53E40, which polls
+ * 0x8AD80 / EU 0x8AEE0 while 0x5A697D / EU 0x5A73BD is set), not 0xD7490: that is
+ * the title screen's idle movie, which rb149-151 took for it. Only the first
+ * 0x53E60 movie after boot is skipped; later attract cycles play it as usual. */
 static int s_boot_op;             /* 0 not yet, 1 running, 2 over */
 static unsigned s_boot_op_frame;  /* last frame 0x53E60 ran with a movie */
 void sub_00053E60_gen(void);
@@ -410,27 +425,29 @@ void sub_00053E60(void)
 {
     extern volatile int g_fib_slice_due;
     extern void xbox_fiber_timeslice(void);
-    if (s_boot_op < 2 && MEM8(0x5A697Du)) { s_boot_op = 1; s_boot_op_frame = g_doa3_frames_presented; }
-    sub_00053E60_gen();
-    if (s_boot_op == 1 && !MEM8(0x5A697Du)) s_boot_op = 2;
+    uint32_t op_va = DOA3_IS_PAL() ? 0x5A73BDu : 0x5A697Du;
+    if (s_boot_op < 2 && MEM8(op_va)) { s_boot_op = 1; s_boot_op_frame = g_doa3_frames_presented; }
+    CALL_GEN(00053E60, 00053E40);
+    if (s_boot_op == 1 && !MEM8(op_va)) s_boot_op = 2;
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 /* START for the boot movies, every other frame while one runs. The Team
- * NINJA movie is the first 0x8AD80 movie after the splash begins; the
- * window closes when it ends, so later movies are never touched. */
+ * NINJA movie is the first 0x8AD80 (EU 0x8AEE0) movie after the splash begins;
+ * the window closes when it ends, so later movies are never touched. */
 int doa3_boot_skip_press(void)
 {
-    if (DOA3_IS_PAL()) return 0;
+    uint32_t state_va = DOA3_IS_PAL() ? 0x5C9E24u : 0x5C93D4u;
+    uint32_t frame_va = DOA3_IS_PAL() ? 0x5C9E2Au : 0x5C93DAu;
     int on = 0;
     if (s_boot_splash_seen && s_boot_ninja < 2) {
-        int playing = MEM8(0x5C93D4u) == 1;
+        int playing = MEM8(state_va) == 1;
         if (playing) s_boot_ninja = 1;
         else if (s_boot_ninja == 1) s_boot_ninja = 2;
-        if (playing && boot_skip(DIP_SKIP_BOOT) && MEM16(0x5C93DAu) >= 2) on = 1;
+        if (playing && boot_skip(DIP_SKIP_BOOT) && MEM16(frame_va) >= 2) on = 1;
     }
     if (s_boot_op == 1) {
         if (g_doa3_frames_presented - s_boot_op_frame > 2u) s_boot_op = 2;   /* left the movie another way */
-        else if (boot_skip(DIP_SKIP_BOOT) && MEM8(0x5C93D4u) == 1 && MEM16(0x5C93DAu) >= 2) {
+        else if (boot_skip(DIP_SKIP_BOOT) && MEM8(state_va) == 1 && MEM16(frame_va) >= 2) {
             static int s_said;
             if (!s_said) { s_said = 1; fprintf(stderr, "[BOOT] opening movie skipped (frame %u)\n", g_doa3_frames_presented); fflush(stderr); }
             on = 1;
@@ -2957,6 +2974,8 @@ void sub_0001EF20(void)   /* fight stick reader (player in [esp+4]) */
 #define C_CONF_SLOTS      (DOA3_IS_PAL() ? 0x972C60u : 0x9B7C00u)
 #define C_CONF_CHARS      (DOA3_IS_PAL() ? 0x589278u : 0x588838u)
 #define C_CONF_COS        (DOA3_IS_PAL() ? 0x5A3138u : 0x5A26F8u)
+#define C_TEAM_COUNT      (DOA3_IS_PAL() ? 0x972C90u : 0x9B7C30u)
+#define C_RAND_FLAGS      (DOA3_IS_PAL() ? 0x5A3330u : 0x5A28F0u)
 #define C_POSE_SIDE       (DOA3_IS_PAL() ? 0x5A303Eu : 0x5A25FEu)
 #define C_POSE_LAST       (DOA3_IS_PAL() ? 0x96D608u : 0x9B25A8u)
 #define C_POSE_MOVE       (DOA3_IS_PAL() ? 0x96D734u : 0x9B26D4u)
@@ -2976,14 +2995,50 @@ void sub_0001EF20(void)   /* fight stick reader (player in [esp+4]) */
 #define C_BLEND_DST       (DOA3_IS_PAL() ? 0x1EB9ACu : 0x1EB06Cu)
 #define C_ZACK_INFO       (DOA3_IS_PAL() ? 0x584DCCu : 0x58438Cu)
 
+typedef struct {
+    uint32_t side;
+    int reroll_mode;
+    uint8_t will_roll[5];
+    uint32_t next_m;
+    uint8_t team_has[0x19];
+    uint8_t team_slot[0x19];
+    uint8_t team_cos[0x19];
+} RandomPickCtx;
 static int s_random_pick_depth;
+static RandomPickCtx s_rp_ctx;
 void sub_000CC980_gen(void);
 void sub_000CC980(void)
 {
+    RandomPickCtx prev_ctx = s_rp_ctx;
+    uint32_t side = MEM32(esp + 4) & 1u;
+    {
+        uint32_t m, sub = MEM8(C_SUB_MODE);
+        int n = (int)(int8_t)MEM8(C_TEAM_COUNT + side);
+        int reroll = (sub == 2u || sub == 3u || sub == 4u || sub == 5u || sub == 9u || sub == 10u);
+        memset(&s_rp_ctx, 0, sizeof s_rp_ctx);
+        s_rp_ctx.side = side;
+        s_rp_ctx.reroll_mode = reroll;
+        if (n > 5) n = 5;
+        for (m = 0; (int)m < n; m++) {
+            uint32_t k = side * 5u + m;
+            uint32_t ch = MEM8(C_CONF_CHARS + k);
+            uint32_t rf = MEM8(C_RAND_FLAGS + k);
+            if (ch == 0xFFu || (rf != 0u && reroll)) {
+                s_rp_ctx.will_roll[m] = 1;
+            } else if (ch <= 0x18u && MEM8(C_CONF_SLOTS + k) != 0xFFu && MEM8(C_CONF_COS + k) != 0xFFu) {
+                if (!s_rp_ctx.team_has[ch]) {
+                    s_rp_ctx.team_has[ch] = 1;
+                    s_rp_ctx.team_slot[ch] = MEM8(C_CONF_SLOTS + k);
+                    s_rp_ctx.team_cos[ch] = MEM8(C_CONF_COS + k);
+                }
+            }
+        }
+    }
     s_random_pick_depth++;
     if (DOA3_IS_PAL()) { extern void eu_sub_000CCA20_gen(void); eu_sub_000CCA20_gen(); }
     else sub_000CC980_gen();
     s_random_pick_depth--;
+    s_rp_ctx = prev_ctx;
     if (g_fib_slice_due) xbox_fiber_timeslice();
 }
 int doa3_opt_costume(uint32_t ch, uint32_t slot, uint32_t alt);
@@ -3062,12 +3117,18 @@ static int disc_slot_of(uint32_t ch, uint32_t costume)
     }
     return -1;
 }
-/* 1.0.4: the costume slot of a disc or DOA2U costume id, or -1. */
+/* 1.0.4: the costume slot of a disc, DOA2U/3++, or storage costume id, or -1. */
 static int costume_slot_of(uint32_t ch, uint32_t costume)
 {
-    int i; uint32_t a;
-    if (costume < 0x40) return disc_slot_of(ch, costume);
+    int i; uint32_t sl, a;
+    if (ch > 0x18u || costume == 0xFFu) return -1;
+    if (costume < 0x40u) return disc_slot_of(ch, costume);
     if (d2_lookup(ch, costume, &i, &a)) return (int)(disc_slot_count(ch) + (uint32_t)i);
+    if (doa3_opt_lookup(ch, costume, &sl, &a)) return (int)sl;
+    {
+        uint32_t grp = MEM8(C_CHAR_GROUP + ch), n = costume - 0x40u;
+        if (n < MEM8(C_TDATA_COUNT + grp)) return (int)(disc_slot_count(ch) + n);
+    }
     return -1;
 }
 /* Another fighter of character ch in the fight already wears slot `slot` of
@@ -3103,9 +3164,80 @@ static uint32_t random_option_set(uint32_t ch, uint32_t slot, uint32_t v, uint8_
             if (doa3_opt_costume(ch, slot, a) >= 0) alts[n++] = (uint8_t)a;
     return n;
 }
+static int rp_resolve_costume(uint32_t ch, uint32_t slot, uint32_t alt)
+{
+    uint32_t count = disc_slot_count(ch);
+    if (ch > 0x18u) return -1;
+    if (slot < count) {
+        uint32_t v = disc_variants(ch, slot);
+        if (alt >= v) return doa3_opt_costume(ch, slot, alt);
+        {
+            uint32_t vt = MEM32(C_DISC_VARIANTS + ch * 4);
+            uint32_t ct = MEM32(C_DISC_IDS + ch * 4);
+            uint32_t total = MEM8(C_DISC_TOTAL + ch), s, base = 0;
+            if (!vt || !ct) return -1;
+            for (s = 0; s < slot; s++) base += MEM8(vt + s);
+            if (base + alt >= total) return -1;
+            return (int)MEM8(ct + base + alt);
+        }
+    }
+    {
+        int d = d2_of_slot(ch, slot);
+        if (d >= 0) return d2_id(ch, d, alt);
+    }
+    if (alt == 0u && slot - count < MEM8(C_TDATA_COUNT + MEM8(C_CHAR_GROUP + ch))) {
+        uint32_t id = 0x40u + (slot - count);
+        return id < 0xFFu ? (int)id : -1;
+    }
+    return -1;
+}
+static uint32_t rp_slot_options(uint32_t ch, uint32_t slot, uint8_t alts[8])
+{
+    uint32_t count = disc_slot_count(ch);
+    if (ch > 0x18u) return 0;
+    if (slot < count) {
+        uint32_t v = disc_variants(ch, slot);
+        return random_option_set(ch, slot, v, alts);
+    }
+    {
+        int d = d2_of_slot(ch, slot);
+        if (d >= 0) {
+            uint8_t d_alts[4];
+            uint32_t n = d2_random_options(ch, d, d_alts), i;
+            for (i = 0; i < n; i++) alts[i] = d_alts[i];
+            return n;
+        }
+    }
+    if (slot - count < MEM8(C_TDATA_COUNT + MEM8(C_CHAR_GROUP + ch))) {
+        alts[0] = 0;
+        return 1;
+    }
+    return 0;
+}
+static int rp_other_side_clash(uint32_t side, uint32_t ch, uint32_t slot, uint32_t cos, int reroll_mode)
+{
+    uint32_t other = (side & 1u) ^ 1u, m;
+    int hair_or_noshr = slot_alts_are_hairstyles(ch, slot) || !dip_get(DIP_SHARED_COSTUMES);
+    for (m = 0; m < 5u; m++) {
+        uint32_t k = other * 5u + m;
+        uint32_t ocos;
+        if ((side & 1u) == 0u && reroll_mode && MEM8(C_RAND_FLAGS + k) != 0u) continue;
+        if (MEM8(C_CONF_SLOTS + k) == 0xFFu || MEM8(C_CONF_CHARS + k) != ch) continue;
+        ocos = MEM8(C_CONF_COS + k);
+        if (ocos == 0xFFu) continue;
+        if (ocos == cos) return 1;
+        if (hair_or_noshr) {
+            int oslot = costume_slot_of(ch, ocos);
+            if (oslot < 0) oslot = (int)MEM8(C_CONF_SLOTS + k);
+            if (oslot == (int)slot) return 1;
+        }
+    }
+    return 0;
+}
 void sub_000CD870_gen(void);
 void sub_000CD870(void)
 {
+    static int s_costume_log_n;
     {   /* 0.1.23: an option past the disc ones that a storage file provides */
         uint32_t ch = eax & 0xFF, slot = edx & 0xFF, alt = MEM8(esp + 4);
         uint32_t v = disc_variants(ch, slot);
@@ -3118,110 +3250,122 @@ void sub_000CD870(void)
             }
         }
     }
-    /* 0.1.18, storage costumes: slots past the unlocked count map to 0x40 + n
-     * for the n-th costume loaded from TDATA (count per character group in
-     * 0x5B3174[0x2FF868[c]], filled by Character Select). The picker draws
-     * its slot from the unlocked count only; redraw it over both. */
-    /* 1.0.4: also without the switch for the DOA2U costumes (disc rules) */
-    if (s_random_pick_depth > 0 && MEM8(esp + 4) == 0 && (eax & 0xFF) <= 0x18 &&
-        random_extra_slots(eax & 0xFF)) {
-        uint32_t ch = eax & 0xFF;
-        if (ch <= 0x18) {
-            uint32_t grp = MEM8(C_CHAR_GROUP + ch);
-            uint32_t have = MEM8(C_UNLOCK_COSTUMES + grp), max = MEM8(C_DISC_MAX_SLOTS + ch);
-            uint32_t count = have < max ? have : max, extra = random_extra_slots(ch);
-            if (count + extra > 99) extra = count < 99 ? 99 - count : 0;   /* the list's 99 */
-            if (extra && count + extra < 0xFF) {
-                static uint32_t s_stir2;
-                uint32_t pool = MEM32(C_RAND_POOL);
-                uint32_t r = (pool ? MEM8(pool + ((MEM8(C_RAND_IDX) + 0x55u + s_stir2) & 0xFF)) : 0) + s_stir2 * 53u + ch;
-                uint32_t pick = r % (count + extra);
-                s_stir2++;
-                edx = (edx & ~0xFFu) | pick;
-                {   static int s_log;
-                    if (s_log < 16) {
-                        s_log++;
-                        fprintf(stderr, "[RANDHDD] character %02X: slot %u of %u (%u unlocked + %u DOA2U/storage)%s\n",
-                                ch, pick, count + extra, count, extra,
-                                pick < count ? "" : (int)(pick - count) < (int)d2_count(ch) ? " -> DOA2U costume" : " -> storage costume");
-                        fflush(stderr);
-                    }
-                }
-            }
+    /* Random pick resolution inside CharSelectResolveRandom (0xCC980 / EU 0xCCA20):
+     * - In Team Battle (sub mode 10), duplicate picks of a character on the same
+     *   team must share the exact same costume slot and option.
+     * - Across opposing teams (Team Battle, Tag, Versus), avoid picking the same
+     *   costume (or same outfit slot unless DIP_SHARED_COSTUMES allows a distinct
+     *   colour alternate on a non-hairstyle slot).
+     * - Includes DOA2U/3++ slots (always), TDATA storage slots/options (with
+     *   DIP_RANDOM_HDD_COSTUMES), and colour/hair alternates (with
+     *   DIP_RANDOM_ALT_COSTUMES), using only DOA3's guest RNG pool for rollback
+     *   determinism. Keeps C_CONF_SLOTS in sync with the chosen slot. */
+    if (s_random_pick_depth > 0 && MEM8(esp + 4) == 0 && (eax & 0xFFu) <= 0x18u) {
+        uint32_t ch = eax & 0xFFu;
+        uint32_t side = s_rp_ctx.side;
+        uint32_t cur_m = 5u;
+        while (s_rp_ctx.next_m < 5u) {
+            uint32_t m = s_rp_ctx.next_m++;
+            if (s_rp_ctx.will_roll[m]) { cur_m = m; break; }
         }
-    }
-    if (s_random_pick_depth > 0 && (dip_get(DIP_RANDOM_ALT_COSTUMES) || dip_get(DIP_RANDOM_HDD_COSTUMES)) &&
-        MEM8(esp + 4) == 0) {
-        uint32_t ch = eax & 0xFF, slot = edx & 0xFF;
-        if (ch <= 0x18) {
-            uint32_t grp = MEM8(C_CHAR_GROUP + ch);
-            uint32_t have = MEM8(C_UNLOCK_COSTUMES + grp), max = MEM8(C_DISC_MAX_SLOTS + ch);
-            uint32_t count = have < max ? have : max;
-            uint32_t tab = MEM32(C_DISC_VARIANTS + ch * 4);
-            uint32_t all = count + random_extra_slots(ch);   /* 1.0.4: + DOA2U (+ storage) */
-            if (all > 99) all = 99;   /* the list's 99 */
-            if (slot < all && tab && all > 1 && dip_get(DIP_RANDOM_ALT_COSTUMES) && hairstyle_clash(ch, slot, 0)) {
-                /* 1.0.4: the game's slot is another Kasumi's outfit; any of
-                 * its alternates would only change the hair: another slot,
-                 * from the game's random pool */
-                uint32_t pool = MEM32(C_RAND_POOL), r = pool ? MEM8(pool + ((MEM8(C_RAND_IDX) + 0x33u) & 0xFF)) : 0;
-                uint32_t from = slot, k;
-                for (k = 0; k < all - 1; k++) {
-                    slot = (from + 1u + (r + k) % (all - 1u)) % all;
-                    if (!hairstyle_clash(ch, slot, 0)) break;
-                }
-                edx = (edx & ~0xFFu) | slot;
-                {   static int s_log;
-                    if (s_log < 16) {
-                        s_log++;
-                        fprintf(stderr, "[RANDALT] character %02X: costume slot %u is another fighter's outfit (only the hair differs); slot %u instead\n", ch, from, slot);
-                        fflush(stderr);
-                    }
-                }
+        if (MEM8(C_SUB_MODE) == 10u && s_rp_ctx.team_has[ch]) {
+            uint32_t same_slot = s_rp_ctx.team_slot[ch];
+            uint32_t same_cos = s_rp_ctx.team_cos[ch];
+            if (cur_m < 5u) MEM8(C_CONF_SLOTS + side * 5u + cur_m) = (uint8_t)same_slot;
+            if (s_costume_log_n < 200) {
+                s_costume_log_n++;
+                fprintf(stderr, "[COSTUME] frame %u: map character %02X slot %u -> costume %02X (random pick, team match, mode %u/%u)\n",
+                        g_doa3_frames_presented, ch, same_slot, same_cos, MEM8(C_GAME_MODE), MEM8(C_SUB_MODE));
+                fflush(stderr);
             }
-            if (slot < count && tab) {
-                uint32_t variants = MEM8(tab + slot);
-                uint8_t alts[8];
-                uint32_t nalts = random_option_set(ch, slot, variants, alts);
-                if (nalts > 1) {
-                    uint32_t pool = MEM32(C_RAND_POOL), r = pool ? MEM8(pool + MEM8(C_RAND_IDX)) : 0;
-                    static int s_log;
-                    /* Mix in the slot so a reused pool byte does not tie the
-                     * alternate to the slot. */
-                    uint32_t alt = alts[(r + slot * 7u + ch * 3u) % nalts];
-                    if (s_log < 16) {
-                        s_log++;
-                        fprintf(stderr, "[RANDALT] character %02X costume slot %u: option %u (%u disc, %u in all)%s\n",
-                                ch, slot, alt, variants, nalts, alt >= variants ? " -> storage option" : "");
-                        fflush(stderr);
-                    }
-                    if (alt >= variants) {
-                        /* a storage option: its own costume id */
-                        eax = (eax & ~0xFFu) | (uint32_t)doa3_opt_costume(ch, slot, alt);
-                        esp += 4;
-                        return;
-                    }
-                    MEM8(esp + 4) = (uint8_t)alt;
+            eax = (eax & ~0xFFu) | same_cos;
+            esp += 4;
+            if (g_fib_slice_due) xbox_fiber_timeslice();
+            return;
+        }
+        {
+            uint32_t count = disc_slot_count(ch);
+            uint32_t extra = random_extra_slots(ch);
+            uint32_t all;
+            if (count + extra > 99u) extra = count < 99u ? 99u - count : 0u;
+            all = count + extra;
+            if (all > 0u && all < 0xFFu) {
+                uint32_t pool = MEM32(C_RAND_POOL);
+                uint32_t idx = MEM8(C_RAND_IDX);
+                uint32_t start_slot, k;
+                int found = 0, have_fallback = 0;
+                uint32_t best_slot = 0, best_alt = 0, best_cos = 0;
+                uint32_t fb_slot = 0, fb_alt = 0, fb_cos = 0;
+                if (extra > 0u) {
+                    uint32_t r = (pool ? MEM8(pool + ((idx + 0x55u + side * 17u + cur_m * 31u) & 0xFFu)) : 0u)
+                                 + cur_m * 53u + side * 19u + ch;
+                    start_slot = r % all;
+                } else {
+                    start_slot = (edx & 0xFFu) % all;
                 }
-            } else if (d2_of_slot(ch, slot) >= 0) {
-                /* 1.0.4: a DOA2U costume: its alternates as a disc costume's */
-                uint8_t alts[4];
-                int d = d2_of_slot(ch, slot);
-                uint32_t nalts = d2_random_options(ch, d, alts);
-                if (nalts > 1) {
-                    uint32_t pool = MEM32(C_RAND_POOL), r = pool ? MEM8(pool + MEM8(C_RAND_IDX)) : 0;
-                    uint32_t alt = alts[(r + slot * 7u + ch * 3u) % nalts];
-                    static int s_log;
-                    if (s_log < 16) {
-                        s_log++;
-                        fprintf(stderr, "[RANDALT] character %02X costume slot %u (DOA2U): option %u of %u\n", ch, slot, alt, nalts);
+                for (k = 0; k < all && !found; k++) {
+                    uint32_t sl = (start_slot + k) % all;
+                    uint8_t alts[8];
+                    uint32_t nalts = rp_slot_options(ch, sl, alts);
+                    uint32_t a0, ai;
+                    if (!nalts) continue;
+                    a0 = ((pool ? MEM8(pool + ((idx + side * 11u + cur_m * 23u) & 0xFFu)) : 0u)
+                          + sl * 7u + ch * 3u) % nalts;
+                    for (ai = 0; ai < nalts; ai++) {
+                        uint32_t alt = alts[(a0 + ai) % nalts];
+                        int cid = rp_resolve_costume(ch, sl, alt);
+                        if (cid < 0 || cid >= 0xFF) continue;
+                        if (!have_fallback) {
+                            have_fallback = 1;
+                            fb_slot = sl; fb_alt = alt; fb_cos = (uint32_t)cid;
+                        }
+                        if (!rp_other_side_clash(side, ch, sl, (uint32_t)cid, s_rp_ctx.reroll_mode)) {
+                            found = 1;
+                            best_slot = sl; best_alt = alt; best_cos = (uint32_t)cid;
+                            break;
+                        }
+                    }
+                }
+                if (!found && have_fallback) {
+                    best_slot = fb_slot; best_alt = fb_alt; best_cos = fb_cos;
+                    found = 1;
+                }
+                if (found) {
+                    if (cur_m < 5u) MEM8(C_CONF_SLOTS + side * 5u + cur_m) = (uint8_t)best_slot;
+                    if (!s_rp_ctx.team_has[ch]) {
+                        s_rp_ctx.team_has[ch] = 1;
+                        s_rp_ctx.team_slot[ch] = (uint8_t)best_slot;
+                        s_rp_ctx.team_cos[ch] = (uint8_t)best_cos;
+                    }
+                    if (extra > 0u) {
+                        static int s_log_hdd;
+                        if (s_log_hdd < 16) {
+                            s_log_hdd++;
+                            fprintf(stderr, "[RANDHDD] character %02X: slot %u of %u (%u unlocked + %u DOA2U/storage)%s\n",
+                                    ch, best_slot, all, count, extra,
+                                    best_slot < count ? "" : (int)(best_slot - count) < (int)d2_count(ch) ? " -> DOA2U costume" : " -> storage costume");
+                            fflush(stderr);
+                        }
+                    }
+                    if (best_alt > 0u) {
+                        static int s_log_alt;
+                        if (s_log_alt < 16) {
+                            s_log_alt++;
+                            fprintf(stderr, "[RANDALT] character %02X costume slot %u: option %u -> costume %02X\n",
+                                    ch, best_slot, best_alt, best_cos);
+                            fflush(stderr);
+                        }
+                    }
+                    if (s_costume_log_n < 200) {
+                        s_costume_log_n++;
+                        fprintf(stderr, "[COSTUME] frame %u: map character %02X slot %u alternate %u -> costume %02X (random pick, mode %u/%u)\n",
+                                g_doa3_frames_presented, ch, best_slot, best_alt, best_cos, MEM8(C_GAME_MODE), MEM8(C_SUB_MODE));
                         fflush(stderr);
                     }
-                    if (alt) {
-                        eax = (eax & ~0xFFu) | (uint32_t)d2_id(ch, d, alt);
-                        esp += 4;
-                        return;
-                    }
+                    eax = (eax & ~0xFFu) | best_cos;
+                    esp += 4;
+                    if (g_fib_slice_due) xbox_fiber_timeslice();
+                    return;
                 }
             }
         }
@@ -3229,12 +3373,11 @@ void sub_000CD870(void)
     {   /* 0.1.16 diagnostic: every slot+alternate -> costume mapping, with
          * whether the random picker made it, and what the fighters end up
          * wearing (logged when it changes, from the input hook). */
-        static int s_n;
         uint32_t ch = eax & 0xFF, slot = edx & 0xFF, alt = MEM8(esp + 4);
         if (DOA3_IS_PAL()) { extern void eu_sub_000CD910_gen(void); eu_sub_000CD910_gen(); }
         else sub_000CD870_gen();
-        if (s_n < 200) {
-            s_n++;
+        if (s_costume_log_n < 200) {
+            s_costume_log_n++;
             fprintf(stderr, "[COSTUME] frame %u: map character %02X slot %u alternate %u -> costume %02X (%s, mode %u/%u)\n",
                     g_doa3_frames_presented, ch, slot, alt, eax & 0xFF,
                     s_random_pick_depth > 0 ? "random pick" : "other", MEM8(C_GAME_MODE), MEM8(C_SUB_MODE));
@@ -6524,6 +6667,49 @@ void sub_000B9140(void)
         }
     }
     if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+
+/* Dip InvertedTagAttacks: in co-op Tag play, FUN_00012470 (same VA 0x12470 in
+ * JAPAN and EUROPE) reads the inactive partner's F+P+K tag-in input and passes
+ * the direction through FUN_0001C570, which flips Left/Right using the active
+ * fighter's PlayerDisplayDirection. While the active fighter is back-facing
+ * (0x4DA19C[side] != 0 / EU 0x4DABDC[side] != 0), SetPlayerAngle has already
+ * inverted PlayerDisplayDirection (except during moves 0x90..0x95), so the
+ * inactive partner's 6F+P+K (0xCC) and 4F+P+K (0xCD) come out swapped. When
+ * the dip switch is on, swap 0xCC <-> 0xCD in that back-facing state. */
+void sub_00012470_gen(void);
+void sub_00012470(void)
+{
+    uint32_t side = eax & 1u;
+    CALL_GEN(00012470, 00012470);
+    if (dip_get(DIP_INVERTED_TAG_ATTACKS)) {
+        uint32_t mv = eax & 0xFFFFu;
+        if ((mv == 0xCCu || mv == 0xCDu) &&
+            MEM8((DOA3_IS_PAL() ? 0x4DABDCu : 0x4DA19Cu) + side) != 0u) {
+            uint16_t cur = MEM16((DOA3_IS_PAL() ? 0x59D998u : 0x59CF58u) + side * 0x68u + 0x2Eu);
+            if (cur < 0x90u || cur > 0x95u)
+                eax = (eax & ~0xFFFFu) | (mv == 0xCCu ? 0xCDu : 0xCCu);
+        }
+    }
+    if (g_fib_slice_due) xbox_fiber_timeslice();
+}
+
+/* Dip BufferedBackdashFreestep: in ProcessIdleAndGuardInputs_ai (JP 0x1A611,
+ * EU 0x1A631), DOA3 pushes the directional-fallback move into NextMoveBuffer
+ * even when the tail of NextMoveBuffer already holds the exact same move ID.
+ * When Back Dash (44) is buffered out of recovery while continuing to hold
+ * back, a stale WALK_BACKWARDS (2) stays in NextMoveBuffer[0] through the
+ * entire Back Dash, delays Free Step 4 (0x1E) by 1 frame, and then the
+ * trailing 2 immediately cancels Free Step 4 into WALK_BACKWARDS on frame 1.
+ * DOA2U (FUN_0001D390 at 0x1D619-0x1D62B) fixes this by skipping the push
+ * when idx >= 1 and NextMoveBuffer[side][idx - 1] == move. */
+int doa3_skip_dup_idle_move(uint32_t side, uint8_t idx, uint16_t move)
+{
+    if (!dip_get(DIP_BUFFERED_BACKDASH_FREESTEP)) return 0;
+    if ((int8_t)idx < 1 || side > 1u) return 0;
+    uint32_t buf_va = DOA3_IS_PAL() ? 0x4DABE0u : 0x4DA1A0u;
+    uint16_t prev = MEM16(buf_va + (side * 4u + (uint32_t)((int8_t)idx - 1)) * 2u);
+    return prev == move;
 }
 
 /* 1.0.2: Debug > Frame advance. At the end of a frame (after it was shown)

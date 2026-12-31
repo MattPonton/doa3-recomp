@@ -2387,12 +2387,19 @@ void DrawGameScreen()
     pm::Heading("Dip switches");
     const bool fixed = dip_netplay_fixed() != 0;   /* rollback.67 */
     if (fixed) pm::Note("Set by the netplay profile, the same for both players.");
+    dip_group cur_group = DIP_GROUP_OTHER;
     for (int i = 0; i < DIP_COUNT; i++) {
-        if (i == DIP_2U_STAGES || i == DIP_2U_BLOOM) continue;
-        if (dip_hidden((dip_switch)i)) continue;
-        bool d = dip_get((dip_switch)i) != 0;
-        if (pm::Toggle(dip_label((dip_switch)i), d, dip_help((dip_switch)i), !fixed)) {
-            dip_set((dip_switch)i, d ? 1 : 0);
+        dip_switch sw = (dip_switch)i;
+        dip_group grp = dip_get_group(sw);
+        if (grp == DIP_GROUP_OTHER) continue;
+        if (dip_hidden(sw)) continue;
+        if (grp != cur_group) {
+            cur_group = grp;
+            pm::SubHeading(dip_group_label(grp));
+        }
+        bool d = dip_get(sw) != 0;
+        if (pm::Toggle(dip_label(sw), d, dip_help(sw), !fixed)) {
+            dip_set(sw, d ? 1 : 0);
             g_screen_dirty = true;
         }
     }

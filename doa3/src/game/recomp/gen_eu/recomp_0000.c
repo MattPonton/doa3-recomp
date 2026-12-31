@@ -6,6 +6,7 @@
 #define RECOMP_GENERATED_CODE
 #include "recomp_funcs.h"
 void training_stagger_dummy(void);   /* Sparring Stagger Escape (EUROPE) */
+int doa3_skip_dup_idle_move(uint32_t side, uint8_t idx, uint16_t move); /* recomp_manual.c */
 extern uint32_t g_sprite_rects;
 extern uint32_t g_stage_cams;
 #include "debug_settings.h"
@@ -18186,6 +18187,7 @@ loc_0001A631: ;
 
 loc_0001A63F: ;
     if (CMP_EQ(LO16(esi), 0xFFFF)) goto loc_0001A700; /* je: equal / zero */
+    if (doa3_skip_dup_idle_move(ebp, LO8(eax), LO16(esi))) goto loc_0001A700;
 
 loc_0001A64A: ;
     ecx = ZX8(LO8(eax));

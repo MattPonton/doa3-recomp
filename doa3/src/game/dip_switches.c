@@ -6,49 +6,88 @@
 #include "dip_switches.h"
 #include "video_settings.h"
 
-static const struct { const char *key, *label, *help; } k_dip[DIP_COUNT] = {
-    { "RandomStageDefault", "Random is default stage option",
-      "Sets the default cursor position to Random when selecting stages." },
-    { "RandomAltCostumes", "Random includes alternate costume colors from disc",
-      "Enables alternate colors and hairstyles as picks when selecting a random character. "
-      "Also allows opponents in Time Attack and Survival to get alternate colors and hairstyles." },
-    { "RandomStorageCostumes", "Random includes costumes from storage",
-      "Enables custom costumes from the TDATA folder as picks when selecting a random character. "
-      "Also allows opponents in Time Attack and Survival to get custom costumes." },
-    { "SharedCostumes", "Players can select the alternate colors of the same costume",
-      "Allows both players to highlight the same costume as long as an alternate version is available "
-      "and is unique enough." },
-    { "LeftStickMenus", "Left Stick enabled for menu navigation",
-      "Enables left stick for menu movement." },
-    { "WorldMapLocations", "Fix World Map locations on Stage Select",
-      "Beach's location is incorrectly set to the Aqua Palace location on the world map. "
-      "On: Beach's location is switched with Aqua Palace's location." },
-    { "LedgeThrowDamage", "Fix ledge fall damage on Lorelei",
-      "In the original game, on the Lorelei stage, a fighter could be knocked off a ledge by "
-      "a throw or hold and take an incorrect amount of damage from the fall. Enabling this "
-      "makes it so throws and holds do the intended amount of damage." },
-    { "ReplayFinalRoundOnly", "Only show replay on final round",
-      "Only the round that decides a match shows the replay after the round ends." },
-    { "WinnerFinalRoundOnly", "Only show winner on final round",
-      "Only the round that decides a match shows the win pose after the round ends." },
-    { "UnlockAll", "Unlock all characters, costumes and Theater movies",
+static const struct { const char *key, *label, *help; dip_group group; } k_dip[DIP_COUNT] = {
+    [DIP_UNLOCK_ALL] = {
+      "UnlockAll", "Unlock all characters, costumes, and movies",
       "Makes every character, costume and Theater movie available in the menus. Your save "
       "is not changed: turn this off to go back to what you have unlocked yourself. Re-enter "
       "Character Select or Theater to refresh the list. The credits movie is not unlocked by "
-      "this; it still depends on your own save." },
-    { "SkipToPressStart", "Skip to Press Start screen at boot",
+      "this; it still depends on your own save.",
+      DIP_GROUP_QOL },
+    [DIP_RANDOM_STAGE_DEFAULT] = {
+      "RandomStageDefault", "Random is default stage option",
+      "Sets the default cursor position to Random when selecting stages.",
+      DIP_GROUP_QOL },
+    [DIP_RANDOM_ALT_COSTUMES] = {
+      "RandomAltCostumes", "Random includes alternate costume colors from disc",
+      "Enables alternate colors and hairstyles as picks when selecting a random character. "
+      "Also allows opponents in Time Attack and Survival to get alternate colors and hairstyles.",
+      DIP_GROUP_QOL },
+    [DIP_RANDOM_HDD_COSTUMES] = {
+      "RandomStorageCostumes", "Random includes costumes from storage",
+      "Enables custom costumes from the TDATA folder as picks when selecting a random character. "
+      "Also allows opponents in Time Attack and Survival to get custom costumes.",
+      DIP_GROUP_QOL },
+    [DIP_SHARED_COSTUMES] = {
+      "SharedCostumes", "Players can select the alternate colors of the same costume",
+      "Allows both players to highlight the same costume as long as an alternate version is available "
+      "and is unique enough.",
+      DIP_GROUP_QOL },
+    [DIP_LSTICK_MENUS] = {
+      "LeftStickMenus", "Left Stick enabled for menu navigation",
+      "Enables left stick for menu movement.",
+      DIP_GROUP_QOL },
+    [DIP_WORLD_MAP_LOCATIONS] = {
+      "WorldMapLocations", "Accurate Locations on Stage Select's World Map",
+      "Beach's location is incorrectly set to the Aqua Palace location on the world map. "
+      "On: Beach's location is switched with Aqua Palace's location.",
+      DIP_GROUP_QOL },
+    [DIP_REPLAY_FINAL_ONLY] = {
+      "ReplayFinalRoundOnly", "Only show replay on final round",
+      "Only the round that decides a match shows the replay after the round ends.",
+      DIP_GROUP_QOL },
+    [DIP_WINNER_FINAL_ONLY] = {
+      "WinnerFinalRoundOnly", "Only show winner on final round",
+      "Only the round that decides a match shows the win pose after the round ends.",
+      DIP_GROUP_QOL },
+    [DIP_SKIP_BOOT] = {
+      "SkipToPressStart", "Skip to Press Start screen at boot",
       "Goes straight to the PRESS START screen at boot: NOW LOADING shows briefly in place of "
       "the legal text, and the TECMO logo, the Team NINJA movie and the opening movie are "
       "skipped (the opening silently, and only the first time; it still plays in the attract "
-      "loop later). Always on in netplay." },
-    { "Stages2U", "Add DOA2U's stages to the stage lists",
+      "loop later). Always on in netplay.",
+      DIP_GROUP_QOL },
+    [DIP_LEDGE_THROW_DAMAGE] = {
+      "LedgeThrowDamage", "Fix Lorelei's Cliff damage",
+      "In the original game, on the Lorelei stage, a fighter could be knocked off a ledge by "
+      "a throw or hold and take an incorrect amount of damage from the fall. Enabling this "
+      "makes it so throws and holds do the intended amount of damage.",
+      DIP_GROUP_BALANCE },
+    [DIP_INVERTED_TAG_ATTACKS] = {
+      "InvertedTagAttacks", "Fix Inverted Tag Attacks",
+      "In the original game, during co-op Tag play, when the active fighter is back-facing and the "
+      "inactive partner presses 6F+P+K or 4F+P+K to tag in with an attack, the two attacks are "
+      "swapped. Enabling this makes the inactive partner's 6F+P+K and 4F+P+K match the active "
+      "player's input.",
+      DIP_GROUP_BALANCE },
+    [DIP_BUFFERED_BACKDASH_FREESTEP] = {
+      "BufferedBackdashFreestep", "Fix Guarding after a buffered Back Dash",
+      "In the original game, buffering a Back Dash (44) out of recovery while continuing to hold back "
+      "can fail to enter backwards Free Step and instead walk backwards. Enabling this prevents "
+      "duplicate directional entries from blocking the transition.",
+      DIP_GROUP_BALANCE },
+    [DIP_2U_STAGES] = {
+      "Stages2U", "Add DOA2U's stages to the stage lists",
       "Adds the stages of DEAD OR ALIVE 2 ULTIMATE to the stage lists (Versus, Time Attack, Sparring, Watch, "
       "and Tag Battles where DOA2U has them), finished ports and unfinished ones alike. Needs the stages imported "
-      "from the DOA2 Ultimate disc (DEAD OR ALIVE 2 ULTIMATE, below). Takes effect at the next launch. Offline only: always off in netplay." },
-    { "Bloom2U", "Bloom on DOA2U's stages",
+      "from the DOA2 Ultimate disc (DEAD OR ALIVE 2 ULTIMATE, below). Takes effect at the next launch. Offline only: always off in netplay.",
+      DIP_GROUP_OTHER },
+    [DIP_2U_BLOOM] = {
+      "Bloom2U", "Bloom on DOA2U's stages",
       "The soft glow around bright areas that DEAD OR ALIVE 2 ULTIMATE draws on some of its stages, such as "
       "Yozakura and Ray House. STAGE ONLY (default) keeps the stage bloom while preventing fighters from blowing out; "
-      "ON matches DOA2U's full-screen bloom; OFF disables bloom entirely. DOA3's own stages have none." },
+      "ON matches DOA2U's full-screen bloom; OFF disables bloom entirely. DOA3's own stages have none.",
+      DIP_GROUP_OTHER },
 };
 
 /* 1.0.0: the ledge throw damage fix is to ship always on and out of the
@@ -89,6 +128,15 @@ static void dip_load(void)
 const char *dip_key(dip_switch d)   { return (unsigned)d < DIP_COUNT ? k_dip[d].key : ""; }
 const char *dip_label(dip_switch d) { return (unsigned)d < DIP_COUNT ? k_dip[d].label : ""; }
 const char *dip_help(dip_switch d)  { return (unsigned)d < DIP_COUNT ? k_dip[d].help : ""; }
+dip_group   dip_get_group(dip_switch d) { return (unsigned)d < DIP_COUNT ? k_dip[d].group : DIP_GROUP_OTHER; }
+const char *dip_group_label(dip_group g)
+{
+    switch (g) {
+    case DIP_GROUP_QOL:     return "Quality of Life";
+    case DIP_GROUP_BALANCE: return "Game Balance";
+    default:                return "";
+    }
+}
 
 
 /* rollback.67: the netplay profile's switches, the same on both players
@@ -99,18 +147,20 @@ const char *dip_help(dip_switch d)  { return (unsigned)d < DIP_COUNT ? k_dip[d].
  * both games. Storage costumes stay off: they would need each player's E:,
  * and HDD\NETPLAY starts empty anyway. */
 static const unsigned char k_netplay[DIP_COUNT] = {
+    [DIP_UNLOCK_ALL]           = 1,
     [DIP_RANDOM_STAGE_DEFAULT] = 1,
     [DIP_RANDOM_ALT_COSTUMES]  = 1,
     [DIP_RANDOM_HDD_COSTUMES]  = 0,
     [DIP_SHARED_COSTUMES]      = 1,
     [DIP_LSTICK_MENUS]         = 1,
     [DIP_WORLD_MAP_LOCATIONS]  = 1,
-    [DIP_LEDGE_THROW_DAMAGE]   = 1,
     [DIP_REPLAY_FINAL_ONLY]    = 0,
     [DIP_WINNER_FINAL_ONLY]    = 0,
-    [DIP_UNLOCK_ALL]           = 1,
     /* rollback.150 (Matt): the boot skips are always on in netplay */
     [DIP_SKIP_BOOT]            = 1,
+    [DIP_LEDGE_THROW_DAMAGE]   = 1,
+    [DIP_INVERTED_TAG_ATTACKS] = 1,
+    [DIP_BUFFERED_BACKDASH_FREESTEP] = 1,
     /* rollback.480: offline only for now */
     [DIP_2U_STAGES]            = 0,
     [DIP_2U_BLOOM]             = DIP_2U_BLOOM_STAGE,
